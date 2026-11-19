@@ -141,6 +141,10 @@ jobs:
           save-if: ${{ env.CACHE_SAVE_IF }}
       - name: Test
         run: cargo test --workspace
+      # An ignored test runs only when a workflow names it. This turns a new
+      # one that no workflow names into a failure instead of silence.
+      - name: Ignored tests are wired into a workflow
+        run: scripts/check-ignored-tests-wired.sh
 
   deny:
     needs: changes
