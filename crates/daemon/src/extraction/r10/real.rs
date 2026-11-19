@@ -4,7 +4,7 @@
 //! result to the committed baseline. It is `#[ignore]`d because it needs the
 //! files `liam fetch-models` installs and takes minutes:
 //!
-//! `cargo test -p liam-daemon real_model -- --ignored --nocapture`
+//! `cargo test -p liam-daemon --bin liamd -- --ignored --nocapture the_real_model`
 //!
 //! A run prints the numbers to put in `baseline.json` when the prompt or the
 //! model changes.
