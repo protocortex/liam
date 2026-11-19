@@ -142,40 +142,35 @@ async fn a_server_without_usage_or_feedback_records_no_such_stage_sample() {
     assert_eq!(samples_of(&sink, MetricId::StageEmbedP50Ms), 1);
 }
 
-/// Rewrites the recall schema fixture from the live tool list.
-/// Run it by hand with `--ignored` when an input schema changes on purpose.
-#[tokio::test]
-#[ignore = "writes the recall schema fixture"]
-async fn capture_recall_schemas() {
-    // Arrange
-    let server = plain_server().await;
+/// Set to any value to rewrite the schema fixture instead of checking it.
+const UPDATE_FIXTURES_ENV: &str = "LIAM_UPDATE_FIXTURES";
 
-    // Act
-    let schemas = recall_schemas(&server);
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/mcp/fixtures/recall_schema.json"
-    );
-    std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
-    std::fs::write(path, serde_json::to_string_pretty(&schemas).unwrap() + "\n").unwrap();
-
-    // Assert
-    assert!(schemas["recall"].is_object());
-}
+const SCHEMA_FIXTURE_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/src/mcp/fixtures/recall_schema.json"
+);
 
 #[tokio::test]
 async fn recall_lists_the_schema_clients_already_rely_on() {
     // Arrange
     let server = plain_server().await;
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/recall_schema.json"))
-            .expect("fixture is JSON");
+    let committed = include_str!("../fixtures/recall_schema.json");
 
     // Act
-    let listed = recall_schemas(&server);
+    let listed = serde_json::to_string_pretty(&recall_schemas(&server)).unwrap() + "\n";
+    if std::env::var_os(UPDATE_FIXTURES_ENV).is_some() {
+        std::fs::write(SCHEMA_FIXTURE_PATH, &listed).unwrap();
+        return;
+    }
 
     // Assert
-    assert_eq!(listed, fixture);
+    assert!(
+        listed == committed,
+        "the recall input schema no longer matches the committed fixture. If the change is on \
+         purpose, regenerate it with `{UPDATE_FIXTURES_ENV}=1 cargo test -p liam-daemon --bin \
+         liamd recall_lists_the_schema_clients_already_rely_on` and commit the result.\n--- \
+         listed ---\n{listed}"
+    );
 }
 
 /// The `recall` input schema as listed by the server, by tool name.
