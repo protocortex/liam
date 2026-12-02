@@ -190,8 +190,10 @@ jobs:
           grep -q ' 1 passed' bin.log
 
   # GitHub does not allow `secrets` in a job `if`, so this job copies the
-  # answer to an output the next job can test. With no key the run is skipped,
-  # and this notice says why, instead of passing without running anything.
+  # answer to an output the next job can test. The key is only used on a
+  # nightly or manual run, never on a pull request, whose code could read it.
+  # With no key, or on a pull request, the run is skipped and this notice says
+  # why, instead of passing without running anything.
   r10-live-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -203,8 +205,12 @@ jobs:
         shell: bash
         env:
           PROVIDER_KEY: ${{ secrets.LIAM_R10_ANTHROPIC_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ -n "$PROVIDER_KEY" ]; then
+          if [ "$EVENT_NAME" != schedule ] && [ "$EVENT_NAME" != workflow_dispatch ]; then
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=r10_live skipped::The live provider test runs only on a nightly or manual run, so pull request code never sees the key."
+          elif [ -n "$PROVIDER_KEY" ]; then
             echo "has_key=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_key=false" >> "$GITHUB_OUTPUT"
