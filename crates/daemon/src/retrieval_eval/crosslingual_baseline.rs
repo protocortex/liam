@@ -33,7 +33,7 @@ const K: usize = 8;
 const NDCG_K: usize = 10;
 
 /// Measured on this set at 384 dims.
-const HIT_AT_8_FLOOR: f64 = 24.0 / 48.0;
+const HIT_AT_8_FLOOR: f64 = 45.0 / 48.0;
 
 struct Question {
     id: String,
