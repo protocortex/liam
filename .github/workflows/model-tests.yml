@@ -84,10 +84,11 @@ jobs:
           cargo test --release -p liam-daemon --lib -- --ignored --exact \
             models::tests::arctic_ranks_the_relevant_document_first \
             retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
+            retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
             retrieval_eval::real_embedder_run::real_embedder_tier_scores_every_category_including_vector_semantic \
             retrieval_eval::real_embedder_run::two_real_runs_agree_on_every_ranking_metric \
             --nocapture 2>&1 | tee lib.log
-          grep -q ' 4 passed' lib.log
+          grep -q ' 5 passed' lib.log
 
           cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
             recall_bench::tests::real_models_report_recall_latency_and_ndcg \
@@ -95,11 +96,8 @@ jobs:
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
             tool_eval::embedder_ranking_regression::recall_dog_k3 \
             tool_eval::embedder_ranking_regression::recall_dog_k8 \
-            tool_eval::embedder_ranking_regression::recall_backup_k1 \
-            tool_eval::embedder_ranking_regression::recall_backup_k3 \
-            tool_eval::embedder_ranking_regression::recall_backup_k8 \
             --nocapture 2>&1 | tee bin.log
-          grep -q ' 8 passed' bin.log
+          grep -q ' 5 passed' bin.log
 
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:

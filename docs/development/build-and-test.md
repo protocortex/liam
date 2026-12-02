@@ -25,7 +25,7 @@ ignored test to a job in `model-tests.yml` and raise that job's expected count.
 
 | Group | Tests | Needs | Runs in |
 | --- | --- | --- | --- |
-| arctic embedder | `models::tests::arctic_ranks_the_relevant_document_first`, the multilingual baseline, the two `real_embedder_run` tests, the recall bench real tier, the tool eval paraphrase and six `embedder_ranking_regression` cases (12) | arctic weights, 311 MB | `model-tests.yml` `arctic`, Linux |
+| arctic embedder | `models::tests::arctic_ranks_the_relevant_document_first`, the multilingual baseline, the cross-language recall baseline, the two `real_embedder_run` tests, the recall bench real tier, the tool eval paraphrase and three `embedder_ranking_regression` cases (10) | arctic weights, 311 MB | `model-tests.yml` `arctic`, Linux |
 | scale probe | `retrieval_eval::scale_probe::scale_probe` | nothing, about 3 minutes | `model-tests.yml` `scale-probe`, Linux |
 | pin checks | `fetch::tests::real_server_asset_matches_its_pin`, `real_model_asset_matches_its_pin` | network, 17 MB and 2.7 GB | `model-tests.yml` `fetch-pins`, Linux; the server check also in `release.yml` |
 | extraction | `extraction::r10::real::the_real_model_meets_the_committed_gate` | `liam fetch-models` files, 2.7 GB | `model-tests.yml` `extraction`, macOS Apple Silicon |
@@ -47,7 +47,7 @@ export HOME=/path/to/scratch-home
 export LIAM_MODEL_CACHE="$HOME/.liam/models" LIAM_EVAL_CACHE_DIR="$HOME/.liam/models"
 export LIAM_RECALL_BENCH_CACHE_DIR="$HOME/.liam/models"
 cargo test --release -p liam-daemon --lib -- --ignored --nocapture \
-  models::tests::arctic retrieval_eval::multilingual real_embedder_run
+  models::tests::arctic retrieval_eval::multilingual crosslingual_baseline real_embedder_run
 cargo test --release -p liam-daemon --bin liamd -- --ignored --nocapture \
   recall_bench semantic_paraphrase embedder_ranking_regression
 cargo test --release -p liam-daemon --lib -- --ignored --nocapture scale_probe

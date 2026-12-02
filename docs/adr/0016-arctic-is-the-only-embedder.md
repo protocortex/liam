@@ -76,3 +76,10 @@ The owner decided on 2026-11-19 that the daemon is lighter with one model.
   built with another embedder needs `liam rebuild`.
 - **A way back.** A second embedder can return through a new ADR, with the
   numbers in ADR-0013 as the bar to beat.
+
+## Measured limits and the width decision
+
+Two facts were measured after this decision and are recorded here.
+
+1. **Cross-language recall through the fused query is weaker than same-language recall.** On a held-out set of 48 cross-language questions (8 for each direction among en, pt and es, each with 3 distractors) over a 444-memory store, hit@8 is 0.833, which is 40 of 48. The vector arm alone ranks the gold fact at or near 1. The cause is the text arm in fusion, which pulls same-language distractors above the gold fact, and not the embedding. Two experiments did not justify a change to production ranking: a width of 768, and a text arm with a lower weight and a filter on common words. The ignored test `retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline` pins the measured hit@8 as a floor and runs in the model-tests workflow.
+2. **The width stays 384.** Widths of 256, 384, 512 and 768 measured equal on the 72-case cross-language set by plain cosine, with hit@8 of 1.000 at every width. Multilingual nDCG@10 at 256 is en 0.959, pt 0.956 and es 0.928, against 0.959, 0.968 and 0.925 at 384. A width of 768 costs 1.78 times the disk and 1.5 times the query time. 384 is kept because it is the default every existing store is written at, and a width change needs `liam rebuild`.

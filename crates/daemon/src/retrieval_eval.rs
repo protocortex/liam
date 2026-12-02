@@ -118,6 +118,8 @@ use crate::config::Config;
 use crate::models;
 use crate::models::LOCAL_PROVIDER;
 
+#[cfg(test)]
+mod crosslingual_baseline;
 mod embedder_bench;
 mod golden_set;
 #[cfg(test)]
