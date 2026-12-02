@@ -1,0 +1,253 @@
+name: Model tests
+
+# Runs every `#[ignore]`d test that needs model weights, a provider key or a
+# long time. They are ignored so a plain `cargo test` stays fast and offline,
+# which means nothing runs them unless a workflow asks. Each group below names
+# its tests and then requires the exact count, because `cargo test` exits 0
+# when a filter matches nothing. scripts/check-ignored-tests-wired.sh, run by
+# ci.yml, fails when an ignored test is named in no workflow.
+#
+# The two soak tests run in log-soak.yml, and the llama-server pin check also
+# runs in release.yml.
+#
+# Triggers: nightly, by hand, and on a pull request that touches model or eval
+# code.
+on:
+  schedule:
+    - cron: '0 3 * * *' # every day 03:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/model/**'
+      - 'crates/daemon/src/models.rs'
+      - 'crates/daemon/src/tool_eval.rs'
+      - 'crates/daemon/src/recall_bench.rs'
+      - 'crates/daemon/src/recall_bench/**'
+      - 'crates/daemon/src/retrieval_eval.rs'
+      - 'crates/daemon/src/retrieval_eval/**'
+      - 'crates/daemon/src/fetch.rs'
+      - 'crates/daemon/src/fetch/**'
+      - 'crates/daemon/src/extraction/r10/**'
+      - 'crates/daemon/src/hosted/r10.rs'
+      - 'scripts/check-ignored-tests-wired.sh'
+      - '.github/workflows/model-tests.yml'
+
+# A newer push cancels a pull request run in progress. A nightly or manual run
+# is left to finish.
+concurrency:
+  group: model-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Save the Rust build cache only from main, as ci.yml does.
+  CACHE_SAVE_IF: ${{ github.ref == 'refs/heads/main' }}
+
+# Several tests read the model directory from `$HOME/.liam/models` and have no
+# override, so every test step runs with a HOME inside the runner's temp
+# directory and the weights are cached there. The real home is never used.
+# Cargo and rustup keep their own homes through CARGO_HOME and RUSTUP_HOME. The
+# cache key hashes the file that pins the model revision, so a bumped pin
+# fetches again.
+jobs:
+  # Linux: the ONNX runtime has no macOS dependency. One model, arctic-embed-m
+  # v2.0 int8, 311 MB.
+  arctic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+      - name: Arctic embedder tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.liam/models"
+          export LIAM_MODEL_CACHE="$HOME/.liam/models"
+          export LIAM_EVAL_CACHE_DIR="$LIAM_MODEL_CACHE"
+          export LIAM_RECALL_BENCH_CACHE_DIR="$LIAM_MODEL_CACHE"
+
+          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            models::tests::arctic_ranks_the_relevant_document_first \
+            retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
+            retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
+            retrieval_eval::real_embedder_run::real_embedder_tier_scores_every_category_including_vector_semantic \
+            retrieval_eval::real_embedder_run::two_real_runs_agree_on_every_ranking_metric \
+            --nocapture 2>&1 | tee lib.log
+          grep -q ' 5 passed' lib.log
+
+          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+            recall_bench::tests::real_models_report_recall_latency_and_ndcg \
+            tool_eval::real_tier::semantic_paraphrase_recovers_the_remembered_fact \
+            tool_eval::embedder_ranking_regression::recall_dog_k1 \
+            tool_eval::embedder_ranking_regression::recall_dog_k3 \
+            tool_eval::embedder_ranking_regression::recall_dog_k8 \
+            --nocapture 2>&1 | tee bin.log
+          grep -q ' 5 passed' bin.log
+
+  # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
+  scale-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Scale probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            retrieval_eval::scale_probe::scale_probe \
+            --nocapture 2>&1 | tee probe.log
+          grep -q ' 1 passed' probe.log
+
+  # Linux: both checks only download into a temporary directory and compare the
+  # hash with the pin, so the 2.7 GB model is not cached. The server archive is
+  # the macOS build, and downloading it works on any host.
+  fetch-pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Pinned download checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            fetch::tests::real_server_asset_matches_its_pin \
+            fetch::tests::real_model_asset_matches_its_pin \
+            --nocapture 2>&1 | tee pins.log
+          grep -q ' 2 passed' pins.log
+
+  # macOS: `liam fetch-models` and the pinned llama-server archive support
+  # macOS on Apple Silicon only, and the extraction test starts that server.
+  # macOS minutes cost about ten times Linux, so only this group runs here.
+  # Files: the 2.7 GB extraction model and a 17 MB server.
+  extraction:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/home/.liam/models/extraction.gguf
+            ${{ runner.temp }}/home/.liam/bin
+          key: extraction-files-${{ hashFiles('crates/daemon/src/fetch.rs') }}
+      - name: Extraction test
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+
+          # Extraction only: the mock embedder loads no weights, so the fetch
+          # downloads the pinned server and model and nothing else.
+          cat > "$RUNNER_TEMP/fetch.toml" <<'TOML'
+          [extraction]
+          enabled = true
+          llm_enabled = true
+          model_gguf = "~/.liam/models/extraction.gguf"
+          TOML
+          cargo run --release -p liam-daemon --bin liam -- \
+            --config "$RUNNER_TEMP/fetch.toml" fetch-models
+
+          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+            extraction::r10::real::the_real_model_meets_the_committed_gate \
+            --nocapture 2>&1 | tee bin.log
+          grep -q ' 1 passed' bin.log
+
+  # GitHub does not allow `secrets` in a job `if`, so this job copies the
+  # answer to an output the next job can test. The key is only used on a
+  # nightly or manual run, never on a pull request, whose code could read it.
+  # With no key, or on a pull request, the run is skipped and this notice says
+  # why, instead of passing without running anything.
+  r10-live-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      has_key: ${{ steps.key.outputs.has_key }}
+    steps:
+      - id: key
+        shell: bash
+        env:
+          PROVIDER_KEY: ${{ secrets.LIAM_R10_ANTHROPIC_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != schedule ] && [ "$EVENT_NAME" != workflow_dispatch ]; then
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=r10_live skipped::The live provider test runs only on a nightly or manual run, so pull request code never sees the key."
+          elif [ -n "$PROVIDER_KEY" ]; then
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=r10_live skipped::The LIAM_R10_ANTHROPIC_KEY secret is empty, so the live provider test did not run."
+          fi
+
+  # Linux: HTTPS calls to the provider only. Advisory: the test prints how the
+  # live score compares with the recorded one and does not fail on the score.
+  r10-live:
+    needs: r10-live-gate
+    if: needs.r10-live-gate.outputs.has_key == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LIAM_R10_PROVIDER: anthropic
+      # A model with a recorded row in r10_recorded.json, so the run compares.
+      LIAM_R10_MODEL: claude-sonnet-4-5-20250929
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Live provider test
+        shell: bash
+        env:
+          PROVIDER_KEY: ${{ secrets.LIAM_R10_ANTHROPIC_KEY }}
+        run: |
+          set -euo pipefail
+          # The key loader refuses a file other users can read.
+          key_file="$RUNNER_TEMP/r10-key"
+          (umask 077 && printf '%s' "$PROVIDER_KEY" > "$key_file")
+          export LIAM_R10_KEY_FILE="$key_file"
+          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+            hosted::r10::r10_live \
+            --nocapture 2>&1 | tee live.log
+          grep -q ' 1 passed' live.log

@@ -1040,7 +1040,7 @@ fn install_script_rejects_an_unsupported_platform() {
 }
 
 /// Downloads the real server archive and checks the pin. Run with
-/// `cargo test -p liam-daemon -- --ignored real_server_asset`.
+/// `cargo test -p liam-daemon --lib -- --ignored real_server_asset`.
 #[test]
 #[ignore = "downloads the pinned llama.cpp release over the network"]
 fn real_server_asset_matches_its_pin() {
@@ -1056,7 +1056,8 @@ fn real_server_asset_matches_its_pin() {
     assert!(is_executable_file(&dir.join(SERVER_BINARY)));
 }
 
-/// Downloads the real model (about 2.7 GB) and checks the pin.
+/// Downloads the real model (about 2.7 GB) and checks the pin. Run with
+/// `cargo test -p liam-daemon --lib -- --ignored real_model_asset`.
 #[test]
 #[ignore = "downloads the pinned model, several gigabytes"]
 fn real_model_asset_matches_its_pin() {

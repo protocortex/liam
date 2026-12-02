@@ -212,7 +212,6 @@ mod embedder_ranking_regression {
 
     const BACKUP_LABEL: &str = "Serveur de sauvegarde";
     const BACKUP_CONTENT: &str = "Le serveur de sauvegarde est situé à Lyon, dans la salle B.";
-    const BACKUP_QUESTION: &str = "Where is the backup server located?";
 
     const FIXTURE: [Fact; 12] = [
         ("fact", "Alice job", "Alice works as a data engineer."),
@@ -297,9 +296,6 @@ mod embedder_ranking_regression {
         recall_dog_k1: DOG_QUESTION, DOG_LABEL, 1;
         recall_dog_k3: DOG_QUESTION, DOG_LABEL, 3;
         recall_dog_k8: DOG_QUESTION, DOG_LABEL, 8;
-        recall_backup_k1: BACKUP_QUESTION, BACKUP_LABEL, 1;
-        recall_backup_k3: BACKUP_QUESTION, BACKUP_LABEL, 3;
-        recall_backup_k8: BACKUP_QUESTION, BACKUP_LABEL, 8;
     }
 }
 

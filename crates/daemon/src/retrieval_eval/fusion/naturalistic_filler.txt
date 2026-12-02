@@ -1,0 +1,97 @@
+# Unrelated memories that pad the naturalistic store, written by hand. Fields: language | text
+en|The standing desks on the third floor were replaced in the spring.
+en|Lunch orders for the Friday team meal close at ten in the morning.
+en|The bike room is locked at night and the key lives at reception.
+en|Our travel policy asks people to book trains instead of short flights.
+en|The company offsite last year was held in a mountain lodge with poor wifi.
+en|Parking spaces are assigned by lottery at the start of each quarter.
+en|The quarterly newsletter goes out on the first Tuesday after the board meeting.
+en|Fruit baskets are delivered to the kitchen every Monday and Thursday.
+en|The meeting room on the second floor has a broken projector.
+en|The learning budget is one thousand dollars per person per year.
+en|Visitors must sign in at the front desk and wear a badge at all times.
+en|The garden on the roof is watered by a volunteer rota.
+en|There is a quiet room on the fifth floor with no phone calls allowed.
+en|The annual security training must be finished by the end of November.
+en|The company chess club meets on Wednesdays after work.
+en|Printer toner is kept in the supply cupboard next to the stairs.
+en|The art on the walls of the lobby is rotated every six months.
+en|Team photos are taken once a year in the courtyard.
+en|The new coffee beans come from a small roaster across the river.
+en|Expense reports for travel are reimbursed with the next payroll run.
+en|The company holiday calendar is published in December for the whole next year.
+en|The shuttle bus to the station leaves every twenty minutes in the morning.
+en|Lost property is kept in a box under the reception desk for a month.
+en|A yoga class is offered on Tuesdays at lunch in the big meeting room.
+en|The fire drill takes place twice a year and nobody knows the date in advance.
+en|The intranet search page was redesigned but still has a typo in the heading.
+en|The charity run in June raised money for a local children's hospital.
+en|Everyone gets a laptop refresh after three years of use.
+en|The office plants are watered on Fridays by whoever sits closest.
+en|A book club reads one novel every two months and meets in the library corner.
+en|The vending machine on the ground floor only takes cards.
+en|Staff discounts at the gym near the office are available on request.
+pt|As cadeiras novas do segundo andar chegaram na semana passada.
+pt|O pedido do almoço da sexta-feira fecha às dez da manhã.
+pt|O bicicletário fica trancado à noite e a chave está com a portaria.
+pt|A política de viagens pede que as pessoas prefiram o trem a voos curtos.
+pt|O encontro anual da empresa foi num sítio no interior, com internet fraca.
+pt|As vagas de estacionamento são sorteadas no começo de cada trimestre.
+pt|O boletim interno sai na primeira terça-feira depois da reunião do conselho.
+pt|As frutas chegam à copa todas as segundas e quintas-feiras.
+pt|O projetor da sala de reuniões do primeiro andar está quebrado.
+pt|O orçamento de estudos é de quatro mil reais por pessoa por ano.
+pt|Visitantes devem se identificar na recepção e usar crachá o tempo todo.
+pt|A horta do terraço é regada por um grupo de voluntários.
+pt|Existe uma sala de silêncio no quinto andar onde não se pode atender chamadas.
+pt|O treinamento anual de segurança precisa ser concluído até o fim de novembro.
+pt|O clube de xadrez da empresa se reúne às quartas depois do expediente.
+pt|O toner da impressora fica no armário de materiais ao lado da escada.
+pt|Os quadros do saguão são trocados a cada seis meses.
+pt|A foto do time é tirada uma vez por ano no pátio.
+pt|O café novo vem de um pequeno torrefador do outro lado do rio.
+pt|Os reembolsos de viagem saem junto com a próxima folha de pagamento.
+pt|O calendário de feriados da empresa sai em dezembro para o ano inteiro.
+pt|O ônibus até a estação sai a cada vinte minutos pela manhã.
+pt|Objetos perdidos ficam numa caixa embaixo do balcão da recepção por um mês.
+pt|Há aula de yoga às terças na hora do almoço, na sala grande.
+pt|O simulado de incêndio acontece duas vezes por ano e ninguém sabe a data.
+pt|A página de busca da intranet foi refeita, mas ainda tem um erro de digitação no título.
+pt|A corrida beneficente de junho arrecadou dinheiro para um hospital infantil da região.
+pt|Todo mundo troca de notebook depois de três anos de uso.
+pt|As plantas do escritório são regadas às sextas por quem senta mais perto.
+pt|O clube do livro lê um romance a cada dois meses e se encontra no canto da biblioteca.
+pt|A máquina de lanches do térreo só aceita cartão.
+pt|Há desconto para funcionários na academia perto do escritório, mediante pedido.
+es|Las sillas nuevas de la segunda planta llegaron la semana pasada.
+es|El pedido de la comida del viernes se cierra a las diez de la mañana.
+es|El aparcamiento de bicicletas se cierra de noche y la llave está en recepción.
+es|La política de viajes pide preferir el tren a los vuelos cortos.
+es|El encuentro anual de la empresa fue en una casa rural con mala conexión.
+es|Las plazas de aparcamiento se sortean al comienzo de cada trimestre.
+es|El boletín interno sale el primer martes después de la reunión del consejo.
+es|La fruta llega a la cocina todos los lunes y jueves.
+es|El proyector de la sala de reuniones de la primera planta está roto.
+es|El presupuesto de formación es de mil euros por persona al año.
+es|Las visitas deben registrarse en recepción y llevar una tarjeta visible.
+es|El huerto de la azotea lo riega un grupo de voluntarios.
+es|Hay una sala de silencio en la quinta planta donde no se pueden hacer llamadas.
+es|La formación anual de seguridad debe terminarse antes de que acabe noviembre.
+es|El club de ajedrez de la empresa se reúne los miércoles después del trabajo.
+es|El tóner de la impresora está en el armario de material junto a la escalera.
+es|Los cuadros del vestíbulo se cambian cada seis meses.
+es|La foto del equipo se hace una vez al año en el patio.
+es|El café nuevo viene de un pequeño tostador al otro lado del río.
+es|Los gastos de viaje se reembolsan con la siguiente nómina.
+es|El calendario de festivos de la empresa se publica en diciembre para todo el año.
+es|El autobús a la estación sale cada veinte minutos por la mañana.
+es|Los objetos perdidos se guardan en una caja bajo el mostrador durante un mes.
+es|Hay clase de yoga los martes a la hora de comer en la sala grande.
+es|El simulacro de incendio se hace dos veces al año y nadie sabe la fecha.
+es|La página de búsqueda de la intranet se rediseñó pero aún tiene una errata en el título.
+es|La carrera solidaria de junio recaudó dinero para un hospital infantil de la zona.
+es|Todo el mundo cambia de portátil después de tres años de uso.
+es|Las plantas de la oficina las riega los viernes quien se sienta más cerca.
+es|El club de lectura lee una novela cada dos meses y se reúne en la esquina de la biblioteca.
+es|La máquina de bocadillos de la planta baja solo admite tarjeta.
+es|Hay descuentos para empleados en el gimnasio cercano a la oficina si se piden.

@@ -20,8 +20,23 @@ pub fn clamp_recall_k(k: Option<usize>) -> usize {
 /// Candidates the store fuses before the cut to `k`: twice `k`, within the
 /// floor and `MAX_RECALL_K`. The fused order depends on the pool size, so
 /// narrowing it changes which hits come first.
-pub(crate) fn candidate_pool(k: usize) -> usize {
+pub fn candidate_pool(k: usize) -> usize {
     (k * 2).clamp(CANDIDATE_POOL_FLOOR, MAX_RECALL_K)
+}
+
+/// Most distinct words of a query the lexical arm reads.
+const MAX_QUERY_TERMS: usize = 64;
+
+/// The query text handed to the lexical arm, capped to `MAX_QUERY_TERMS`.
+/// Words are distinct by lowercase; the first spelling is kept.
+pub fn lexical_text(query: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    query
+        .split_whitespace()
+        .filter(|word| seen.insert(word.to_lowercase()))
+        .take(MAX_QUERY_TERMS)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

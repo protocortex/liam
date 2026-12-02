@@ -8,7 +8,7 @@
 //! minutes:
 //!
 //! ```text
-//! cargo test --release -p liam-daemon scale_probe -- --ignored --nocapture
+//! cargo test --release -p liam-daemon --lib -- --ignored --nocapture scale_probe
 //! ```
 
 use std::path::Path;

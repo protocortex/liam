@@ -1,0 +1,37 @@
+# Unrelated memories that pad the store, written by hand. Fields: language | text
+en|The office kitchen gets a new coffee machine on the first Monday of next month.
+en|The design system documentation lives in the wiki under the front-end section.
+en|Quarterly planning workshops run for two days and are held off site.
+en|The laptop refresh program replaces machines older than four years.
+en|Interview feedback must be written within 24 hours of the call.
+en|The incident review template has a section for what went well.
+en|Parking spots at the Berlin office are assigned by a monthly lottery.
+en|The new hire checklist includes a security training session in the first week.
+en|The mobile team keeps a changelog in the repository root.
+en|Release notes are published to customers every second Thursday.
+en|The finance team closes the books on the fifth working day of each month.
+en|Open source contributions need a short approval from the legal team.
+pt|A impressora do segundo andar está quebrada e o chamado já foi aberto.
+pt|O treinamento de acessibilidade é obrigatório para todos os novos designers.
+pt|A rotina de revisão de custos acontece na última sexta-feira de cada mês.
+pt|O almoço da equipe de produto foi remarcado para a quarta-feira.
+pt|A documentação de integração dos parceiros fica na seção de desenvolvedores do site.
+pt|As reuniões de planejamento têm no máximo oito pessoas.
+pt|O programa de mentoria reúne pessoas novas e veteranas a cada seis meses.
+pt|O espaço de trabalho do Recife tem salas de reunião reservadas pelo calendário.
+pt|A atualização dos notebooks acontece a cada quatro anos.
+pt|O relatório de acessibilidade é publicado uma vez por ano.
+pt|O formulário de reembolso de viagens deve ser enviado em até dez dias.
+pt|A biblioteca interna de componentes tem um canal próprio para dúvidas.
+es|La impresora del segundo piso está averiada y ya se abrió el ticket.
+es|El curso de seguridad es obligatorio para todo el personal nuevo.
+es|La revisión de costos se hace el último viernes de cada mes.
+es|La comida del equipo de producto se movió al miércoles.
+es|La guía de integración para socios está en la sección de desarrolladores del sitio.
+es|Las reuniones de planificación tienen como máximo ocho personas.
+es|El programa de mentoría junta a personas nuevas y veteranas cada seis meses.
+es|La oficina de Bogotá reserva las salas de reunión desde el calendario.
+es|La renovación de portátiles se hace cada cuatro años.
+es|El informe de accesibilidad se publica una vez al año.
+es|El formulario de gastos de viaje debe enviarse en diez días.
+es|La biblioteca interna de componentes tiene un canal propio para dudas.
