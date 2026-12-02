@@ -9,6 +9,7 @@ use crate::DefaultGraph;
 use tempfile::TempDir;
 
 mod archive;
+mod arm_depth;
 mod backfill;
 mod backwards_clock;
 mod catch_up;
