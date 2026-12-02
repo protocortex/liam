@@ -13,13 +13,18 @@
 
 set -euo pipefail
 
-WORKFLOWS=(
-  .github/workflows/model-tests.yml
-  .github/workflows/log-soak.yml
-  .github/workflows/release.yml
-)
+if [ -n "${WORKFLOWS_OVERRIDE:-}" ]; then
+  read -r -a WORKFLOWS <<< "$WORKFLOWS_OVERRIDE"
+else
+  WORKFLOWS=(
+    .github/workflows/model-tests.yml
+    .github/workflows/log-soak.yml
+    .github/workflows/release.yml
+  )
+fi
 
-listing="$(cargo test --workspace -- --ignored --list)"
+# IGNORED_TEST_LISTING and WORKFLOWS_OVERRIDE let the self-check run without cargo.
+listing="${IGNORED_TEST_LISTING:-$(cargo test --workspace -- --ignored --list)}"
 names="$(printf '%s\n' "$listing" | sed -n 's/^\(.*\): test$/\1/p' | sort -u)"
 
 if [ -z "$names" ]; then
@@ -27,9 +32,13 @@ if [ -z "$names" ]; then
   exit 1
 fi
 
+# Whole names only: a workflow token is a run of word characters and `::`, so
+# `scale_probe` does not satisfy `scale_probe_100k`.
+wired="$(grep -ohE '[A-Za-z0-9_]+(::[A-Za-z0-9_]+)*' "${WORKFLOWS[@]}" | sort -u)"
+
 missing=0
 while IFS= read -r name; do
-  if ! grep -Fq -- "$name" "${WORKFLOWS[@]}"; then
+  if ! printf '%s\n' "$wired" | grep -Fxq -- "$name"; then
     echo "ignored test not run by any workflow: $name" >&2
     missing=1
   fi
