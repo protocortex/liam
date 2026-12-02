@@ -143,6 +143,8 @@ jobs:
         run: cargo test --workspace
       # An ignored test runs only when a workflow names it. This turns a new
       # one that no workflow names into a failure instead of silence.
+      - name: Wired-tests check matches whole names
+        run: scripts/check-ignored-tests-wired.test.sh
       - name: Ignored tests are wired into a workflow
         run: scripts/check-ignored-tests-wired.sh
 
