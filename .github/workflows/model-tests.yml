@@ -101,6 +101,90 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee bin.log
           grep -q ' 5 passed' bin.log
 
+  # macOS arm64: the arctic embedder group again, to catch an Apple Silicon
+  # only break. Expected counts come from ci/eval-ceilings.toml, so a later
+  # runner leg can reuse the same check script. macOS minutes cost about ten
+  # times Linux, so only this group runs here.
+  arctic-macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+      - name: Install count check
+        shell: bash
+        run: |
+          set -euo pipefail
+          # usage: check-count.sh KEY LOG [EXPECTED]. EXPECTED overrides the
+          # TOML value so the self-test can inject a wrong one.
+          cat > "$RUNNER_TEMP/check-count.sh" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          key="$1"
+          log="$2"
+          expected="${3:-$(sed -n "s/^$key *= *\([0-9][0-9]*\) *\$/\1/p" ci/eval-ceilings.toml)}"
+          if [ -z "$expected" ]; then
+            echo "no expected count for $key in ci/eval-ceilings.toml" >&2
+            exit 2
+          fi
+          actual="$(sed -n 's/.* \([0-9][0-9]*\) passed.*/\1/p' "$log" | tail -n 1)"
+          if [ "$actual" != "$expected" ]; then
+            echo "$key: expected $expected passed, got ${actual:-none}" >&2
+            exit 1
+          fi
+          echo "$key: $actual passed, as expected"
+          SH
+          chmod +x "$RUNNER_TEMP/check-count.sh"
+      - name: Count check self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'test result: ok. 5 passed; 0 failed; 0 ignored' > "$RUNNER_TEMP/fake.log"
+          "$RUNNER_TEMP/check-count.sh" arctic_lib "$RUNNER_TEMP/fake.log" 5
+          if "$RUNNER_TEMP/check-count.sh" arctic_lib "$RUNNER_TEMP/fake.log" 999; then
+            echo "the count check accepted a wrong expected count" >&2
+            exit 1
+          fi
+      - name: Arctic embedder tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.liam/models"
+          export LIAM_MODEL_CACHE="$HOME/.liam/models"
+          export LIAM_EVAL_CACHE_DIR="$LIAM_MODEL_CACHE"
+          export LIAM_RECALL_BENCH_CACHE_DIR="$LIAM_MODEL_CACHE"
+
+          # One test at a time, as in the Linux arctic job.
+          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            models::tests::arctic_ranks_the_relevant_document_first \
+            retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
+            retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
+            retrieval_eval::real_embedder_run::real_embedder_tier_scores_every_category_including_vector_semantic \
+            retrieval_eval::real_embedder_run::two_real_runs_agree_on_every_ranking_metric \
+            --nocapture --test-threads=1 2>&1 | tee lib.log
+          "$RUNNER_TEMP/check-count.sh" arctic_lib lib.log
+
+          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+            recall_bench::tests::real_models_report_recall_latency_and_ndcg \
+            tool_eval::real_tier::semantic_paraphrase_recovers_the_remembered_fact \
+            tool_eval::embedder_ranking_regression::recall_dog_k1 \
+            tool_eval::embedder_ranking_regression::recall_dog_k3 \
+            tool_eval::embedder_ranking_regression::recall_dog_k8 \
+            --nocapture --test-threads=1 2>&1 | tee bin.log
+          "$RUNNER_TEMP/check-count.sh" arctic_bin bin.log
+
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:
     runs-on: ubuntu-latest
