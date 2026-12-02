@@ -17,7 +17,6 @@ mod mcp;
 mod metrics;
 mod page_retry;
 mod prompt;
-mod recall;
 /// Recall latency and nDCG@10 benchmark; test-only, see the module docs to run it.
 #[cfg(test)]
 mod recall_bench;
@@ -48,6 +47,7 @@ use liam_store::DefaultGraph;
 // not the files above them: `mcp/producer.rs`, `transport/activation.rs`,
 // and `transport/socket.rs`.
 pub use liam_daemon::config;
+pub use liam_daemon::recall;
 
 use config::Config;
 use consolidation_job::{ConsolidationJob, JobSetup};

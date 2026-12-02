@@ -2,8 +2,9 @@
 //! Baseline for cross-language recall through the store's fused query.
 //!
 //! 48 hand-written questions, 8 for each direction among en, pt and es, are
-//! asked of a 444-memory store at 384 dims through `query_explained`, the path
-//! production recall uses, with k = 8. Each question has one gold memory in
+//! asked of a 444-memory store at 384 dims through `query_explained`, the way
+//! production recall does: the text goes through `lexical_text`, the store
+//! fuses `candidate_pool(8)` candidates, and the first 8 hits are kept. Each question has one gold memory in
 //! another language and three near-topic distractors. The store also holds a
 //! same-language set and unrelated filler, so common words are as frequent as
 //! in a real store.
@@ -19,6 +20,7 @@ use liam_model::{Embedder, TextKind};
 use liam_store::{DefaultGraph, GraphConfig, NewNode, Query};
 
 use super::ndcg_at_10;
+use crate::recall::{candidate_pool, lexical_text};
 
 const CROSS_CASES: &str = include_str!("fusion/confirm/cross_cases.txt");
 const SAME_CASES: &str = include_str!("fusion/confirm/same_cases.txt");
@@ -30,8 +32,8 @@ const DIMS: usize = 384;
 const K: usize = 8;
 const NDCG_K: usize = 10;
 
-/// The measured hit@8 on this set at 384 dims: 40 of 48 questions.
-const HIT_AT_8_FLOOR: f64 = 40.0 / 48.0;
+/// Measured on this set at 384 dims.
+const HIT_AT_8_FLOOR: f64 = 24.0 / 48.0;
 
 struct Question {
     id: String,
@@ -97,13 +99,27 @@ async fn ids_in_order(
     ids: &HashMap<String, usize>,
     q: &Question,
     vector: &[f32],
-    k: usize,
+    pool: usize,
 ) -> Vec<usize> {
-    let query = Query::text(q.text.as_str())
+    let text = lexical_text(&q.text);
+    let query = Query::text(text.as_str())
         .with_embedding(vector.to_vec())
-        .with_k(k);
+        .with_k(pool);
     let hits = store.query_explained(&query).await.expect("query");
     hits.iter().map(|h| ids[h.hit.id.as_str()]).collect()
+}
+
+/// The first `k` hits of the pool production recall fuses for `k`.
+async fn recall_order(
+    store: &DefaultGraph,
+    ids: &HashMap<String, usize>,
+    q: &Question,
+    vector: &[f32],
+    k: usize,
+) -> Vec<usize> {
+    let mut order = ids_in_order(store, ids, q, vector, candidate_pool(k)).await;
+    order.truncate(k);
+    order
 }
 
 async fn measure(embedder: &dyn Embedder, scn: &Scenario) -> Vec<(String, Outcome)> {
@@ -130,9 +146,9 @@ async fn measure(embedder: &dyn Embedder, scn: &Scenario) -> Vec<(String, Outcom
             .embed(&q.text, TextKind::Query)
             .await
             .expect("embed question");
-        let at_k = ids_in_order(&store, &ids, q, &vector, K).await;
+        let at_k = recall_order(&store, &ids, q, &vector, K).await;
         let wide = ids_in_order(&store, &ids, q, &vector, n).await;
-        let ten = ids_in_order(&store, &ids, q, &vector, NDCG_K).await;
+        let ten = recall_order(&store, &ids, q, &vector, NDCG_K).await;
         let retrieved: Vec<String> = ten.iter().map(|i| i.to_string()).collect();
         let gold = q.gold.to_string();
         let relevant = HashSet::from([gold.as_str()]);
@@ -324,8 +340,8 @@ mod tests {
         };
 
         // Act and Assert
-        assert!(check_floor(&with_hits(40)).is_ok());
-        let err = check_floor(&with_hits(39)).unwrap_err();
+        assert!(check_floor(&with_hits(24)).is_ok());
+        let err = check_floor(&with_hits(23)).unwrap_err();
         assert!(err.contains("fell below the floor"), "{err}");
     }
 

@@ -69,7 +69,7 @@ use crate::deletion::DeletePreview;
 use crate::entity_page;
 use crate::metrics::recorder::{Metrics, ToolTimer};
 use crate::metrics::sink::{Stage, Tool};
-use crate::recall::{candidate_pool, clamp_recall_k};
+use crate::recall::{candidate_pool, clamp_recall_k, lexical_text};
 use crate::render;
 use crate::tiering::usage::UsageRecorder;
 
@@ -115,9 +115,6 @@ const MAX_CONTENT_CHARS: usize = 16_000;
 
 /// Cap on `recall`'s `query`, in characters.
 const MAX_QUERY_CHARS: usize = 4000;
-
-/// Cap on distinct words handed to the lexical arm of a query.
-const MAX_QUERY_TERMS: usize = 64;
 
 /// Cap on `1 + episode.facts.len() + episode.entities.len() +
 /// episode.edges.len()` for `remember`'s `episode` field (the leading `1`
@@ -243,18 +240,6 @@ fn query_problem(query: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-/// The query text handed to the lexical arm, capped to `MAX_QUERY_TERMS`.
-/// Words are distinct by lowercase; the first spelling is kept.
-fn lexical_text(query: &str) -> String {
-    let mut seen = std::collections::HashSet::new();
-    query
-        .split_whitespace()
-        .filter(|word| seen.insert(word.to_lowercase()))
-        .take(MAX_QUERY_TERMS)
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Applies `remember`'s five optional per-node fields to an
