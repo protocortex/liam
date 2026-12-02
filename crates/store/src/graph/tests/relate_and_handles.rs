@@ -150,10 +150,11 @@ async fn link_without_a_log_refuses_a_twin_with_other_attributes_and_names_only_
             "note": "same",
         }))
     };
-    g.link(weighted(2)).await.unwrap();
+    g.link(weighted("light")).await.unwrap();
 
     // Act
-    let changed = g.link(weighted(731)).await;
+    // Lower case, so it cannot occur inside the upper case node ids the message names.
+    let changed = g.link(weighted("heavy")).await;
 
     // Assert
     let Err(Error::RelateRefused(message)) = &changed else {
@@ -166,7 +167,7 @@ async fn link_without_a_log_refuses_a_twin_with_other_attributes_and_names_only_
         "an unchanged key is not named: {message}"
     );
     assert!(
-        !message.contains("731"),
+        !message.contains("heavy"),
         "a value is never named: {message}"
     );
     assert_eq!(support::count(&g, "edges").await, 1);
