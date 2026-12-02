@@ -181,7 +181,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
-- `recall` ranks cross-language matches better: each search arm is now cut to the candidate pool before fusion, so memories deep in both the text and vector arms no longer push out a top vector hit. Cross-language hit@8 on held-out cases rose from 0.438 to 0.917.
+- `recall` ranks cross-language matches better: each search arm now returns only the query's `k` ids before fusion (`recall` sets `k` to the candidate pool, 16 for a recall of 8), so memories deep in both the text and vector arms no longer push out a top vector hit. Cross-language hit@8 on held-out cases rose from 0.438 to 0.917.
 - `liamd serve` now catches SIGTERM and SIGINT from the moment its socket exists. Before, a stop sent right after a
   client could connect could end the process without the orderly shutdown, leaving the socket file behind.
 - Atomic multi-statement database writes, checkpoints, segment compaction and the stale sidecar sweep now run on
