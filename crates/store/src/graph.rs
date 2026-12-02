@@ -546,17 +546,15 @@ fn rank_order(a_score: f64, a_rowid: i64, b_score: f64, b_rowid: i64) -> std::cm
     b_score.total_cmp(&a_score).then(a_rowid.cmp(&b_rowid))
 }
 
-/// How deep each search arm's ranked list is read before fusion. Each arm
-/// already applies the query's filters in its own search, so there is nothing
-/// to over-fetch for later; a deeper list lets ids sitting deep in two arms
-/// outvote the top hit of one arm, pushing it out of the first `k`.
+/// Spare rows `mentions` reads per wanted row, for hydration to drop.
+const MENTIONS_OVERFETCH: usize = 3;
+
+/// How many ranked ids each search arm contributes to fusion. Every arm
+/// applies the query's filters inside its own search, so it needs no spare
+/// rows; a deeper list lets ids sitting deep in two arms outvote the top hit of
+/// one arm, pushing it out of the first `k`.
 fn fusion_depth(k: usize) -> usize {
     k.max(1)
-}
-
-fn cut_to(mut list: Vec<NodeId>, depth: usize) -> Vec<NodeId> {
-    list.truncate(depth);
-    list
 }
 
 /// Turns the lexical, vector and cold rank lists into one fused RRF score per
@@ -1104,11 +1102,11 @@ impl<B: Backend> Graph<B> {
         as_of: Millis,
         limit: usize,
     ) -> Result<Vec<Candidate>> {
-        // Over-fetch, matching `query_core`'s pool: the edge predicate alone
+        // Over-fetch: the edge predicate alone
         // doesn't know a `dst` node was later superseded, so hydration below
         // can drop candidates and must not do so out of a bare `limit`-sized
         // pool.
-        let pool = limit.max(1) * 3;
+        let pool = limit.max(1) * MENTIONS_OVERFETCH;
         let rows = self
             .backend
             .query(
@@ -1134,7 +1132,7 @@ impl<B: Backend> Graph<B> {
 
     async fn query_core(&self, q: &Query) -> Result<(Vec<ExplainedHit>, QueryTimings)> {
         let now = q.as_of.unwrap_or_else(|| self.clock.now());
-        let pool = q.k.max(1) * 3;
+        let depth = fusion_depth(q.k);
         let scope = validate_scope(&q.scope)?;
         let scope = scope.as_deref();
         let kind = q.kind.as_deref();
@@ -1148,7 +1146,7 @@ impl<B: Backend> Graph<B> {
                     scope,
                     include_inferred: q.include_inferred,
                 };
-                self.lexical(text, filter, now, pool).await?
+                self.lexical(text, filter, now, depth).await?
             }
             None => Vec::new(),
         };
@@ -1157,7 +1155,7 @@ impl<B: Backend> Graph<B> {
         let vector = match q.embedding.as_deref() {
             Some(embedding) => {
                 self.backend
-                    .vector_search(embedding, pool, kind, scope, now, q.include_inferred)
+                    .vector_search(embedding, depth, kind, scope, now, q.include_inferred)
                     .await?
             }
             None => Vec::new(),
@@ -1168,7 +1166,7 @@ impl<B: Backend> Graph<B> {
         let cold = match q.embedding.as_deref() {
             Some(embedding) => {
                 let arm = ColdQuery {
-                    pool,
+                    pool: depth,
                     kind,
                     scope,
                     as_of: now,
@@ -1180,12 +1178,6 @@ impl<B: Backend> Graph<B> {
         };
         timings.cold = q.embedding.is_some().then(|| started.elapsed());
 
-        let depth = fusion_depth(q.k);
-        let (lexical, vector, cold) = (
-            cut_to(lexical, depth),
-            cut_to(vector, depth),
-            cut_to(cold, depth),
-        );
         let ranks = Ranks::of(&lexical, &vector, &cold);
         let rrf = rrf_fuse(&lexical, &vector, &cold, self.rrf_k, self.cold_arm.weight);
 
@@ -1193,7 +1185,9 @@ impl<B: Backend> Graph<B> {
         let rowids = self.rowids_of(rrf.keys().map(String::as_str)).await?;
         let seeds = rank_seeds(&rrf, &rowids, q.k);
 
-        let floor = 1.0 / (self.rrf_k + pool as f64 + 1.0);
+        // The fused score of the rank just past the end of an arm, so an
+        // expanded neighbour never outscores an id an arm ranked.
+        let floor = 1.0 / (self.rrf_k + depth as f64 + 1.0);
         let mut candidates: HashMap<String, (f64, bool)> = HashMap::new();
         for (id, s) in &rrf {
             candidates.insert(id.clone(), (*s, false));
