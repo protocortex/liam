@@ -180,6 +180,7 @@ jobs:
           [extraction]
           enabled = true
           llm_enabled = true
+          model_gguf = "~/.liam/models/extraction.gguf"
           TOML
           cargo run --release -p liam-daemon --bin liam -- \
             --config "$RUNNER_TEMP/fetch.toml" fetch-models
