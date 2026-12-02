@@ -32,8 +32,9 @@ const DIMS: usize = 384;
 const K: usize = 8;
 const NDCG_K: usize = 10;
 
-/// Measured on this set at 384 dims.
-const HIT_AT_8_FLOOR: f64 = 45.0 / 48.0;
+/// Measured on this set at 384 dims: 45 of 48 on Apple Silicon and 44 of 48 on the
+/// x86 Linux CI runner, whose ONNX math differs slightly. The floor is the lower.
+const HIT_AT_8_FLOOR: f64 = 44.0 / 48.0;
 
 struct Question {
     id: String,
@@ -340,8 +341,8 @@ mod tests {
         };
 
         // Act and Assert
-        assert!(check_floor(&with_hits(45)).is_ok());
-        let err = check_floor(&with_hits(44)).unwrap_err();
+        assert!(check_floor(&with_hits(44)).is_ok());
+        let err = check_floor(&with_hits(43)).unwrap_err();
         assert!(err.contains("fell below the floor"), "{err}");
     }
 
