@@ -340,8 +340,8 @@ mod tests {
         };
 
         // Act and Assert
-        assert!(check_floor(&with_hits(24)).is_ok());
-        let err = check_floor(&with_hits(23)).unwrap_err();
+        assert!(check_floor(&with_hits(45)).is_ok());
+        let err = check_floor(&with_hits(44)).unwrap_err();
         assert!(err.contains("fell below the floor"), "{err}");
     }
 
