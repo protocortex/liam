@@ -546,6 +546,19 @@ fn rank_order(a_score: f64, a_rowid: i64, b_score: f64, b_rowid: i64) -> std::cm
     b_score.total_cmp(&a_score).then(a_rowid.cmp(&b_rowid))
 }
 
+/// How deep each search arm's ranked list is read before fusion. Each arm
+/// already applies the query's filters in its own search, so there is nothing
+/// to over-fetch for later; a deeper list lets ids sitting deep in two arms
+/// outvote the top hit of one arm, pushing it out of the first `k`.
+fn fusion_depth(k: usize) -> usize {
+    k.max(1)
+}
+
+fn cut_to(mut list: Vec<NodeId>, depth: usize) -> Vec<NodeId> {
+    list.truncate(depth);
+    list
+}
+
 /// Turns the lexical, vector and cold rank lists into one fused RRF score per
 /// candidate id, using `weight / (rrf_k + rank + 1)` summed across every list a
 /// candidate appears in. The first two lists weigh 1; `cold_weight` scales the
@@ -1167,6 +1180,12 @@ impl<B: Backend> Graph<B> {
         };
         timings.cold = q.embedding.is_some().then(|| started.elapsed());
 
+        let depth = fusion_depth(q.k);
+        let (lexical, vector, cold) = (
+            cut_to(lexical, depth),
+            cut_to(vector, depth),
+            cut_to(cold, depth),
+        );
         let ranks = Ranks::of(&lexical, &vector, &cold);
         let rrf = rrf_fuse(&lexical, &vector, &cold, self.rrf_k, self.cold_arm.weight);
 
