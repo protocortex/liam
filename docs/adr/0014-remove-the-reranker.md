@@ -3,7 +3,8 @@
 - **Status:** Accepted. Supersedes in part [ADR-0013](0013-arctic-default-embedder-and-reranker-off.md): the embedder decision stands, and the reranker decision and its 2026-11-17 addendum are superseded.
 - **Note, 2026-11-19:** the `ask` tool named here was removed by [ADR-0017](0017-remove-the-ask-tool.md). `recall` stays.
 - **Date created:** 2026-11-18
-- **Date modified:** 2026-11-18
+- **Note, 2026-12-02:** the claim in decision 1 that the wider pool leaves the order of the first `k` unchanged was wrong. See the correction at the end.
+- **Date modified:** 2026-12-02
 
 ## Context
 
@@ -74,3 +75,7 @@ The user decided to give up the large store gain for a lighter daemon.
   changes to store order, and the config section does nothing.
 - **A way back.** Late interaction retrieval or a reranker can return through a
   new ADR, with the numbers above as the bar to beat.
+
+## Correction, 2026-12-02
+
+Decision 1 said a candidate pool of twice `k` leaves the order of the first `k` unchanged. It did not. The store cut each search arm (text, vector, cold) to three times the pool before reciprocal rank fusion, so each arm went 48 deep for `k` of 8. A memory deep in both the text and the vector arm then outscored a memory found at rank 1 by the vector arm alone. On 48 fresh cross-language cases, hit@8 was 0.438 with the wider pool, against 0.833 before it on the earlier set. The fix keeps the pool and cuts each arm to the pool size before fusion. On the same fresh cases hit@8 rose from 0.438 to 0.917, with no loss on exact-term, same-language or the multilingual baseline.
