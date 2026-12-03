@@ -2021,7 +2021,8 @@ impl<B: Backend> Graph<B> {
     /// superseded again returns `original` itself unchanged.
     ///
     /// `memo` maps every node already walked to its terminal, so a long chain
-    /// is walked once per run instead of once per link.
+    /// is walked once per run instead of once per link. A cached terminal can
+    /// be superseded later in the same run, so each hit is checked before use.
     async fn terminal_supersession(
         &self,
         original: &NodeId,
@@ -2030,12 +2031,19 @@ impl<B: Backend> Graph<B> {
         let mut walked = Vec::new();
         let mut current = original.clone();
         let terminal = loop {
-            if let Some(known) = memo.get(&current) {
-                break known.clone();
+            if let Some(known) = memo.get(&current).cloned() {
+                if self.superseding_node(&known).await?.is_none() {
+                    break known;
+                }
+                walked.push(current.clone());
+                current = known;
+                continue;
             }
-            walked.push(current.clone());
             match self.superseding_node(&current).await? {
-                Some(next) => current = next,
+                Some(next) => {
+                    walked.push(current.clone());
+                    current = next;
+                }
                 None => break current,
             }
         };
