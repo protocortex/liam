@@ -20,13 +20,18 @@ See [Build and test](docs/development/build-and-test.md) for test commands and c
 
 ## Git hooks
 
-This repo ships a local `pre-push` hook that runs `cargo fmt --all --check` and blocks the push if it
-reports drift. Install it once after cloning:
+This repo ships a `pre-push` hook in `hooks/`. It runs `cargo fmt --all --check` and `cargo deny check`,
+and it blocks the push if either fails. It needs `cargo-deny` on your PATH:
 
 ```
-git config core.hooksPath hooks
+cargo install cargo-deny --locked
 ```
 
-**Warning:** `core.hooksPath` replaces git's hook-lookup directory entirely, it does not add to
-`.git/hooks`. If you already have a personal local hook, move it into `hooks/` first instead of running
-the command blind, or it will silently stop firing.
+Install the hook once after cloning. The symlink keeps your git config unchanged:
+
+```
+ln -sf ../../hooks/pre-push .git/hooks/pre-push
+```
+
+Do not set `core.hooksPath` for this. It replaces git's whole hook directory, so any personal hooks in
+the global directory stop firing for this repo.
