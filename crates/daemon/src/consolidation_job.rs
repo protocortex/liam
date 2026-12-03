@@ -212,11 +212,10 @@ impl ArchiveRun {
     /// database's directory, as the log directory is.
     fn from_config(config: &Config, database_path: &Path, log_dir: &Path) -> Option<Self> {
         let archive = &config.archive;
-        let dir = PathBuf::from(archive.dir.as_deref().filter(|_| archive.enabled)?);
-        let dir = match database_path.parent() {
-            Some(parent) if dir.is_relative() => parent.join(dir),
-            _ => dir,
-        };
+        let dir = liam_daemon::models::resolve_archive_dir(
+            archive.dir.as_deref().filter(|_| archive.enabled)?,
+            database_path,
+        );
         Some(Self {
             log_dir: log_dir.to_path_buf(),
             dir,

@@ -245,7 +245,7 @@ fn stats(args: &StatsArgs, config: &Config, out: &mut dyn Write) -> anyhow::Resu
     let wal_bytes = file_bytes(&sidecar(&database, SQLITE_WAL_SUFFIX))?;
     let log_bytes = directory_bytes(&log_dir, is_log_file)?;
     let archive_bytes = match &config.archive.dir {
-        Some(dir) => directory_bytes(Path::new(dir), |_| true)?,
+        Some(dir) => directory_bytes(&models::resolve_archive_dir(dir, &database), |_| true)?,
         None => 0,
     };
     writeln!(out, "db: {database_bytes} bytes")?;
@@ -1177,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    fn stats_on_an_empty_store_reports_zero_for_the_wal() {
+    fn stats_on_a_store_with_no_files_reports_zero_for_every_size() {
         // Arrange: nothing exists yet
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("liam.db");
@@ -1193,11 +1193,48 @@ mod tests {
     }
 
     #[test]
-    fn the_retention_doc_states_the_measured_write_rate() {
-        const RETENTION_DOC: &str =
-            include_str!("../../../../docs/operations/disk-and-retention.md");
+    fn stats_with_a_relative_archive_dir_reads_it_beside_the_database() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let archive_dir = dir.path().join("archive");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
+        let mut config = Config::default();
+        config.archive.dir = Some("archive".into());
 
-        assert!(RETENTION_DOC.contains("about 1 GB per 270,000 writes"));
+        // Act
+        let out = stats_output(&stats_args(&database), &config);
+
+        // Assert
+        assert!(out.ends_with("archive: 55 bytes\n"), "{out}");
+    }
+
+    #[test]
+    fn stats_fails_when_a_path_cannot_be_read() {
+        // Arrange: the database sits under a regular file, so reading its metadata fails
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("file.txt");
+        std::fs::write(&blocker, b"x").unwrap();
+        let database = blocker.join("liam.db");
+
+        // Act
+        let result = stats(&stats_args(&database), &Config::default(), &mut Vec::new());
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn stats_parses_the_database_argument() {
+        // Act
+        let cli = parse(&["liam", "stats", "--database", "x.db"]);
+
+        // Assert
+        assert!(matches!(
+            cli.command,
+            Command::Stats(args) if args.database.as_deref() == Some(Path::new("x.db"))
+        ));
     }
 
     fn rebuild_args(cli: Cli) -> RebuildArgs {

@@ -83,6 +83,17 @@ fn resolve_log_dir_with_home(
     }
 }
 
+/// The archive directory for `dir`, taken as configured (`~` already expanded).
+/// A relative `dir` is taken from the database's directory, as the log is, so
+/// the daemon and `liam stats` read the same archive.
+pub fn resolve_archive_dir(dir: &str, database: &std::path::Path) -> PathBuf {
+    let dir = PathBuf::from(dir);
+    match database.parent() {
+        Some(parent) if dir.is_relative() => parent.join(dir),
+        _ => dir,
+    }
+}
+
 /// The directory consolidation runs keep their snapshots in: `[consolidation]
 /// snapshot_dir` when set, else the default beside the database. Resolved like
 /// the log directory, so `liamd` and `liam consolidate` agree.

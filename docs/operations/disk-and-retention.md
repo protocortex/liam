@@ -7,7 +7,7 @@ Run `liam stats` to see how much disk a store uses. It prints four lines, each i
 - `db`: the database file and its shared-memory index (`-shm`).
 - `wal`: the SQLite write-ahead log (`-wal`) beside the database.
 - `log`: the event log segments (`.wal`) and compacted partitions (`.parquet`) in the log directory.
-- `archive`: every file in the `[archive]` directory. It is zero when no archive is configured.
+- `archive`: every file in the `[archive]` directory. It is zero when `[archive] dir` is not set.
 
 A missing file or directory counts as zero, so the command succeeds on a store that has not written anything yet. It reads file sizes only, so it works while a daemon runs.
 
