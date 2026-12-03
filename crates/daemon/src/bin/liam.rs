@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use async_trait::async_trait;
 use clap::{Args, Parser, Subcommand};
-use liam_log::wal::{WalConfig, MANIFEST_NAME};
+use liam_log::wal::{WalConfig, MANIFEST_NAME, PARQUET_EXTENSION, SEGMENT_EXTENSION};
 use liam_log::LogWriter;
 use liam_store::{
     ContentEmbedder, DefaultGraph, EmbedError, Error as StoreError, GraphConfig, MismatchSource,
@@ -76,6 +76,16 @@ enum Command {
     /// merge near-duplicates, maintain, then commit or roll back. An unfinished
     /// run is resumed. Resynthesis is left to the daemon's scheduled runs.
     Consolidate(ConsolidateArgs),
+    /// Print the on-disk size of the database, the log's WAL segments, its
+    /// compacted segments and the archive. Works while a daemon runs.
+    Stats(StatsArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct StatsArgs {
+    /// The database. Defaults to `database_path` from the config.
+    #[arg(long, value_name = "PATH")]
+    database: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -185,6 +195,7 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Stats(args) => stats(&args, &config, &mut std::io::stdout()),
         Command::Eval(EvalArgs {
             command: EvalCommand::Retrieval(args),
         }) => {
@@ -215,6 +226,61 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Writes the sizes `liam stats` reports. A directory that does not exist
+/// counts as zero bytes, since a fresh store has no WAL or archive yet.
+fn stats(args: &StatsArgs, config: &Config, out: &mut dyn Write) -> anyhow::Result<()> {
+    let database = match &args.database {
+        Some(path) => expand_home("--database", path)?,
+        None => models::resolve_config_path("database_path", &config.database_path)?,
+    };
+    let log_dir = models::resolve_log_dir(config, &database)?;
+    let database_bytes = match std::fs::metadata(&database) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error).with_context(|| format!("reading {}", database.display())),
+    };
+    let archive_bytes = match &config.archive.dir {
+        Some(dir) => directory_bytes(Path::new(dir), None)?,
+        None => 0,
+    };
+    writeln!(out, "db: {database_bytes} bytes")?;
+    writeln!(
+        out,
+        "wal: {} bytes",
+        directory_bytes(&log_dir, Some(SEGMENT_EXTENSION))?
+    )?;
+    writeln!(
+        out,
+        "log: {} bytes",
+        directory_bytes(&log_dir, Some(PARQUET_EXTENSION))?
+    )?;
+    writeln!(out, "archive: {archive_bytes} bytes")?;
+    Ok(())
+}
+
+/// The total size of the regular files directly in `dir`, limited to one
+/// extension when given. A missing directory is empty.
+fn directory_bytes(dir: &Path, extension: Option<&str>) -> anyhow::Result<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut total = 0;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        let metadata = entry
+            .metadata()
+            .with_context(|| format!("reading {}", entry.path().display()))?;
+        let matches =
+            extension.is_none_or(|wanted| entry.path().extension() == Some(wanted.as_ref()));
+        if metadata.is_file() && matches {
+            total += metadata.len();
+        }
+    }
+    Ok(total)
 }
 
 /// Exit code of a run that was rolled back: the store is as it was.
@@ -1009,6 +1075,78 @@ mod tests {
         let code = consolidate(&args, &Config::default(), &dir.path().join("liam.toml"));
 
         assert_eq!(code, 0);
+    }
+
+    fn stats_output(args: &StatsArgs, config: &Config) -> String {
+        let mut out = Vec::new();
+        stats(args, config, &mut out).expect("stats succeeds");
+        String::from_utf8(out).unwrap()
+    }
+
+    fn stats_args(database: &Path) -> StatsArgs {
+        StatsArgs {
+            database: Some(database.to_path_buf()),
+        }
+    }
+
+    #[test]
+    fn stats_reports_each_size_equal_to_its_file_on_disk() {
+        // Arrange: a database, a WAL segment, a compacted segment and an archive
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let log_dir = dir.path().join("liam.log");
+        let archive_dir = dir.path().join("archive");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        std::fs::write(&database, vec![0u8; 4096]).unwrap();
+        std::fs::write(log_dir.join("00000000000000000001.wal"), vec![0u8; 300]).unwrap();
+        std::fs::write(log_dir.join("00000000000000000000.parquet"), vec![0u8; 70]).unwrap();
+        std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
+        let mut config = Config::default();
+        config.archive.dir = Some(archive_dir.to_str().unwrap().into());
+
+        // Act
+        let out = stats_output(&stats_args(&database), &config);
+
+        // Assert
+        assert_eq!(
+            out,
+            "db: 4096 bytes\nwal: 300 bytes\nlog: 70 bytes\narchive: 55 bytes\n"
+        );
+    }
+
+    #[test]
+    fn stats_without_an_archive_reports_zero_and_succeeds() {
+        // Arrange: a database and a WAL segment, no archive configured
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let log_dir = dir.path().join("liam.log");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(&database, vec![0u8; 10]).unwrap();
+        std::fs::write(log_dir.join("00000000000000000000.wal"), vec![0u8; 20]).unwrap();
+
+        // Act
+        let out = stats_output(&stats_args(&database), &Config::default());
+
+        // Assert
+        assert!(out.contains("archive: 0 bytes\n"), "{out}");
+        assert!(out.contains("wal: 20 bytes\n"), "{out}");
+    }
+
+    #[test]
+    fn stats_on_an_empty_store_reports_zero_for_the_wal() {
+        // Arrange: nothing exists yet
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+
+        // Act
+        let out = stats_output(&stats_args(&database), &Config::default());
+
+        // Assert
+        assert_eq!(
+            out,
+            "db: 0 bytes\nwal: 0 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
+        );
     }
 
     fn rebuild_args(cli: Cli) -> RebuildArgs {
