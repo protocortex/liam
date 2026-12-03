@@ -193,10 +193,12 @@ impl Consolidator {
         } else {
             self.forward(shared, &mut manifest).await?
         };
-        match verdict {
+        let ended = match verdict {
             Verdict::Commit => self.commit(manifest),
             Verdict::Rollback(reason) => self.roll_back(shared, manifest, &reason).await,
-        }
+        };
+        truncate_wal(shared).await;
+        ended
     }
 
     /// Finishes a rollback that a crash interrupted, so the store is right
@@ -607,6 +609,19 @@ fn remove_dir_if_present(path: &Path) {
     }
 }
 
+/// The run's writes and its snapshot copy leave a large log behind; emptying it
+/// keeps that size off the disk. The next run empties it again, so a failure is
+/// logged and not raised.
+async fn truncate_wal(shared: &SharedStore) {
+    let truncated = match shared.get().await {
+        Ok(store) => store.truncate_wal().await.map_err(anyhow::Error::from),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = truncated {
+        tracing::warn!(%error, "consolidation: could not empty the write-ahead log");
+    }
+}
+
 mod rollback;
 #[cfg(test)]
 mod rollback_tests;
@@ -614,3 +629,5 @@ mod rollback_tests;
 mod tests;
 #[cfg(test)]
 mod tier_tests;
+#[cfg(test)]
+mod wal_tests;

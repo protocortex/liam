@@ -38,6 +38,10 @@ use read_hooks::ReadHooks;
 /// correct, not a parameter nobody can set yet.
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
+/// The size the write-ahead log is trimmed to after a checkpoint resets it, so
+/// one large burst of writes does not leave a file that size on disk for good.
+const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+
 /// The smallest read pool `open` will ever build. A semaphore with zero
 /// permits would block every read forever, so a configured `read_pool_size`
 /// of 0 is floored to this instead of producing an empty pool.
@@ -321,6 +325,12 @@ async fn configure_connection(conn: &Connection) -> Result<()> {
     conn.query("PRAGMA synchronous = NORMAL", ())
         .await
         .map_err(err)?;
+    conn.query(
+        &format!("PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT_BYTES}"),
+        (),
+    )
+    .await
+    .map_err(err)?;
     Ok(())
 }
 
@@ -1069,6 +1079,33 @@ mod tests {
 
         // Assert
         assert_eq!(rows[0].get_i64(0).unwrap(), BUSY_TIMEOUT_MS);
+    }
+
+    #[tokio::test]
+    async fn every_connection_has_the_journal_size_limit() {
+        // Arrange
+        let (_dir, backend) = file_backend_at("limit.db", ARBITRARY_POOL_SIZE).await;
+
+        // Act
+        let write = backend
+            .query("PRAGMA journal_size_limit", &[])
+            .await
+            .expect("query journal_size_limit");
+        let lease = backend.read_pool.checkout().await.expect("check out");
+        let read = read_rows(
+            lease
+                .conn()
+                .query("PRAGMA journal_size_limit", ())
+                .await
+                .expect("query journal_size_limit"),
+            &ReadHooks::none(),
+        )
+        .await
+        .expect("read journal_size_limit rows");
+
+        // Assert
+        assert_eq!(write[0].get_i64(0).unwrap(), JOURNAL_SIZE_LIMIT_BYTES);
+        assert_eq!(read[0].get_i64(0).unwrap(), JOURNAL_SIZE_LIMIT_BYTES);
     }
 
     #[tokio::test]

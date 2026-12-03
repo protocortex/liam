@@ -40,7 +40,7 @@ impl<B: Backend> Graph<B> {
             .execute(FTS_OPTIMIZE, &[])
             .await
             .map_err(|error| step("optimize the full-text index", error))?;
-        let checkpoint = self.empty_the_log().await?;
+        let checkpoint = self.truncate_wal().await?;
         self.backend
             .execute(INCREMENTAL_VACUUM, &[])
             .await
@@ -54,7 +54,14 @@ impl<B: Backend> Graph<B> {
         Ok(report)
     }
 
-    async fn empty_the_log(&self) -> Result<CheckpointResult> {
+    /// Moves every frame of the write-ahead log into the database file and
+    /// empties the log file, retrying while a reader holds frames.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `Error::ScrubIncomplete` when a reader still holds frames
+    /// after the last attempt.
+    pub async fn truncate_wal(&self) -> Result<CheckpointResult> {
         let mut last = None;
         for attempt in 1..=CHECKPOINT_ATTEMPTS {
             let result = self

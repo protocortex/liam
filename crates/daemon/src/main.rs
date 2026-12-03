@@ -52,6 +52,7 @@ pub use liam_daemon::recall;
 use config::Config;
 use consolidation_job::{ConsolidationJob, JobSetup};
 use liam_daemon::consolidation::maintenance::standard_steps;
+use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::models::{
     build_embedder, resolve_config_path, resolve_log_dir, resolve_snapshot_dir,
 };
@@ -335,6 +336,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         ))
     });
 
+    let stopping_shared = server.shared_store();
     let served = match mode {
         cli::Mode::Serve => serve_socket(&config, server, shutdown.token()).await,
         // `run` returns on `Proxy` before this function is ever called, and
@@ -358,6 +360,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         cli::Mode::Stdio => serve_stdio(server, shutdown.token()).await,
     };
     stop_background_tasks(&shutdown, usage_flush, maintenance, compactor).await;
+    truncate_wal_on_stop(&stopping_shared).await;
     match (served, shutdown.failure()) {
         (Err(error), _) | (Ok(()), Some(error)) => Err(error),
         (Ok(()), None) => Ok(()),
@@ -377,6 +380,26 @@ async fn serve_stdio(server: MemoryServer, shutdown: CancellationToken) -> anyho
     watcher.abort();
     finished?;
     Ok(())
+}
+
+/// Upper bound on the wait to empty the write-ahead log at stop, so a reader
+/// that never lets go cannot keep the process from exiting.
+const WAL_TRUNCATE_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Empties the write-ahead log so a stopped daemon leaves no large log behind.
+/// The next start recovers whatever is left, so a failure or a timeout is only
+/// logged.
+async fn truncate_wal_on_stop(shared: &SharedStore) {
+    let truncate = async {
+        let store = shared.get().await?;
+        store.truncate_wal().await?;
+        anyhow::Ok(())
+    };
+    match tokio::time::timeout(WAL_TRUNCATE_DEADLINE, truncate).await {
+        Ok(Ok(())) => tracing::info!("write-ahead log emptied"),
+        Ok(Err(error)) => tracing::warn!(%error, "could not empty the write-ahead log at stop"),
+        Err(_) => tracing::warn!("emptying the write-ahead log timed out at stop"),
+    }
 }
 
 /// Flushes the usage counts once the transports have drained, then stops the
