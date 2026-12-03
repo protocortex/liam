@@ -1,5 +1,12 @@
 #!/usr/bin/env sh
-# Blocks pushes with unformatted Rust code. Issue #82's fmt drift got past a
-# local commit and would have failed CI on push; this catches it earlier.
-cargo fmt --all --check
-exit $?
+# Blocks pushes that CI would reject: unformatted Rust code (issue #82) and a
+# cargo-deny policy failure. CI runs the same two checks, so this catches them
+# before the push instead of after it. cargo-deny runs on every push, not only
+# when Cargo files change, because advisories can start failing on an unchanged
+# lockfile (a yanked crate is the example).
+if ! command -v cargo-deny >/dev/null 2>&1; then
+  echo "pre-push: cargo-deny is not installed. Run: cargo install cargo-deny --locked" >&2
+  exit 1
+fi
+cargo fmt --all --check || exit $?
+cargo deny check || exit $?
