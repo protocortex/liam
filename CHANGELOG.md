@@ -17,6 +17,7 @@ All notable changes to LIAM are recorded here. The format follows
   (`embed_failed`, `synthesis_unavailable`), and a degraded reply
   starts with a marker line that names each reason. A new `degraded_replies` metric counts them by tool and reason.
   See [Degraded replies](docs/reference/tools.md#degraded-replies).
+- `liam stats` prints the sizes of the database, its WAL, the event log and the archive. See [disk and retention](docs/operations/disk-and-retention.md).
 
 ### Changed
 

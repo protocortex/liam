@@ -228,41 +228,60 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Writes the sizes `liam stats` reports. A directory that does not exist
-/// counts as zero bytes, since a fresh store has no WAL or archive yet.
+const SQLITE_WAL_SUFFIX: &str = "-wal";
+const SQLITE_SHM_SUFFIX: &str = "-shm";
+
+/// Writes the sizes `liam stats` reports. `wal` is the SQLite write-ahead log
+/// and `log` holds the event log segments and parquet files. A missing file or
+/// directory counts as zero bytes.
 fn stats(args: &StatsArgs, config: &Config, out: &mut dyn Write) -> anyhow::Result<()> {
     let database = match &args.database {
         Some(path) => expand_home("--database", path)?,
         None => models::resolve_config_path("database_path", &config.database_path)?,
     };
     let log_dir = models::resolve_log_dir(config, &database)?;
-    let database_bytes = match std::fs::metadata(&database) {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(error).with_context(|| format!("reading {}", database.display())),
-    };
+    let database_bytes =
+        file_bytes(&database)? + file_bytes(&sidecar(&database, SQLITE_SHM_SUFFIX))?;
+    let wal_bytes = file_bytes(&sidecar(&database, SQLITE_WAL_SUFFIX))?;
+    let log_bytes = directory_bytes(&log_dir, is_log_file)?;
     let archive_bytes = match &config.archive.dir {
-        Some(dir) => directory_bytes(Path::new(dir), None)?,
+        Some(dir) => directory_bytes(Path::new(dir), |_| true)?,
         None => 0,
     };
     writeln!(out, "db: {database_bytes} bytes")?;
-    writeln!(
-        out,
-        "wal: {} bytes",
-        directory_bytes(&log_dir, Some(SEGMENT_EXTENSION))?
-    )?;
-    writeln!(
-        out,
-        "log: {} bytes",
-        directory_bytes(&log_dir, Some(PARQUET_EXTENSION))?
-    )?;
+    writeln!(out, "wal: {wal_bytes} bytes")?;
+    writeln!(out, "log: {log_bytes} bytes")?;
     writeln!(out, "archive: {archive_bytes} bytes")?;
     Ok(())
 }
 
-/// The total size of the regular files directly in `dir`, limited to one
-/// extension when given. A missing directory is empty.
-fn directory_bytes(dir: &Path, extension: Option<&str>) -> anyhow::Result<u64> {
+fn is_log_file(path: &Path) -> bool {
+    let extension = path.extension();
+    [SEGMENT_EXTENSION, PARQUET_EXTENSION]
+        .iter()
+        .any(|wanted| extension == Some(std::ffi::OsStr::new(wanted)))
+}
+
+fn sidecar(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// The size of `path` when it is a regular file. A missing file, or one removed
+/// by a concurrent sweep, counts as zero bytes.
+fn file_bytes(path: &Path) -> anyhow::Result<u64> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(metadata.len()),
+        Ok(_) => Ok(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// The total size of the regular files directly in `dir` that `keep` accepts.
+/// A missing directory is empty. Entries that `keep` rejects are not stat'd.
+fn directory_bytes(dir: &Path, keep: impl Fn(&Path) -> bool) -> anyhow::Result<u64> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -270,14 +289,11 @@ fn directory_bytes(dir: &Path, extension: Option<&str>) -> anyhow::Result<u64> {
     };
     let mut total = 0;
     for entry in entries {
-        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
-        let metadata = entry
-            .metadata()
-            .with_context(|| format!("reading {}", entry.path().display()))?;
-        let matches =
-            extension.is_none_or(|wanted| entry.path().extension() == Some(wanted.as_ref()));
-        if metadata.is_file() && matches {
-            total += metadata.len();
+        let path = entry
+            .with_context(|| format!("reading {}", dir.display()))?
+            .path();
+        if keep(&path) {
+            total += file_bytes(&path)?;
         }
     }
     Ok(total)
@@ -1091,46 +1107,73 @@ mod tests {
 
     #[test]
     fn stats_reports_each_size_equal_to_its_file_on_disk() {
-        // Arrange: a database, a WAL segment, a compacted segment and an archive
+        // Arrange: a database with its SQLite sidecars, a log directory and an archive
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("liam.db");
         let log_dir = dir.path().join("liam.log");
         let archive_dir = dir.path().join("archive");
-        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::create_dir_all(log_dir.join("stale.wal")).unwrap();
         std::fs::create_dir_all(&archive_dir).unwrap();
         std::fs::write(&database, vec![0u8; 4096]).unwrap();
+        std::fs::write(sidecar(&database, SQLITE_SHM_SUFFIX), vec![0u8; 32]).unwrap();
+        std::fs::write(sidecar(&database, SQLITE_WAL_SUFFIX), vec![0u8; 500]).unwrap();
         std::fs::write(log_dir.join("00000000000000000001.wal"), vec![0u8; 300]).unwrap();
         std::fs::write(log_dir.join("00000000000000000000.parquet"), vec![0u8; 70]).unwrap();
+        std::fs::write(log_dir.join("notes.txt"), vec![0u8; 999]).unwrap();
         std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
+        std::fs::write(archive_dir.join("manifest.json"), vec![0u8; 9]).unwrap();
         let mut config = Config::default();
         config.archive.dir = Some(archive_dir.to_str().unwrap().into());
 
         // Act
         let out = stats_output(&stats_args(&database), &config);
 
+        // Assert: db counts the main file and -shm, wal is the -wal sidecar, and
+        // log counts the .wal and .parquet files in the log directory only.
+        assert_eq!(
+            out,
+            "db: 4128 bytes\nwal: 500 bytes\nlog: 370 bytes\narchive: 64 bytes\n"
+        );
+    }
+
+    #[test]
+    fn stats_without_a_database_argument_reads_the_configured_database() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        std::fs::write(&database, vec![0u8; 10]).unwrap();
+        let config = Config {
+            database_path: database.to_str().unwrap().into(),
+            ..Config::default()
+        };
+        let args = StatsArgs { database: None };
+
+        // Act
+        let out = stats_output(&args, &config);
+
         // Assert
         assert_eq!(
             out,
-            "db: 4096 bytes\nwal: 300 bytes\nlog: 70 bytes\narchive: 55 bytes\n"
+            "db: 10 bytes\nwal: 0 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
         );
     }
 
     #[test]
     fn stats_without_an_archive_reports_zero_and_succeeds() {
-        // Arrange: a database and a WAL segment, no archive configured
+        // Arrange: a database and its WAL sidecar, no archive configured
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("liam.db");
-        let log_dir = dir.path().join("liam.log");
-        std::fs::create_dir_all(&log_dir).unwrap();
         std::fs::write(&database, vec![0u8; 10]).unwrap();
-        std::fs::write(log_dir.join("00000000000000000000.wal"), vec![0u8; 20]).unwrap();
+        std::fs::write(sidecar(&database, SQLITE_WAL_SUFFIX), vec![0u8; 20]).unwrap();
 
         // Act
         let out = stats_output(&stats_args(&database), &Config::default());
 
         // Assert
-        assert!(out.contains("archive: 0 bytes\n"), "{out}");
-        assert!(out.contains("wal: 20 bytes\n"), "{out}");
+        assert_eq!(
+            out,
+            "db: 10 bytes\nwal: 20 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
+        );
     }
 
     #[test]
@@ -1147,6 +1190,14 @@ mod tests {
             out,
             "db: 0 bytes\nwal: 0 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
         );
+    }
+
+    #[test]
+    fn the_retention_doc_states_the_measured_write_rate() {
+        const RETENTION_DOC: &str =
+            include_str!("../../../../docs/operations/disk-and-retention.md");
+
+        assert!(RETENTION_DOC.contains("about 1 GB per 270,000 writes"));
     }
 
     fn rebuild_args(cli: Cli) -> RebuildArgs {
