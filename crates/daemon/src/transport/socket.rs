@@ -49,10 +49,15 @@ const SUN_PATH_CAPACITY: usize = 104;
 /// Longest socket path, in bytes, that `bind` accepts.
 const MAX_SOCKET_PATH_BYTES: usize = SUN_PATH_CAPACITY - 1;
 
-/// Smallest connection cap `accept_loop` will ever honour. A `Semaphore`
-/// started with zero permits never issues one, so the loop's very first
-/// permit acquire, which happens before it ever calls `accept()`, would
-/// wait forever: a configured `max_connections` of 0 is floored to this
+/// Longest `accept_loop` waits to deliver the over-cap rejection. A client
+/// that never reads must not hold its connection open indefinitely.
+const REJECT_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// JSON-RPC server error code carried by the over-cap rejection.
+const OVER_CAP_ERROR_CODE: i64 = -32000;
+
+/// Smallest connection cap `accept_loop` will ever honour. A cap of 0 would
+/// reject every client, so a configured `max_connections` of 0 is floored to this
 /// instead of taken literally.
 const MIN_MAX_CONNECTIONS: usize = 1;
 
@@ -170,14 +175,13 @@ async fn prepare_existing_path(path: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// Floors a configured connection cap so `accept_loop` can never wedge
-/// itself waiting on a permit that can never be issued. See
-/// [`MIN_MAX_CONNECTIONS`] for why 0 specifically is the dangerous value.
+/// Floors a configured connection cap so `accept_loop` never rejects every
+/// client. See [`MIN_MAX_CONNECTIONS`].
 fn floor_max_connections(max_connections: usize) -> usize {
     if max_connections == 0 {
         tracing::warn!(
             "socket.max_connections was 0; clamping to {MIN_MAX_CONNECTIONS}, or the \
-             listener would wait forever for a connection permit that could never be issued"
+             listener would reject every client"
         );
         MIN_MAX_CONNECTIONS
     } else {
@@ -195,10 +199,10 @@ fn floor_max_connections(max_connections: usize) -> usize {
 ///
 /// `max_connections` bounds how many sessions may be open at once: without
 /// it an unbounded accept loop can exhaust file descriptors, so this is a
-/// real resource bound, not a nicety. The permit is acquired before
-/// `accept()` runs, so once the cap is reached further clients queue in the
-/// kernel's own backlog instead of piling up as accepted-but-unserved
-/// connections inside this process.
+/// real resource bound, not a nicety. A client is always accepted first;
+/// when no permit is free it gets a JSON-RPC error naming `max_connections`
+/// (see [`reject_over_cap`]) and is closed, rather than waiting unseen in
+/// the kernel backlog.
 ///
 /// `producers` is the `[producers]` table each connection's `initialize`
 /// handshake gets resolved against (see `handle_connection`); an `Arc`
@@ -223,7 +227,8 @@ pub async fn accept_loop(
     cancel: CancellationToken,
     drain_deadline: Duration,
 ) -> anyhow::Result<()> {
-    let permits = Arc::new(Semaphore::new(floor_max_connections(max_connections)));
+    let max_connections = floor_max_connections(max_connections);
+    let permits = Arc::new(Semaphore::new(max_connections));
     let listener = source.listener();
     match source.owned_path() {
         Some(path) => {
@@ -242,14 +247,6 @@ pub async fn accept_loop(
     let mut accept_error = None;
 
     loop {
-        let permit = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => break,
-            permit = Arc::clone(&permits).acquire_owned() => {
-                permit.expect("the semaphore is never closed")
-            }
-        };
-
         let accepted = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
@@ -266,6 +263,16 @@ pub async fn accept_loop(
                 accept_error = Some(error);
                 break;
             }
+        };
+
+        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+            tracing::warn!(
+                max_connections,
+                "rejecting a client: the connection cap is reached"
+            );
+            sessions.spawn(reject_over_cap(stream, max_connections));
+            while sessions.try_join_next().is_some() {}
+            continue;
         };
 
         let server = server.clone();
@@ -295,6 +302,56 @@ pub async fn accept_loop(
             "socket listener stopped accepting: {error}"
         )),
         None => Ok(()),
+    }
+}
+
+/// Tells an over-cap client why it is being turned away, then drops it. The
+/// write has its own timeout so a client that never reads cannot hold on.
+async fn reject_over_cap(mut stream: UnixStream, max_connections: usize) {
+    use tokio::io::AsyncWriteExt;
+    let frame = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+            "code": OVER_CAP_ERROR_CODE,
+            "message": format!(
+                "liamd is at its connection limit (max_connections = {max_connections}); \
+                 close an idle session and retry"
+            ),
+        },
+    });
+    let mut line = frame.to_string();
+    line.push('\n');
+    let written =
+        tokio::time::timeout(REJECT_WRITE_TIMEOUT, stream.write_all(line.as_bytes())).await;
+    if !matches!(written, Ok(Ok(()))) {
+        tracing::debug!("could not deliver the over-cap rejection to the client");
+    }
+}
+
+/// What a health probe learned about a running listener.
+// No binary calls the probe yet.
+#[allow(dead_code)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Health {
+    /// The listener accepted the probe and the daemon has a free session slot.
+    Serving,
+    /// The listener answered, but every session slot is taken.
+    AtCapacity,
+}
+
+/// Checks that the daemon at `path` is accepting connections. It never needs
+/// a session slot: at the cap the listener's rejection counts as an answer.
+#[allow(dead_code)]
+pub async fn probe_health(path: &Path, wait: Duration) -> anyhow::Result<Health> {
+    use tokio::io::AsyncReadExt;
+    let mut stream = UnixStream::connect(path).await?;
+    let mut buf = [0u8; 1];
+    match tokio::time::timeout(wait, stream.read(&mut buf)).await {
+        Ok(Ok(n)) if n > 0 => Ok(Health::AtCapacity),
+        Ok(Ok(_)) => anyhow::bail!("the listener closed the probe without answering"),
+        Ok(Err(error)) => Err(error.into()),
+        Err(_elapsed) => Ok(Health::Serving),
     }
 }
 
@@ -1092,5 +1149,106 @@ mod tests {
             path.exists(),
             "an Activated socket must survive the accept loop stopping"
         );
+    }
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// Starts an accept loop with `cap` and fills every effective slot with
+    /// an idle raw connection, returning the socket path and the held clients.
+    async fn loop_at_cap(cap: usize) -> (TestPath, Vec<UnixStream>) {
+        let path = TestPath::new();
+        let source = bind(&path).await.expect("bind");
+        tokio::spawn(accept_loop(
+            source,
+            test_server().await,
+            cap,
+            default_producers(),
+            CancellationToken::new(),
+            shutdown::DEFAULT_DRAIN_DEADLINE,
+        ));
+        let mut held = Vec::new();
+        for _ in 0..floor_max_connections(cap) {
+            held.push(UnixStream::connect(&*path).await.expect("fill a slot"));
+        }
+        // Let the loop take its permits before the next client arrives.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        (path, held)
+    }
+
+    #[tokio::test]
+    async fn a_client_over_the_cap_is_told_the_limit() {
+        for (cap, effective) in [(0, 1), (1, 1), (16, 16)] {
+            assert_over_cap_client_is_told(cap, effective).await;
+        }
+    }
+
+    async fn assert_over_cap_client_is_told(cap: usize, effective: usize) {
+        use tokio::io::AsyncReadExt;
+        // Arrange: every session slot is taken
+        let (path, _held) = loop_at_cap(cap).await;
+
+        // Act: one more client connects and reads
+        let mut extra = UnixStream::connect(&*path).await.expect("connect");
+        let mut reply = String::new();
+        tokio::time::timeout(TEST_TIMEOUT, extra.read_to_string(&mut reply))
+            .await
+            .expect("the rejection must arrive within the timeout")
+            .expect("read");
+
+        // Assert: the error names the limit and the effective cap
+        assert!(reply.contains("max_connections"), "got: {reply}");
+        assert!(
+            reply.contains(&format!("max_connections = {effective}")),
+            "got: {reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_reading_over_cap_client_does_not_stall_the_next_accept() {
+        use tokio::io::AsyncReadExt;
+        // Arrange: at the cap, with an over-cap client that never reads
+        let (path, held) = loop_at_cap(1).await;
+        let _silent = UnixStream::connect(&*path).await.expect("connect");
+
+        // Act: a slot frees up and a new client connects
+        drop(held);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut next = UnixStream::connect(&*path).await.expect("connect");
+
+        // Assert: the loop accepted it as a session, so no rejection arrives
+        let mut buf = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_millis(500), next.read(&mut buf)).await;
+        assert!(
+            read.is_err(),
+            "the next client must be served, got: {read:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_health_probe_succeeds_at_the_cap_without_a_slot() {
+        // Arrange: every session slot is taken
+        let (path, _held) = loop_at_cap(2).await;
+
+        // Act
+        let health = probe_health(&path, TEST_TIMEOUT).await.expect("probe");
+
+        // Assert
+        assert_eq!(health, Health::AtCapacity);
+    }
+
+    #[tokio::test]
+    async fn the_health_probe_reports_serving_with_a_free_slot() {
+        // Arrange
+        let (path, _held) = loop_at_cap(2).await;
+        drop(_held);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // Act
+        let health = probe_health(&path, Duration::from_millis(300))
+            .await
+            .expect("probe");
+
+        // Assert
+        assert_eq!(health, Health::Serving);
     }
 }

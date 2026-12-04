@@ -112,8 +112,9 @@ pub struct Config {
     /// Ceiling on concurrent Unix-socket connections `transport::socket`'s
     /// accept loop holds open at once. Without a cap, an unbounded accept
     /// loop can exhaust file descriptors, so this is a real resource bound,
-    /// not a nicety. `0` is floored to 1 by the accept loop rather than
-    /// silently wedging it: see `transport::socket::floor_max_connections`.
+    /// not a nicety. A client over the cap gets an error and is closed. `0`
+    /// is floored to 1 by the accept loop, which would otherwise reject
+    /// everyone: see `transport::socket::floor_max_connections`.
     pub max_connections: usize,
     /// MCP client name to canonical producer id, plus the fallback id for a
     /// client this map does not name.
