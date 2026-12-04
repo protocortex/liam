@@ -182,6 +182,23 @@ mod tests {
     }
 
     #[test]
+    fn a_writer_that_keeps_only_the_live_file_empties_it_in_place() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("liamd.log");
+        let mut writer = RotatingWriter::open(path.clone(), 10, 1).expect("open writer");
+        writer.write_all(b"0123456789").expect("fill the file");
+
+        // Act
+        writer.write_all(b"next").expect("write past the limit");
+        writer.flush().expect("flush");
+
+        // Assert
+        assert_eq!(fs::read_to_string(&path).expect("live"), "next");
+        assert_eq!(file_count(dir.path()), 1);
+    }
+
+    #[test]
     fn the_sixth_rotation_deletes_the_oldest_file() {
         // Arrange
         let dir = tempfile::tempdir().expect("temp dir");

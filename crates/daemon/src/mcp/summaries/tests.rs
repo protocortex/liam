@@ -303,6 +303,46 @@ async fn one_summary_is_walked_down_to_its_children_derivations_and_closure() {
 }
 
 #[tokio::test]
+async fn a_summary_of_summaries_shows_its_child_summaries_and_names_one_that_is_gone() {
+    // Arrange
+    let server = server().await;
+    let child = seed(
+        &server,
+        Seed {
+            text: "child summary text",
+            ..Seed::default()
+        },
+    )
+    .await;
+    let parent = seed(
+        &server,
+        Seed {
+            level: 2,
+            text: "parent summary text",
+            children: vec![
+                (child.clone(), ChildKind::Summary),
+                ("gone-summary".to_string(), ChildKind::Summary),
+            ],
+            ..Seed::default()
+        },
+    )
+    .await;
+
+    // Act
+    let shown = server
+        .summaries(Parameters(SummariesArgs {
+            id: Some(parent),
+            ..tool_args()
+        }))
+        .await;
+
+    // Assert
+    assert!(shown.contains("children (2):"), "{shown}");
+    assert!(shown.contains("child summary text"), "{shown}");
+    assert!(shown.contains("[missing child gone-summary]"), "{shown}");
+}
+
+#[tokio::test]
 async fn an_unknown_summary_id_is_an_error_naming_it() {
     // Arrange
     let server = server().await;

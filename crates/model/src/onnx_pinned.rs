@@ -236,6 +236,52 @@ mod tests {
     }
 
     #[test]
+    fn a_session_over_files_that_are_not_there_names_the_file_it_could_not_read() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let absent = dir.path().join("tokenizer.json");
+        let paths = PinnedPaths {
+            onnx: dir.path().join("model.onnx"),
+            tokenizer: absent.clone(),
+            tokenizer_config: dir.path().join("tokenizer_config.json"),
+            special_tokens: dir.path().join("special_tokens_map.json"),
+            config: dir.path().join("config.json"),
+        };
+
+        // Act
+        let result = fastembed_session(&ARCTIC_EMBED_M_V2, 8, paths);
+
+        // Assert
+        let message = result.err().expect("no files, no session").to_string();
+        assert!(message.contains(&absent.display().to_string()), "{message}");
+    }
+
+    #[test]
+    fn a_session_over_unparseable_files_names_the_model_it_could_not_load() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let write = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"not a model").expect("write");
+            path
+        };
+        let paths = PinnedPaths {
+            onnx: write("model.onnx"),
+            tokenizer: write("tokenizer.json"),
+            tokenizer_config: write("tokenizer_config.json"),
+            special_tokens: write("special_tokens_map.json"),
+            config: write("config.json"),
+        };
+
+        // Act
+        let result = fastembed_session(&ARCTIC_EMBED_M_V2, 8, paths);
+
+        // Assert
+        let message = result.err().expect("garbage, no session").to_string();
+        assert!(message.contains(ARCTIC_EMBED_M_V2.repo), "{message}");
+    }
+
+    #[test]
     fn a_missing_file_refuses_before_the_session_factory_runs() {
         // Arrange
         let factory_calls = Cell::new(0);

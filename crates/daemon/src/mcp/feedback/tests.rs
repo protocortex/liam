@@ -432,3 +432,46 @@ async fn the_feedback_tool_sets_is_error_only_when_the_verdict_fails() {
         assert_eq!(result.is_error, Some(expect_error), "{result_id}");
     }
 }
+
+#[test]
+fn every_feedback_refusal_tells_the_client_what_went_wrong() {
+    // Arrange
+    let cases = [
+        (FeedbackError::Disabled, "tiering is not enabled"),
+        (FeedbackError::InvalidHandle, "letters and digits"),
+        (
+            FeedbackError::NotIssued("AB12".into()),
+            "no result with handle AB12",
+        ),
+        (
+            FeedbackError::Ambiguous {
+                handle: "AB12".into(),
+                candidates: vec!["one".into(), "two".into()],
+            },
+            "handle AB12 matches more than one result: one, two",
+        ),
+        (
+            FeedbackError::Deleted("AB12".into()),
+            "the memory behind handle AB12 no longer exists",
+        ),
+        (
+            FeedbackError::RateLimited {
+                producer: "agent-a".into(),
+                retry_after: Duration::ZERO,
+            },
+            "try again in 1 seconds",
+        ),
+        (
+            FeedbackError::Store("the store is busy".into()),
+            "the store is busy",
+        ),
+    ];
+
+    for (error, expected) in cases {
+        // Act
+        let text = error.to_string();
+
+        // Assert
+        assert!(text.contains(expected), "{text} should contain {expected}");
+    }
+}

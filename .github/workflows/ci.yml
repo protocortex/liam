@@ -166,7 +166,7 @@ jobs:
       # review note in deny.toml, not by this job.
       - run: cargo deny check
 
-  # Blocking: fails when line coverage is below FLOOR, which is 95. The tool
+  # Blocking: fails when line coverage is below FLOOR, which is 97.06. The tool
   # does not count test files under `tests/` folders, so the number is the
   # coverage of the shipped code alone. A change that makes the number fall is
   # fixed by adding tests for the code it touched. The floor is never lowered.
@@ -176,7 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      FLOOR: "95"
+      FLOOR: "97.06"
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -193,15 +193,30 @@ jobs:
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
           tool: cargo-llvm-cov
+      # The floor check reads the TOTAL row, so it is proved first: a report at
+      # the floor must pass and one hundredth below it must fail.
+      - name: Floor check self-test
+        run: |
+          set -euo pipefail
+          row() { echo "TOTAL 100 1 99.00% 10 0 100.00% 100 3 $1% 0 0 -"; }
+          row "$FLOOR" > "$RUNNER_TEMP/at-floor.txt"
+          ci/check-coverage.sh "$FLOOR" "$RUNNER_TEMP/at-floor.txt"
+          row "$(awk -v f="$FLOOR" 'BEGIN { printf "%.2f", f - 0.01 }')" > "$RUNNER_TEMP/below-floor.txt"
+          if ci/check-coverage.sh "$FLOOR" "$RUNNER_TEMP/below-floor.txt"; then
+            echo "the coverage check accepted a value below the floor" >&2
+            exit 1
+          fi
       - name: Coverage
         run: |
+          set -euo pipefail
+          cargo llvm-cov --workspace --summary-only | tee coverage.txt
           {
             echo '## Coverage'
             echo '```'
-            cargo llvm-cov --workspace --summary-only
+            cat coverage.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov --workspace --summary-only --fail-under-lines "$FLOOR"
+          ci/check-coverage.sh "$FLOOR" coverage.txt
 
   # One macOS job: macOS bills at 10.3x Linux, so it runs the workspace tests
   # and the release-shaped build in one job that shares one target directory.

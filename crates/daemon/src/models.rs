@@ -465,6 +465,19 @@ mod tests {
     }
 
     #[test]
+    fn an_absolute_log_file_is_used_as_written() {
+        // Arrange
+        let config = config_with_log_file("/var/log/liamd.log");
+
+        // Act
+        let file =
+            resolve_log_file_with_home(&config, Path::new("/data/work.db"), "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(file, Some(PathBuf::from("/var/log/liamd.log")));
+    }
+
+    #[test]
     fn a_relative_log_file_is_taken_from_the_database_directory() {
         // Arrange
         let config = config_with_log_file("logs/daemon.log");

@@ -887,6 +887,28 @@ mod tests {
     }
 
     #[test]
+    fn dot_segments_resolve_by_name_and_a_path_above_the_filesystem_root_is_skipped() {
+        // Arrange
+        let layout = Layout::new();
+        set_mode(&layout.log_dir, 0o755);
+        let wandering = layout
+            .root
+            .join(".")
+            .join("liam.snapshots")
+            .join("..")
+            .join("liam.log");
+
+        // Act
+        let resolved = secure_dir(&wandering, &layout.root).unwrap();
+        let above_root = secure_dir(Path::new("/.."), &layout.root).unwrap();
+
+        // Assert
+        assert!(matches!(resolved, DirOutcome::Tightened(_)), "{resolved:?}");
+        assert_eq!(mode_of(&layout.log_dir), 0o700);
+        assert_eq!(above_root, DirOutcome::Skipped(Skip::EscapesRoot));
+    }
+
+    #[test]
     fn a_home_that_is_unset_or_relative_gives_no_state_root() {
         // Arrange
         let home = std::ffi::OsString::from("/home/alice");

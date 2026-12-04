@@ -765,6 +765,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merge_leaves_an_older_node_unlinked_when_the_embedder_fails_on_its_text() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (store, clock) = open(&dir).await;
+        store
+            .insert(fact("old").with_scope("s").with_embedding(ONE.to_vec()))
+            .await
+            .unwrap();
+        let first = run(&store, &constant(ONE), THRESHOLD).await;
+        clock.set(Millis(START.0 + 1));
+        let new = store.insert(fact("new").with_scope("s")).await.unwrap();
+        let embed = table(&[("new", ONE)]);
+
+        // Act
+        let second =
+            merge_near_duplicates(&store, &embed, first.resume_from, AS_OF, THRESHOLD, SOURCE)
+                .await
+                .unwrap();
+
+        // Assert
+        assert_eq!((second.candidates, second.linked), (1, 0));
+        assert!(store.neighbors(&new, AS_OF).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn merge_does_not_link_to_an_older_node_in_a_child_scope() {
         // Arrange: a search for scope "s" also reads "s/child", which must not merge
         let dir = tempfile::tempdir().unwrap();

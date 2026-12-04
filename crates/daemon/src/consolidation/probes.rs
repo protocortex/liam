@@ -111,6 +111,24 @@ pub fn compare(baseline: &ProbeReport, current: &ProbeReport, margin: f64) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_probe_failure_says_which_probe_or_which_store_error_stopped_the_run() {
+        // Arrange
+        let duplicate = ProbeError::DuplicateName("recall".into());
+        let from_store = ProbeError::from(liam_store::Error::Backend("disk full".into()));
+
+        // Act
+        let (first, second) = (duplicate.to_string(), from_store.to_string());
+
+        // Assert
+        assert_eq!(first, "probe name \"recall\" is used more than once");
+        assert!(
+            second.starts_with("the store could not answer a probe:"),
+            "{second}"
+        );
+        assert!(second.contains("disk full"), "{second}");
+    }
     use liam_store::{GraphConfig, NewNode};
 
     const DIMS: usize = 4;

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use super::support::{count, fact, injected};
+use super::support::{count, fact, injected, StubEmbedder};
 use super::*;
 use crate::graph::summaries::child_hash;
 use crate::types::{
@@ -868,6 +868,32 @@ async fn a_summary_without_a_vector_of_the_stores_width_has_none() {
     // Assert
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.vector.is_none()));
+}
+
+#[tokio::test]
+async fn a_summary_whose_text_cannot_be_embedded_is_counted_as_failed_and_found_on_the_next_pass() {
+    // Arrange
+    let embedder = StubEmbedder::new(DIMS);
+    let g = open().await.with_embedder(embedder.clone());
+    let id = put_in(&g, "", 1, &["a"]).await;
+    g.backend
+        .execute(
+            "DELETE FROM summary_embeddings WHERE summary_id = ?1",
+            &[id.as_str().into()],
+        )
+        .await
+        .unwrap();
+    embedder.fail_on(Some("a summary"));
+
+    // Act
+    let failed = g.reembed_missing().await.unwrap();
+    embedder.fail_on(None);
+    let retried = g.reembed_missing().await.unwrap();
+
+    // Assert
+    assert_eq!((failed.re_embedded, failed.failed), (0, 1));
+    assert_eq!((retried.re_embedded, retried.failed), (1, 0));
+    assert_eq!(g.summary_embeddings("", LEVEL).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -475,6 +475,21 @@ mod tests {
     use super::test_support::*;
     use super::*;
 
+    #[test]
+    fn a_log_directory_that_cannot_be_opened_for_compaction_is_named_in_the_error() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("no-such-log");
+
+        // Act
+        let result = compactor_for(&absent);
+
+        // Assert
+        let message = format!("{:#}", result.err().expect("nothing to open"));
+        assert!(message.contains("could not open the log in"), "{message}");
+        assert!(message.contains(&absent.display().to_string()), "{message}");
+    }
+
     async fn started(config: &Config, dir: &Path) -> anyhow::Result<StartedStore> {
         open_store_with_log(
             config,

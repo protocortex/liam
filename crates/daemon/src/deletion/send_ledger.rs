@@ -121,6 +121,28 @@ pub(crate) mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_ledger_that_cannot_be_read_or_saved_is_an_error_naming_the_path() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let a_directory_not_a_file = SendLedger::new(dir.path().to_path_buf());
+        let under_a_missing_directory =
+            SendLedger::new(dir.path().join("absent").join("ledger.jsonl"));
+
+        // Act
+        let unreadable = a_directory_not_a_file.load();
+        let unsaved = under_a_missing_directory.replace(&[]);
+
+        // Assert
+        let read_error = format!("{:#}", unreadable.unwrap_err());
+        assert!(read_error.contains("could not be read"), "{read_error}");
+        let save_error = format!("{:#}", unsaved.unwrap_err());
+        assert!(
+            save_error.contains("could not save the send ledger"),
+            "{save_error}"
+        );
+    }
+
     /// Adds one row line to the ledger file, the way an earlier send left it.
     pub(crate) fn plant(ledger: &SendLedger, row: &SendRow) {
         let mut file = OpenOptions::new()

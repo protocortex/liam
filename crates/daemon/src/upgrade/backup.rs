@@ -190,3 +190,85 @@ fn sha256(path: &Path) -> anyhow::Result<[u8; 32]> {
         hasher.update(&chunk[..read]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PlainCopier;
+
+    impl FileCopier for PlainCopier {
+        fn copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            std::fs::copy(from, to).map(drop)
+        }
+    }
+
+    const DATABASE_BYTES: usize = 5;
+    const SIDE_FILE_BYTES: usize = 3;
+    const SEGMENT_BYTES: usize = 7;
+    const NESTED_BYTES: usize = 11;
+
+    /// A database with a `-wal` file, and a log directory with a nested one.
+    fn store(dir: &Path) -> (PathBuf, PathBuf) {
+        let database = dir.join("liam.db");
+        let log_dir = dir.join("liam.log");
+        std::fs::create_dir_all(log_dir.join("archive")).unwrap();
+        std::fs::write(&database, [1; DATABASE_BYTES]).unwrap();
+        std::fs::write(dir.join("liam.db-wal"), [2; SIDE_FILE_BYTES]).unwrap();
+        std::fs::write(log_dir.join("0.wal"), [3; SEGMENT_BYTES]).unwrap();
+        std::fs::write(log_dir.join("archive").join("1.parquet"), [4; NESTED_BYTES]).unwrap();
+        (database, log_dir)
+    }
+
+    #[test]
+    fn the_store_size_counts_side_files_and_nested_log_directories() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (database, log_dir) = store(dir.path());
+
+        // Act
+        let bytes = store_bytes(&database, &log_dir).unwrap();
+
+        // Assert
+        let expected = DATABASE_BYTES + SIDE_FILE_BYTES + SEGMENT_BYTES + NESTED_BYTES;
+        assert_eq!(bytes, expected as u64);
+    }
+
+    #[test]
+    fn a_log_directory_that_does_not_exist_adds_nothing_and_one_that_cannot_be_read_is_an_error() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (database, _) = store(dir.path());
+        let a_file = dir.path().join("not-a-dir");
+        std::fs::write(&a_file, b"x").unwrap();
+
+        // Act
+        let missing = store_bytes(&database, &dir.path().join("absent")).unwrap();
+        let unreadable = store_bytes(&database, &a_file);
+
+        // Assert
+        assert_eq!(missing, (DATABASE_BYTES + SIDE_FILE_BYTES) as u64);
+        let message = format!("{:#}", unreadable.unwrap_err());
+        assert!(message.contains("reading"), "{message}");
+    }
+
+    #[test]
+    fn a_backup_copies_nested_log_directories_and_replaces_an_unfinished_partial() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (database, log_dir) = store(dir.path());
+        let stale = dir.path().join(format!("{BACKUP_DIR}{PARTIAL_SUFFIX}"));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("left-from-a-killed-run"), b"x").unwrap();
+
+        // Act
+        let backup = make(&PlainCopier, &database, &log_dir).unwrap();
+
+        // Assert
+        assert_eq!(backup, backup_dir(&database));
+        let nested = backup.join("liam.log").join("archive").join("1.parquet");
+        assert_eq!(std::fs::read(nested).unwrap(), [4; NESTED_BYTES]);
+        assert!(backup.join("liam.db-wal").is_file());
+        assert!(!stale.exists());
+    }
+}

@@ -844,6 +844,44 @@ mod tests {
         assert!(!recovery.exists());
     }
 
+    #[test]
+    fn a_log_directory_that_cannot_be_listed_is_an_error_naming_it() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let not_a_directory = dir.path().join("liam.log");
+        std::fs::write(&not_a_directory, b"x").unwrap();
+
+        // Act
+        let result = log_has_records(&not_a_directory);
+
+        // Assert
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(
+            message.contains("could not read the log directory"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&not_a_directory.display().to_string()),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_missing_log_directory_or_an_empty_segment_holds_no_records() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let empty_segment = dir.path().join("00000000000000000000.wal");
+        std::fs::write(&empty_segment, b"").unwrap();
+
+        // Act
+        let missing = log_has_records(&dir.path().join("absent")).unwrap();
+        let empty = log_has_records(dir.path()).unwrap();
+
+        // Assert
+        assert!(!missing);
+        assert!(!empty);
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_keychain_source_is_refused_off_macos() {

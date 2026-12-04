@@ -896,3 +896,25 @@ async fn the_dedup_pass_continues_where_the_last_committed_run_stopped() {
         BTreeSet::from([(last.clone(), twin.clone()), (twin, last)])
     );
 }
+
+#[test]
+fn a_leftover_that_cannot_be_removed_is_left_in_place_and_does_not_stop_the_run() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let a_directory_named_as_a_file = dir.path().join("leftover.db");
+    let unreadable_parent = dir.path().join("not-a-dir");
+    let below_a_file = unreadable_parent.join("leftover-dir");
+    std::fs::create_dir(&a_directory_named_as_a_file).unwrap();
+    std::fs::write(&unreadable_parent, b"x").unwrap();
+    let missing = dir.path().join("never-made");
+
+    // Act
+    remove_if_present(&a_directory_named_as_a_file);
+    remove_dir_if_present(&below_a_file);
+    remove_if_present(&missing);
+    remove_dir_if_present(&missing);
+
+    // Assert
+    assert!(a_directory_named_as_a_file.is_dir());
+    assert!(unreadable_parent.is_file());
+}

@@ -76,6 +76,31 @@ pub fn load(path: &Path) -> anyhow::Result<Option<ScanPosition>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_that_cannot_be_read_or_saved_is_an_error_naming_the_path() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let a_directory_not_a_file = dir.path().to_path_buf();
+        let under_a_missing_directory = dir.path().join("absent").join("cursor.json");
+        let position = ScanPosition {
+            tx_from: Millis(1),
+            rowid: 1,
+        };
+
+        // Act
+        let unreadable = load(&a_directory_not_a_file);
+        let unsaved = save(&under_a_missing_directory, position);
+
+        // Assert
+        let read_error = format!("{:#}", unreadable.unwrap_err());
+        assert!(read_error.contains("could not be read"), "{read_error}");
+        let save_error = format!("{:#}", unsaved.unwrap_err());
+        assert!(
+            save_error.contains("could not save the dedup cursor"),
+            "{save_error}"
+        );
+    }
     use liam_store::Millis;
 
     #[test]

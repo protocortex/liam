@@ -143,6 +143,22 @@ async fn a_producer_outside_the_admin_list_is_refused_and_nothing_changes() {
 }
 
 #[tokio::test]
+async fn consolidate_from_an_admin_says_so_when_the_server_has_no_job() {
+    // Arrange
+    let fixture = Fixture::new(&[ADMIN]).await;
+    fixture.server.set_producer(ADMIN);
+
+    // Act
+    let reply = fixture.server.consolidate().await;
+
+    // Assert
+    assert!(
+        reply.contains("consolidate failed: this server has no consolidation job"),
+        "{reply}"
+    );
+}
+
+#[tokio::test]
 async fn an_empty_admin_list_refuses_every_producer() {
     // Arrange
     let fixture = Fixture::new(&[]).await;

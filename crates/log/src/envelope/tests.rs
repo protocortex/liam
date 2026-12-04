@@ -543,6 +543,34 @@ fn a_record_with_no_rows_stays_plain() {
 }
 
 #[test]
+fn only_a_batch_that_holds_rows_needs_sealing() {
+    // Arrange
+    let usage = |entries| LogPayload::AccessBatch { day: 4, entries };
+    let held_usage = usage(vec![crate::event::UsageRow {
+        lineage_key: "lineage".into(),
+        hits: 1,
+        last_access_at: 5,
+    }]);
+    let cases = [
+        (LogPayload::EpisodeBatch(Vec::new()), false),
+        (
+            LogPayload::EpisodeBatch(vec![RowEffect::Node(node("n1", None))]),
+            true,
+        ),
+        (usage(Vec::new()), false),
+        (held_usage, true),
+    ];
+
+    for (payload, expected) in cases {
+        // Act
+        let needs = needs_sealing(&payload);
+
+        // Assert
+        assert_eq!(needs, expected, "{payload:?}");
+    }
+}
+
+#[test]
 fn facts_and_artifacts_have_a_key_of_their_own() {
     // Arrange
     let fixture = fixture();

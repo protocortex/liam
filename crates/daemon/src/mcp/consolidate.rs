@@ -44,3 +44,50 @@ fn render(manifest: &RunManifest) -> String {
     );
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use liam_daemon::embedder_fingerprint::EmbedderFingerprint;
+    use liam_store::Millis;
+
+    use super::*;
+
+    fn manifest(outcome: Option<RunOutcome>) -> RunManifest {
+        let embedder = EmbedderFingerprint {
+            provider: "mock".into(),
+            model: "mock-model".into(),
+            dims: 8,
+            prompt_scheme: 1,
+        };
+        let mut manifest = RunManifest::new("run-7".into(), 1, embedder, Millis(1));
+        manifest.completed_steps = vec!["dedup".into(), "tier".into()];
+        manifest.outcome = outcome;
+        manifest
+    }
+
+    #[test]
+    fn a_run_report_names_the_run_how_it_ended_and_the_steps_it_finished() {
+        // Arrange
+        let cases = [
+            (Some(RunOutcome::Committed), "run-7: committed"),
+            (
+                Some(RunOutcome::RolledBack),
+                "run-7: rolled back; the store is as it was",
+            ),
+            (
+                Some(RunOutcome::RestoreFailed),
+                "run-7: could not restore the store; it needs inspection",
+            ),
+            (None, "run-7: ended with no outcome"),
+        ];
+
+        for (outcome, expected) in cases {
+            // Act
+            let text = render(&manifest(outcome));
+
+            // Assert
+            assert!(text.contains(expected), "{text}");
+            assert!(text.ends_with("steps completed: dedup, tier"), "{text}");
+        }
+    }
+}

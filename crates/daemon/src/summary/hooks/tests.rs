@@ -295,6 +295,25 @@ async fn a_summary_whose_sentences_cannot_be_embedded_is_reported_partial_and_no
 }
 
 #[tokio::test]
+async fn a_cluster_whose_members_hold_no_sentence_is_reported_unwritten() {
+    // Arrange
+    let rig = Rig::new().await;
+    for n in 0..GROUP_SIZE {
+        let node = NewNode::now("fact", format!("Blank {n}"), " \n \n ")
+            .with_embedding(axis(0))
+            .with_valid_from(Millis(1000 + n as i64));
+        rig.store.insert(node).await.unwrap();
+    }
+
+    // Act
+    let report = rig.run(enabled()).await;
+
+    // Assert
+    assert_eq!((report.written, report.unwritten), (0, 1));
+    assert!(rig.live_ids().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_cap_below_the_cluster_count_stops_the_level_and_the_next_pass_finishes_it() {
     // Arrange
     let rig = Rig::new().await;

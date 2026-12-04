@@ -408,6 +408,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_multilingual_run_with_tiering_on_demotes_memories_and_reports_every_language() {
+        // Arrange
+        let provider = liam_daemon::models::MOCK_PROVIDER;
+
+        // Act
+        let (demoted, verdict) = run_multilingual(provider).await;
+
+        // Assert
+        assert!(demoted > 0);
+        for (code, _) in GATING_LANGUAGES {
+            assert!(verdict.summary.contains(code), "{}", verdict.summary);
+        }
+    }
+
+    #[test]
+    fn every_gating_language_corpus_points_each_question_at_a_memory_it_holds() {
+        for (code, raw) in GATING_LANGUAGES {
+            // Arrange
+            let expected_questions = serde_json::from_str::<PairsFile>(PAIRS_JSON)
+                .unwrap()
+                .pairs
+                .len();
+
+            // Act
+            let corpus = language_corpus(raw);
+
+            // Assert
+            assert_eq!(corpus.questions.len(), expected_questions, "{code}");
+            for question in &corpus.questions {
+                assert!(!question.text.is_empty(), "{code} {}", question.id);
+                assert!(!question.relevant.is_empty(), "{code} {}", question.id);
+                assert!(
+                    question.relevant.iter().all(|i| *i < corpus.memories.len()),
+                    "{code} {}",
+                    question.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_fails_when_the_mean_falls_past_its_tolerance_though_no_language_does() {
+        // Arrange
+        let baseline: BTreeMap<String, f64> = GATING_LANGUAGES
+            .iter()
+            .map(|(code, _)| (code.to_string(), 0.9))
+            .collect();
+        let each_drop = LANGUAGE_TOLERANCE - 0.001;
+        let measured: BTreeMap<String, f64> = baseline
+            .iter()
+            .map(|(code, base)| (code.clone(), base - each_drop))
+            .collect();
+
+        // Act
+        let verdict = multilingual_gate(&baseline, &measured);
+
+        // Assert
+        assert!(!verdict.pass);
+        assert!(verdict.summary.contains("the mean fell more than"));
+        assert!(!verdict.summary.contains("fell more than 0.05"));
+    }
+
+    #[tokio::test]
     async fn a_hit_in_a_reply_maps_back_to_its_memory() {
         // Arrange
         let config = tiering_on_config(liam_daemon::models::MOCK_PROVIDER);
