@@ -19,7 +19,9 @@ use liam_daemon::consolidation::settings::{identity, run_settings};
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::models::StoreEmbedder;
 use liam_daemon::store_open::LogReopener;
-use liam_log::archive::{archive_partitions, ArchiveFault, ArchivePolicy, ArchiveReport, NoFault};
+use liam_log::archive::{
+    archive_partitions, ArchiveError, ArchiveFault, ArchivePolicy, ArchiveReport, NoFault,
+};
 use liam_model::Embedder;
 use liam_store::{Clock, DefaultGraph, RetentionPolicy, SharedLog, SystemClock};
 use tokio::sync::Semaphore;
@@ -152,15 +154,12 @@ struct ArchiveRun {
 }
 
 impl ArchiveRun {
-    /// `None` unless `[archive]` is enabled. A relative `dir` is taken from the
-    /// database's directory, as the log directory is.
-    fn from_config(config: &Config, database_path: &Path, log_dir: &Path) -> Option<Self> {
+    /// A relative `dir` is taken from the database's directory, as the log
+    /// directory is.
+    fn from_config(config: &Config, database_path: &Path, log_dir: &Path) -> Self {
         let archive = &config.archive;
-        let dir = liam_daemon::models::resolve_archive_dir(
-            archive.dir.as_deref().filter(|_| archive.enabled)?,
-            database_path,
-        );
-        Some(Self {
+        let dir = liam_daemon::models::resolve_archive_dir(&archive.dir, database_path);
+        Self {
             log_dir: log_dir.to_path_buf(),
             dir,
             policy: ArchivePolicy {
@@ -168,7 +167,7 @@ impl ArchiveRun {
                 zstd_level: archive.zstd_level,
             },
             fault: Arc::new(NoFault),
-        })
+        }
     }
 }
 
@@ -177,7 +176,7 @@ pub struct ConsolidationJob {
     /// Held for the length of a consolidation or archive run, so a scheduled
     /// tick and a run asked for by hand never overlap.
     running: tokio::sync::Mutex<()>,
-    archive: Option<ArchiveRun>,
+    archive: ArchiveRun,
     consolidator: Consolidator,
     store: Arc<SharedStore>,
     shutdown: Shutdown,
@@ -262,7 +261,7 @@ impl ConsolidationJob {
                 server.shared_store(),
                 database_path.to_path_buf(),
                 log_dir.to_path_buf(),
-                archive.as_ref().map(|run| run.dir.clone()),
+                Some(archive.dir.clone()),
                 extraction,
                 Arc::new(SystemClock),
             ),
@@ -355,7 +354,7 @@ impl ConsolidationJob {
     }
 
     /// One archive run now: the closed partitions old enough move to the
-    /// archive directory. Nothing moves when `[archive]` is off.
+    /// archive directory, which is created when it is missing.
     ///
     /// # Errors
     ///
@@ -374,12 +373,11 @@ impl ConsolidationJob {
 
     /// The archive run, for a caller that holds the lock.
     async fn archive_at(&self, now_ms: i64) -> Result<ArchiveReport, RunNowError> {
-        let Some(run) = &self.archive else {
-            return Ok(ArchiveReport::default());
-        };
+        let run = &self.archive;
         let (log_dir, dir, policy) = (run.log_dir.clone(), run.dir.clone(), run.policy);
         let fault = Arc::clone(&run.fault);
         let report = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir).map_err(ArchiveError::Io)?;
             archive_partitions(&log_dir, &dir, policy, now_ms, fault.as_ref())
         })
         .await

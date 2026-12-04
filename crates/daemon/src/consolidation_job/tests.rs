@@ -874,6 +874,8 @@ async fn a_second_consolidate_while_a_run_holds_the_lock_is_busy_and_leaves_the_
     );
 }
 
+/// Row content that must never appear in an archived file.
+const SEALED_SECRET: &str = "sealed-secret-content";
 const ARCHIVE_NOW: i64 = 100 * DAY;
 /// Digits in the file name of a log segment.
 const SEQUENCE_DIGITS: usize = 20;
@@ -934,7 +936,8 @@ async fn old_partitions(log_dir: &Path) {
     }
 }
 
-/// A job whose log is `log_dir` and whose config archives to `archive`, when given.
+/// A job whose log is `log_dir` and whose config archives to `archive`, when
+/// given, else to the default directory.
 fn archiving_job(
     harness: &Harness,
     server: &MemoryServer,
@@ -942,10 +945,9 @@ fn archiving_job(
     archive: Option<&Path>,
 ) -> ConsolidationJob {
     let mut config = harness.config.clone();
+    config.archive.after_days = 30;
     if let Some(dir) = archive {
-        config.archive.enabled = true;
-        config.archive.after_days = 30;
-        config.archive.dir = Some(dir.to_str().unwrap().to_owned());
+        config.archive.dir = dir.to_str().unwrap().to_owned();
     }
     ConsolidationJob::with_parts(
         JobSetup {
@@ -966,9 +968,7 @@ fn archiving_job(
     .unwrap()
 }
 
-async fn archiving_fixture(
-    enabled: bool,
-) -> (
+async fn archiving_fixture() -> (
     Harness,
     MemoryServer,
     tempfile::TempDir,
@@ -981,35 +981,35 @@ async fn archiving_fixture(
     let log = tempfile::tempdir().unwrap();
     let archive = tempfile::tempdir().unwrap();
     old_partitions(log.path()).await;
-    let job = archiving_job(
-        &harness,
-        &server,
-        log.path(),
-        enabled.then_some(archive.path()),
-    );
+    let job = archiving_job(&harness, &server, log.path(), Some(archive.path()));
     (harness, server, log, archive, job)
 }
 
 #[tokio::test]
-async fn with_the_archive_off_nothing_moves_and_no_manifest_is_written() {
+async fn a_default_config_archives_closed_partitions_to_a_directory_it_creates() {
     // Arrange
-    let (_harness, _server, log, _archive, job) = archiving_fixture(false).await;
+    let harness = Harness::new();
+    let (store, _clock) = harness.store_at(Millis(DAY)).await;
+    let server = harness.server(store);
+    let log = tempfile::tempdir().unwrap();
+    old_partitions(log.path()).await;
+    let job = archiving_job(&harness, &server, log.path(), None);
+    let default_dir = harness.root.join(Config::default().archive.dir);
+    assert!(!default_dir.exists());
 
     // Act
-    let report = job
-        .archive_at(ARCHIVE_NOW)
-        .await
-        .expect("off is not an error");
+    let report = job.archive_at(ARCHIVE_NOW).await.expect("archive");
 
     // Assert
-    assert_eq!(report, ArchiveReport::default());
-    assert!(!log.path().join(liam_log::archive::MANIFEST_FILE).exists());
+    assert_eq!(report.archived, vec![0, 1, 2]);
+    assert!(first_parquet(&default_dir).exists());
+    assert!(!first_parquet(log.path()).exists());
 }
 
 #[tokio::test]
 async fn the_archive_moves_old_closed_partitions_when_it_is_on() {
     // Arrange
-    let (_harness, _server, log, archive, job) = archiving_fixture(true).await;
+    let (_harness, _server, log, archive, job) = archiving_fixture().await;
 
     // Act
     let report = job.archive_at(ARCHIVE_NOW).await.expect("archive");
@@ -1021,10 +1021,12 @@ async fn the_archive_moves_old_closed_partitions_when_it_is_on() {
 }
 
 #[tokio::test]
-async fn a_missing_archive_directory_fails_the_run_and_moves_nothing() {
+async fn an_archive_directory_that_cannot_be_created_fails_the_run_and_moves_nothing() {
     // Arrange
-    let (harness, server, log, archive, _job) = archiving_fixture(true).await;
-    let gone = archive.path().join("gone");
+    let (harness, server, log, archive, _job) = archiving_fixture().await;
+    let blocked = archive.path().join("a-file");
+    std::fs::write(&blocked, b"x").unwrap();
+    let gone = blocked.join("under");
     let job = archiving_job(&harness, &server, log.path(), Some(&gone));
 
     // Act
@@ -1034,14 +1036,17 @@ async fn a_missing_archive_directory_fails_the_run_and_moves_nothing() {
     let Err(RunNowError::Failed(error)) = result else {
         panic!("{result:?}");
     };
-    assert!(format!("{error:#}").contains("does not exist"), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("archive io failed"),
+        "{error:#}"
+    );
     assert!(first_parquet(log.path()).exists());
 }
 
 #[tokio::test]
 async fn an_archive_run_finds_the_lock_held_by_a_consolidation_and_is_busy() {
     // Arrange
-    let (_harness, _server, _log, _archive, job) = archiving_fixture(true).await;
+    let (_harness, _server, _log, _archive, job) = archiving_fixture().await;
     let running = job.running.try_lock().expect("the lock is free");
 
     // Act
@@ -1076,11 +1081,11 @@ impl liam_log::archive::ArchiveFault for Gate {
 #[tokio::test]
 async fn consolidate_is_busy_while_an_archive_run_is_in_progress() {
     // Arrange
-    let (harness, server, log, archive, _job) = archiving_fixture(true).await;
+    let (harness, server, log, archive, _job) = archiving_fixture().await;
     let (reached_tx, reached) = std::sync::mpsc::channel();
     let (go_tx, go) = std::sync::mpsc::channel();
     let mut job = archiving_job(&harness, &server, log.path(), Some(archive.path()));
-    job.archive.as_mut().unwrap().fault = Arc::new(Gate {
+    job.archive.fault = Arc::new(Gate {
         first: AtomicBool::new(true),
         reached: reached_tx,
         go: std::sync::Mutex::new(go),
@@ -1114,28 +1119,116 @@ async fn consolidate_is_busy_while_an_archive_run_is_in_progress() {
 fn an_archive_run_takes_a_relative_dir_from_the_database_directory() {
     // Arrange
     let mut config = Config::default();
-    config.archive.enabled = true;
-    config.archive.dir = Some("archive".to_owned());
+    config.archive.dir = "archive".to_owned();
     let database = Path::new("/data/liam.db");
     let log_dir = Path::new("/data/liam.log");
 
     // Act
-    let run = ArchiveRun::from_config(&config, database, log_dir).expect("archiving is on");
+    let run = ArchiveRun::from_config(&config, database, log_dir);
 
     // Assert
     assert_eq!(run.dir, PathBuf::from("/data/archive"));
 }
 
-#[test]
-fn an_archive_run_is_none_while_archiving_is_off() {
-    // Arrange
-    let mut config = Config::default();
-    config.archive.enabled = false;
-    config.archive.dir = Some("archive".to_owned());
+#[tokio::test]
+async fn an_archived_partition_of_a_sealed_log_stays_sealed_and_reads_back_open() {
+    use futures_util::StreamExt;
+    use liam_log::compactor::Compactor;
+    use liam_log::envelope::{KeyHints, OpeningReader, Sealer};
+    use liam_log::event::{LogEvent, LogPayload, NodeRow, CURRENT_SCHEMA_VERSION};
+    use liam_log::reader::{LogReader, SequentialScanReader};
+    use liam_log::wal::{WalConfig, WalWriter};
+    use liam_log::LogWriter;
+
+    // Arrange: three sealed events, one to a segment, the closed ones compacted
+    let harness = Harness::new();
+    let (store, _clock) = harness.store_at(Millis(DAY)).await;
+    let server = harness.server(store);
+    let log = tempfile::tempdir().unwrap();
+    let archive = tempfile::tempdir().unwrap();
+    let encryption = liam_daemon::config::EncryptionConfig {
+        master_key: Some(liam_daemon::config::MasterKeySource::File),
+        key_file: Some(log.path().join("master.key").to_str().unwrap().to_owned()),
+    };
+    let registry = liam_daemon::event_log::open_key_registry(log.path(), &encryption)
+        .unwrap()
+        .unwrap();
+    let sealer = Sealer::new(Arc::clone(&registry));
+    let mut writer = WalWriter::open_with_system_clock(
+        log.path(),
+        WalConfig {
+            segment_max_bytes: 1,
+            rotate_interval_secs: u64::MAX,
+        },
+    )
+    .unwrap();
+    for index in 0..3 {
+        let plain = LogEvent {
+            event_id: format!("event-{index}"),
+            content_hash: [index; 32],
+            source: "test".into(),
+            trust_score: 1.0,
+            observed_at: 0,
+            ingested_at: ARCHIVE_NOW - 50 * DAY,
+            encryption_key_id: None,
+            schema_version: CURRENT_SCHEMA_VERSION,
+            payload: LogPayload::NodeWrite(NodeRow {
+                id: format!("node-{index}"),
+                kind: "fact".into(),
+                label: "label".into(),
+                content: format!("{SEALED_SECRET}-{index}"),
+                producer: "p".into(),
+                attributes: "{}".into(),
+                scope: None,
+                subject: Some("alice".into()),
+                confidence: 1.0,
+                valid_from: 1,
+                valid_from_supplied: true,
+                valid_until: 2,
+                tx_from: 1,
+                tx_to: 2,
+                derivation: None,
+                basis: Vec::new(),
+            }),
+        };
+        writer
+            .append(&sealer.seal(&plain, &KeyHints::default()).unwrap())
+            .unwrap();
+    }
+    drop(writer);
+    let mut wals: Vec<_> = std::fs::read_dir(log.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wal"))
+        .collect();
+    wals.sort();
+    wals.pop();
+    let compactor = Compactor::local(log.path()).unwrap();
+    for wal in wals {
+        compactor.compact_segment(&wal).await.unwrap();
+    }
+    let job = archiving_job(&harness, &server, log.path(), Some(archive.path()));
 
     // Act
-    let run = ArchiveRun::from_config(&config, Path::new("/data/liam.db"), Path::new("/l"));
+    let report = job.archive_at(ARCHIVE_NOW).await.expect("archive");
 
     // Assert
-    assert!(run.is_none());
+    assert_eq!(report.archived, vec![0, 1, 2]);
+    let archived_bytes = std::fs::read(first_parquet(archive.path())).unwrap();
+    assert!(!String::from_utf8_lossy(&archived_bytes).contains(SEALED_SECRET));
+    let reader = OpeningReader::new(SequentialScanReader::local(log.path()).unwrap(), registry);
+    let records: Vec<_> = reader.scan(None).collect().await;
+    let contents: Vec<String> = records
+        .into_iter()
+        .map(|record| match record.unwrap().event.payload {
+            LogPayload::NodeWrite(row) => row.content,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        contents,
+        (0..3)
+            .map(|i| format!("{SEALED_SECRET}-{i}"))
+            .collect::<Vec<_>>()
+    );
 }

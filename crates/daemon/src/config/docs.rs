@@ -11,7 +11,8 @@ use super::Config;
 const ROOT_SECTION: &str = "";
 
 /// Keys kept only so an old `liam.toml` still loads, so no page documents them.
-const REMOVED_KEYS: [&str; 6] = [
+const REMOVED_KEYS: [&str; 7] = [
+    "archive.enabled",
     "reranker",
     "llm",
     "embedder.device",

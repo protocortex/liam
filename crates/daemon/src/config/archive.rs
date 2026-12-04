@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `[archive]` section: moving closed log partitions to another directory.
-//! Nothing is ever deleted. With the section absent or `enabled = false`, no
-//! partition moves.
+//! Nothing is ever deleted. Archiving is always on: a closed partition moves
+//! once it is old enough.
 
 use serde::Deserialize;
 #[cfg(test)]
 use serde::Serialize;
 
+/// A relative `dir` is taken from the database's directory.
+const DEFAULT_DIR: &str = "archive";
+/// The warning for an `enabled` key left in an old config.
+const REMOVED_ENABLED_WARNING: &str =
+    "archive.enabled was removed and is ignored, closed partitions are always archived: \
+     delete it from your liam.toml";
 const DEFAULT_AFTER_DAYS: u32 = 90;
 const DEFAULT_ZSTD_LEVEL: i32 = 3;
 /// The levels zstd accepts.
@@ -16,11 +22,15 @@ const ZSTD_LEVELS: std::ops::RangeInclusive<i32> = 1..=22;
 #[cfg_attr(test, derive(Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct ArchiveConfig {
-    pub enabled: bool,
+    /// The removed `archive.enabled` key. Kept so an old `liam.toml` still
+    /// loads, since `deny_unknown_fields` would reject it. Its value is
+    /// ignored, see `removed_enabled_warning`.
+    #[doc(hidden)]
+    pub enabled: Option<toml::Value>,
     /// Archive a closed partition once its newest event is this many days old.
     pub after_days: u32,
-    /// Where the archived partitions go. It must exist before the first run.
-    pub dir: Option<String>,
+    /// Where the archived partitions go. It is created on the first run.
+    pub dir: String,
     /// The zstd level of the archived copy. Sealed bodies barely compress, so a
     /// higher level mostly costs time.
     pub zstd_level: i32,
@@ -29,9 +39,9 @@ pub struct ArchiveConfig {
 impl Default for ArchiveConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: None,
             after_days: DEFAULT_AFTER_DAYS,
-            dir: None,
+            dir: DEFAULT_DIR.into(),
             zstd_level: DEFAULT_ZSTD_LEVEL,
         }
     }
@@ -40,14 +50,14 @@ impl Default for ArchiveConfig {
 impl ArchiveConfig {
     /// Expands `~` in `dir` once, so every reader sees the same path.
     pub(super) fn expand_paths(&mut self, home: &str) -> anyhow::Result<()> {
-        if let Some(text) = self.dir.as_deref() {
-            self.dir = Some(crate::models::resolve_path_with_home(
-                "archive.dir",
-                text,
-                home,
-            )?);
-        }
+        self.dir = crate::models::resolve_path_with_home("archive.dir", &self.dir, home)?;
         Ok(())
+    }
+
+    /// The warning to log at start when the config still has the removed
+    /// `enabled` key.
+    pub fn removed_enabled_warning(&self) -> Option<&'static str> {
+        self.enabled.as_ref().map(|_| REMOVED_ENABLED_WARNING)
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -58,14 +68,7 @@ impl ArchiveConfig {
             ZSTD_LEVELS.start(),
             ZSTD_LEVELS.end()
         );
-        anyhow::ensure!(
-            !self.enabled
-                || self
-                    .dir
-                    .as_deref()
-                    .is_some_and(|dir| !dir.trim().is_empty()),
-            "archive.dir is required when archive.enabled is true"
-        );
+        anyhow::ensure!(!self.dir.trim().is_empty(), "archive.dir must not be empty");
         Ok(())
     }
 }
@@ -82,27 +85,83 @@ mod tests {
         Config::load(&path)
     }
 
+    const SAMPLE_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../liam.toml");
+    const SOURCES: [&str; 4] = [
+        concat!(env!("CARGO_MANIFEST_DIR"), "/src/consolidation_job.rs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/src/models.rs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/src/config.rs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/liam.rs"),
+    ];
+
     #[test]
-    fn a_config_without_the_section_archives_nothing() {
+    fn a_config_without_the_section_archives_to_the_default_directory() {
         // Act
         let config = load("[gc]\n").unwrap();
 
         // Assert
         assert_eq!(config.archive, ArchiveConfig::default());
-        assert!(!config.archive.enabled);
+        assert_eq!(Config::default().archive.dir, "archive");
+        assert_eq!(Config::default().archive.after_days, 90);
+        assert_eq!(config.archive.removed_enabled_warning(), None);
     }
 
     #[test]
-    fn an_enabled_archive_needs_a_directory() {
+    fn a_blank_directory_stops_the_load_and_a_set_one_is_kept() {
         // Act
-        let missing = load("[archive]\nenabled = true\n").unwrap_err();
-        let blank = load("[archive]\nenabled = true\ndir = \" \"\n").unwrap_err();
-        let set = load("[archive]\nenabled = true\ndir = \"/var/liam-archive\"\n").unwrap();
+        let blank = load("[archive]\ndir = \" \"\n").unwrap_err();
+        let set = load("[archive]\ndir = \"/var/liam-archive\"\n").unwrap();
 
         // Assert
-        assert!(format!("{missing:#}").contains("archive.dir"));
         assert!(format!("{blank:#}").contains("archive.dir"));
-        assert_eq!(set.archive.dir.as_deref(), Some("/var/liam-archive"));
+        assert_eq!(set.archive.dir, "/var/liam-archive");
+    }
+
+    #[test]
+    fn a_removed_enabled_key_loads_and_yields_one_warning() {
+        for value in ["true", "false"] {
+            // Arrange
+            let text = format!("[archive]\nenabled = {value}\n");
+
+            // Act
+            let loaded = load(&text).unwrap();
+
+            // Assert
+            let warning = loaded.archive.removed_enabled_warning().unwrap();
+            assert!(warning.contains("archive.enabled was removed"), "{warning}");
+            assert!(warning.contains("delete it"), "{warning}");
+            let warnings = loaded.removed_key_warnings();
+            assert_eq!(
+                warnings
+                    .iter()
+                    .filter(|w| w.contains("archive.enabled"))
+                    .count(),
+                1,
+                "{warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_archive_enable_flag_is_read_by_the_code_or_set_in_the_sample_config() {
+        // Built from parts so this test's own source never matches.
+        let needle = ["archive", ".enabled"].concat();
+
+        // Act
+        let in_code: Vec<&str> = SOURCES
+            .into_iter()
+            .filter(|path| std::fs::read_to_string(path).unwrap().contains(&needle))
+            .collect();
+        let sample = std::fs::read_to_string(SAMPLE_CONFIG).unwrap();
+        let in_sample = sample
+            .lines()
+            .skip_while(|line| line.trim() != "[archive]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .any(|line| line.trim_start().starts_with("enabled"));
+
+        // Assert
+        assert!(in_code.is_empty(), "{in_code:?}");
+        assert!(!in_sample);
     }
 
     #[test]
