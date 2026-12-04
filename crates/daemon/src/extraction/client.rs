@@ -45,8 +45,10 @@ pub enum ExtractError {
     Malformed(&'static str),
     InvalidRequest(&'static str),
     BadEnvelope,
+    #[allow(dead_code)] // no hosted provider is built; tests construct this
     /// A hosted provider answered with a model other than the pinned one.
     ModelMismatch,
+    #[allow(dead_code)] // no hosted provider is built; tests construct this
     /// A hosted provider no longer has the pinned model.
     ModelRetired,
 }

@@ -32,6 +32,7 @@ use crate::deletion::send_ledger::{SendLedger, SendRow};
 const MAX_ATTEMPTS: u32 = 2;
 
 /// Where a batch is at the provider.
+#[allow(dead_code)] // no hosted provider is built; tests construct this
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteState {
     InProgress,
@@ -44,6 +45,7 @@ pub enum RemoteState {
 }
 
 /// What the provider holds for one request.
+#[allow(dead_code)] // no hosted provider is built; tests construct this
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteResult {
     Answer(String),
