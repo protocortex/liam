@@ -14,6 +14,8 @@ use liam_daemon::config::MAX_SUMMARY_DEPTH;
 use liam_store::cluster::{self, Edge};
 use liam_store::{child_hash, Millis, SummaryInput, TreeState};
 
+use super::extractive::WRITER_VERSION;
+
 /// The deepest tree the builder plans, whatever the configuration asks for.
 pub const MAX_DEPTH: u8 = MAX_SUMMARY_DEPTH;
 
@@ -89,6 +91,15 @@ pub struct PreviousCluster {
     pub summary_id: String,
     pub child_hash: String,
     pub children: Vec<String>,
+    /// The writer version that wrote it.
+    pub prompt_version: String,
+}
+
+impl PreviousCluster {
+    /// Whether the extractive writer in this build wrote the summary.
+    fn is_current(&self) -> bool {
+        self.prompt_version == WRITER_VERSION
+    }
 }
 
 /// A cluster of the level to be summarized.
@@ -262,7 +273,7 @@ fn leftover(points: &[Point], clusters: &[PlannedCluster]) -> u32 {
 }
 
 /// Clusters the level from scratch. A cluster whose hash a live summary
-/// already has is kept; each other takes over the live summary it overlaps
+/// written by the current writer already has is kept; each other takes over the live summary it overlaps
 /// most, one for one; a live summary left over is dissolved.
 fn full_plan(
     request: &LevelRequest<'_>,
@@ -290,6 +301,7 @@ fn full_plan(
     let live_hashes: BTreeSet<&str> = request
         .previous
         .iter()
+        .filter(|old| old.is_current())
         .map(|old| old.child_hash.as_str())
         .collect();
     let (keep, fresh): (Vec<_>, Vec<_>) = clusters
@@ -449,7 +461,7 @@ fn incremental_plan(
     let mut regenerate = Vec::new();
     for slot in pass.slots {
         let cluster = planned(request.scope, request.level, slot.members);
-        if cluster.child_hash == slot.previous.child_hash {
+        if cluster.child_hash == slot.previous.child_hash && slot.previous.is_current() {
             keep.push(cluster);
         } else {
             regenerate.push(Regeneration {

@@ -17,14 +17,11 @@ mod mcp;
 #[allow(dead_code)]
 mod metrics;
 mod page_retry;
-mod prompt;
 /// Recall latency and nDCG@10 benchmark; test-only, see the module docs to run it.
 #[cfg(test)]
 mod recall_bench;
 mod render;
 mod shutdown;
-// Dead until the remaining hosted-only callers are removed.
-#[allow(dead_code)]
 mod summary;
 mod sync;
 #[cfg(test)]
@@ -252,9 +249,6 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     )?;
 
     for warning in config.removed_key_warnings() {
-        tracing::warn!("{warning}");
-    }
-    if let Some(warning) = config.summary_not_written_warning() {
         tracing::warn!("{warning}");
     }
     if let Some(warning) = config.missing_config_warning() {

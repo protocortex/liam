@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `[summary]` section: the summary tree the consolidation job builds over
-//! recorded nodes. Not written yet in this build.
+//! recorded nodes. Each summary is the sentence nearest its cluster's centroid.
 
 use serde::Deserialize;
 
-use super::pricing::Provider;
 #[cfg(test)]
 use serde::Serialize;
+
+const UNUSED_KEYS_WARNING: &str =
+    "summary.min_grounded_share and summary.max_summary_failures are not used by the sentence \
+     writer and are ignored: delete them from your liam.toml";
 
 /// The deepest summary tree the builder plans.
 pub const MAX_SUMMARY_DEPTH: u8 = 3;
@@ -23,8 +26,6 @@ const DEFAULT_MIN_ATTACH_SIMILARITY: f32 = 0.6;
 const DEFAULT_MAX_UNATTACHED: u32 = 20;
 const DEFAULT_MAX_SUMMARIES_PER_RUN: usize = 20;
 const DEFAULT_RUN_DEADLINE_SECS: u64 = 600;
-const DEFAULT_MIN_GROUNDED_SHARE: f64 = 0.5;
-const DEFAULT_MAX_SUMMARY_FAILURES: u32 = 3;
 /// Cosine similarity of a query to a summary below which `summaries` leaves the
 /// summary out.
 pub const DEFAULT_MIN_SUMMARY_SIMILARITY: f32 = 0.5;
@@ -44,10 +45,6 @@ const MAX_RECLUSTER_INTERVAL_DAYS: u64 = 365 * 10;
 pub struct SummaryConfig {
     /// False makes the whole hook a no-op.
     pub enabled: bool,
-    /// Internal stand-in for the hosted summariser until it is deleted. Never
-    /// read from a file: `provider` is a removed key. `local` keeps summaries off.
-    #[serde(skip)]
-    pub provider: Provider,
     /// Nearest neighbours considered for each item.
     pub knn: usize,
     /// Least cosine similarity at which two items are linked.
@@ -72,10 +69,14 @@ pub struct SummaryConfig {
     pub max_summaries_per_run: usize,
     /// Bounds the generation of one run.
     pub run_deadline_secs: u64,
-    /// Least share of a summary's content words that its items must hold.
-    pub min_grounded_share: f64,
-    /// Failures of one child set after which it is skipped.
-    pub max_summary_failures: u32,
+    /// Not used by the sentence writer. Kept so an old `liam.toml` still
+    /// loads; see `unused_keys_warning`.
+    #[doc(hidden)]
+    pub min_grounded_share: Option<toml::Value>,
+    /// Not used by the sentence writer. Kept so an old `liam.toml` still
+    /// loads; see `unused_keys_warning`.
+    #[doc(hidden)]
+    pub max_summary_failures: Option<toml::Value>,
     /// Least cosine similarity of a query to a summary for `summaries` to list it.
     pub min_summary_similarity: f32,
     /// Runs a summary whose cluster is gone waits for a replacement before it is closed.
@@ -89,8 +90,7 @@ pub struct SummaryConfig {
 impl Default for SummaryConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            provider: Provider::Local,
+            enabled: true,
             knn: DEFAULT_KNN,
             min_similarity: DEFAULT_MIN_SIMILARITY,
             time_window_hours: DEFAULT_TIME_WINDOW_HOURS,
@@ -103,8 +103,8 @@ impl Default for SummaryConfig {
             max_unattached: DEFAULT_MAX_UNATTACHED,
             max_summaries_per_run: DEFAULT_MAX_SUMMARIES_PER_RUN,
             run_deadline_secs: DEFAULT_RUN_DEADLINE_SECS,
-            min_grounded_share: DEFAULT_MIN_GROUNDED_SHARE,
-            max_summary_failures: DEFAULT_MAX_SUMMARY_FAILURES,
+            min_grounded_share: None,
+            max_summary_failures: None,
             min_summary_similarity: DEFAULT_MIN_SUMMARY_SIMILARITY,
             dissolve_grace_runs: DEFAULT_DISSOLVE_GRACE_RUNS,
             dissolve_overlap: DEFAULT_DISSOLVE_OVERLAP,
@@ -114,12 +114,18 @@ impl Default for SummaryConfig {
 }
 
 impl SummaryConfig {
+    /// The warning to log at start when the config still sets a key the
+    /// sentence writer does not read.
+    pub fn unused_keys_warning(&self) -> Option<&'static str> {
+        (self.min_grounded_share.is_some() || self.max_summary_failures.is_some())
+            .then_some(UNUSED_KEYS_WARNING)
+    }
+
     /// Rejects values the tree cannot be built with, naming the key to fix.
     pub fn validate(&self) -> anyhow::Result<()> {
         for (key, value) in [
             ("knn", self.knn as u64),
             ("max_summaries_per_run", self.max_summaries_per_run as u64),
-            ("max_summary_failures", u64::from(self.max_summary_failures)),
             ("dissolve_grace_runs", u64::from(self.dissolve_grace_runs)),
             ("max_basis_ids_rendered", self.max_basis_ids_rendered as u64),
             ("run_deadline_secs", self.run_deadline_secs),
@@ -173,7 +179,6 @@ impl SummaryConfig {
         }
         for (key, value) in [
             ("recluster_change_ratio", self.recluster_change_ratio),
-            ("min_grounded_share", self.min_grounded_share),
             ("dissolve_overlap", self.dissolve_overlap),
         ] {
             anyhow::ensure!(
@@ -204,13 +209,13 @@ mod tests {
     }
 
     #[test]
-    fn a_config_without_the_section_gets_every_default_and_is_off() {
+    fn a_config_without_the_section_gets_every_default_and_is_on() {
         // Act
         let config = load("[gc]\n").unwrap();
 
         // Assert
         assert_eq!(config.summary, SummaryConfig::default());
-        assert!(!config.summary.enabled);
+        assert!(config.summary.enabled);
     }
 
     #[test]
@@ -227,7 +232,6 @@ mod tests {
         for (line, key) in [
             ("knn = 0", "summary.knn"),
             ("max_summaries_per_run = 0", "summary.max_summaries_per_run"),
-            ("max_summary_failures = 0", "summary.max_summary_failures"),
             ("dissolve_grace_runs = 0", "summary.dissolve_grace_runs"),
             (
                 "max_basis_ids_rendered = 0",
@@ -274,8 +278,6 @@ mod tests {
                 "recluster_change_ratio = 1.5",
                 "summary.recluster_change_ratio",
             ),
-            ("min_grounded_share = 0.0", "summary.min_grounded_share"),
-            ("min_grounded_share = nan", "summary.min_grounded_share"),
         ] {
             // Act
             let error = load(&section(line)).expect_err(line);
@@ -300,7 +302,8 @@ mod tests {
             "min_summary_similarity = -1.0",
             "min_summary_similarity = 1.0",
             "recluster_change_ratio = 1.0",
-            "min_grounded_share = 1.0",
+            "min_grounded_share = 0.0",
+            "max_summary_failures = 0",
             "dissolve_grace_runs = 1",
             "dissolve_overlap = 1.0",
             "max_basis_ids_rendered = 1",
@@ -312,6 +315,31 @@ mod tests {
             // Assert
             assert!(result.is_ok(), "{line}: {result:?}");
         }
+    }
+
+    #[test]
+    fn an_unused_key_loads_and_yields_one_warning_naming_both() {
+        for line in ["min_grounded_share = 0.0", "max_summary_failures = 0"] {
+            // Act
+            let config = load(&section(line)).unwrap();
+
+            // Assert
+            let warning = config.summary.unused_keys_warning().unwrap();
+            assert!(warning.contains("summary.min_grounded_share"), "{warning}");
+            assert!(
+                warning.contains("summary.max_summary_failures"),
+                "{warning}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_without_the_unused_keys_has_no_warning() {
+        // Act
+        let config = load("[gc]\n").unwrap();
+
+        // Assert
+        assert_eq!(config.summary.unused_keys_warning(), None);
     }
 
     use crate::config::docs::{page_body, read_root, SUMMARIES_PAGE};

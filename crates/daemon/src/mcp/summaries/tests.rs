@@ -11,7 +11,7 @@ use liam_store::{
 use rmcp::handler::server::wrapper::Parameters;
 
 use super::*;
-use crate::summary::generate::SUMMARY_PROMPT_VERSION;
+use crate::summary::extractive::WRITER_VERSION;
 
 const DIMS: usize = 8;
 const QUESTION: &str = "quarterly forecasts for the finance team";
@@ -67,7 +67,7 @@ async fn seed(server: &MemoryServer, seed: Seed<'_>) -> String {
         valid_min: Millis(0),
         valid_max: seed.valid_max,
         model_id: "model".to_string(),
-        prompt_version: SUMMARY_PROMPT_VERSION.to_string(),
+        prompt_version: WRITER_VERSION.to_string(),
     };
     let source = EventRef {
         event_id: EVENT.to_string(),

@@ -17,6 +17,8 @@ All notable changes to LIAM are recorded here. The format follows
   (`embed_failed`, `synthesis_unavailable`), and a degraded reply
   starts with a marker line that names each reason. A new `degraded_replies` metric counts them by tool and reason.
   See [Degraded replies](docs/reference/tools.md#degraded-replies).
+- Summaries are written again and are on by default (`summary.enabled = true`). Each one is the sentence of its
+  cluster nearest the cluster's centroid, so no model writes them and none is called. See [Summaries](docs/concepts/summaries.md).
 - `liam stats` prints the sizes of the database, its WAL, the event log and the archive. See [disk and retention](docs/operations/disk-and-retention.md).
 
 ### Changed
@@ -27,10 +29,7 @@ All notable changes to LIAM are recorded here. The format follows
   GPU build path. What to do:
   - Delete the `[llm]` section from `liam.toml`. An old `[llm]` section is accepted and ignored, and the daemon
     logs one warning at start.
-  - Summaries need a hosted provider and are off otherwise. A config with `summary.provider = "local"`, or with
-    `summary.enabled = true` and no provider, still loads: summaries are off and the daemon logs one warning at
-    start. To write summaries, set `summary.provider` to `anthropic`, `openai` or `gemini` and configure `[hosted]`
-    and `metrics.enabled`, as [Summaries](docs/concepts/summaries.md) describes.
+  - Summaries are no longer written by a model. See Added for the sentence writer that replaces it.
   - `liam devices` is removed, because nothing chooses a device any more: the embedder runs on the CPU. The
     `docs/reference/devices.md` page is gone with it.
   - `liam fetch-models` no longer fetches the generation GGUF. It fetches the embedder, and the extraction server

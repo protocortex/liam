@@ -2,25 +2,24 @@
 
 [Back to the docs index](../README.md)
 
-Summaries are model-written overviews of clusters of recorded memory, built level
-by level into a tree: level 1 summarizes clusters of memories, and level 2 and 3
-summarize clusters of the level below. They are off by default and only a hosted
-provider writes them: the local model that used to is gone, so with no hosted
-provider configured summaries stay off. A `summarize` step in each consolidation run writes
-the missing or out of date ones for every scope, and closes the ones whose
-cluster is gone. A rolled back run leaves none of its summaries behind.
+Summaries are short overviews of clusters of recorded memory, built level by
+level into a tree: level 1 summarizes clusters of memories, and level 2 and 3
+summarize clusters of the level below. They are on by default. No model writes
+them: each summary is the one sentence of its cluster that lies nearest the
+cluster's centroid, found with the arctic embeddings the store already holds. A
+tie goes to the lowest memory id. A `summarize` step in each consolidation run
+writes the missing or out of date ones for every scope, and closes the ones
+whose cluster is gone. A rolled back run leaves none of its summaries behind.
 
-A summary is kept only if its content words are mostly found in the items it
-summarizes (`summary.min_grounded_share`). Each one stores the log events behind
-it, which are the events of its children, so it can be traced down to the
-records.
+Because the text is quoted from the memories, a summary never says more than they
+do. Each one stores the log events behind it, which are the events of its
+children, so it can be traced down to the records.
 
 Keys, all under `[summary]` in `liam.toml`:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | `false` makes the whole step a no-op. |
-| `provider` | `"local"` | Who writes summaries: `anthropic`, `openai` or `gemini`, which need `[hosted]` and `metrics.enabled = true`. The default `local` is the removed in-process model: it keeps summaries off, and a config that sets it with summaries on logs one warning at start. Entity pages use no model. |
+| `enabled` | `true` | `false` makes the whole step a no-op. |
 | `knn` | `8` | Nearest neighbours considered for each item. |
 | `min_similarity` | `0.5` | Least cosine similarity at which two items are linked. |
 | `time_window_hours` | `720` | Items further apart than this are not linked. |
@@ -31,10 +30,10 @@ Keys, all under `[summary]` in `liam.toml`:
 | `recluster_interval_days` | `7` | Age of the last full build after which a level is clustered again. |
 | `min_attach_similarity` | `0.6` | Least similarity to a cluster's centroid for a new item to join it. |
 | `max_unattached` | `20` | New items that may wait unattached before a level is clustered again. |
-| `max_summaries_per_run` | `20` | Most summaries one run generates. A capped level is finished by the next run. |
-| `run_deadline_secs` | `600` | Bounds the generation of one run. |
-| `min_grounded_share` | `0.5` | Least share of a summary's content words its items must hold. |
-| `max_summary_failures` | `3` | Failures of one child set after which it is skipped. |
+| `max_summaries_per_run` | `20` | Most summaries one run writes. A capped level is finished by the next run. |
+| `run_deadline_secs` | `600` | Bounds the writing of one run. |
+| `min_grounded_share` | unset | Not used by the sentence writer. A line that sets it is ignored, with one warning at start. |
+| `max_summary_failures` | unset | Not used by the sentence writer. A line that sets it is ignored, with one warning at start. |
 | `min_summary_similarity` | `0.5` | Least similarity of a `summaries` query to a summary for the tool to list it. |
 | `dissolve_grace_runs` | `3` | Runs a summary whose cluster is gone waits for a replacement before it is closed. |
 | `dissolve_overlap` | `0.5` | Share of its items a stored summary must hold to replace it. |
@@ -62,7 +61,6 @@ real summarize pass:
   output holds no inferred text or id, apart from the labelled `timeline` page,
   and every item shown carries the derivation the store holds for it.
 
-These prove the links hold. They do not prove a summary is faithful to what it
-summarizes: the grounding gate is a lexical check on words and nothing stronger,
-so a summary can still misstate its sources. Follow the `provenance:` line to
+These prove the links hold. A summary is one sentence out of its cluster, so it
+can leave out most of what the cluster says. Follow the `provenance:` line to
 the events before relying on one.

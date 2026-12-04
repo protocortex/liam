@@ -15,28 +15,19 @@ use liam_store::{
     NodeId,
 };
 use rmcp::handler::server::wrapper::Parameters;
-use tokio::sync::Semaphore;
 
 use super::*;
-use crate::extraction::client::ModelIdentity;
 use crate::log_startup::test_support::{database_in, log_dir_in, standalone_log, DIMS};
 use crate::mcp::summaries::SummariesArgs;
 use crate::mcp::{ClustersArgs, MemoryServer, RecallArgs, TimelineArgs};
 use crate::summary::hooks::SummaryHooks;
-use crate::summary::test_support::{MemoryCache, ScriptedReplies, ScriptedSummariser};
 
 const FACT_SENTINEL: &str = "fxsentinel7";
 const PAGE_SENTINEL: &str = "pgsentinel7";
-const SUMMARY_SENTINEL: &str = "smsentinel7";
-const SUMMARY_MARKER: &str = "summary/level";
 const GROUP_NAMES: [&str; 3] = ["alpha", "beta", "gamma"];
 const GROUP_SIZE: usize = 4;
 const SOURCE: &str = "consolidation:test";
 const SYNTHESIS_TIMEOUT_SECS: u64 = 30;
-const LEVEL_ONE_REPLY: &str =
-    "These ledger notes cover quarterly forecasts for the team smsentinel7.";
-const LEVEL_TWO_REPLY: &str =
-    "Together the ledger notes cover quarterly forecasts for the team smsentinel7.";
 
 fn event(id: &str, synthetic: bool) -> EventRef {
     EventRef {
@@ -356,12 +347,14 @@ fn a_label_belongs_to_its_own_item_and_not_to_the_next_one() {
     assert_eq!(result, Ok(()));
 }
 
+/// Puts every text on the first axis except the recorded fact's, which sits
+/// far from every centroid so no summary quotes it.
 struct FirstAxisEmbedder;
 
 #[async_trait]
 impl ContentEmbedder for FirstAxisEmbedder {
-    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
-        Ok(axis(0))
+    async fn embed(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(axis(if text.contains(FACT_SENTINEL) { 3 } else { 0 }))
     }
 }
 
@@ -495,7 +488,7 @@ impl World {
                 derivation: Derivation::Inferred,
             },
             Entry {
-                tokens: vec![SUMMARY_SENTINEL.to_string(), SUMMARY_MARKER.to_string()],
+                tokens: Vec::new(),
                 ids: summary_ids,
                 derivation: Derivation::Inferred,
             },
@@ -510,21 +503,6 @@ async fn summarize(store: &DefaultGraph) {
             enabled: true,
             ..SummaryConfig::default()
         },
-        summariser: Arc::new(ScriptedSummariser::new(
-            Arc::new(ScriptedReplies::replying(&[
-                LEVEL_ONE_REPLY,
-                LEVEL_ONE_REPLY,
-                LEVEL_ONE_REPLY,
-                LEVEL_TWO_REPLY,
-            ])),
-            ModelIdentity {
-                model_id: "model".to_string(),
-                model_sha256: String::new(),
-            },
-        )),
-        gate: None,
-        permits: Arc::new(Semaphore::new(1)),
-        cache: Arc::new(MemoryCache::default()),
         embedder: Arc::new(FirstAxisEmbedder),
     };
     let report = hooks
@@ -637,5 +615,5 @@ async fn the_summaries_listing_labels_every_summary_inferred() {
         Ok(()),
         "summaries: {listing}"
     );
-    assert!(listing.contains(SUMMARY_SENTINEL), "{listing}");
+    assert!(listing.contains("[summary "), "{listing}");
 }

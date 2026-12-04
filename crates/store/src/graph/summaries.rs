@@ -160,7 +160,11 @@ impl<B: Backend> Graph<B> {
         let OpenWrite { held, mut tx } = self.open_write().await?;
         let at = self.clock.now();
         let decided = async {
-            if let Some(live) = live_with_hash(&mut *tx, &hash).await? {
+            // A live summary this call closes is being rewritten, not repeated.
+            if let Some(live) = live_with_hash(&mut *tx, &hash)
+                .await?
+                .filter(|live| !closes.contains(live))
+            {
                 return Ok(PutOutcome::Unchanged(live));
             }
             for old in closes {
