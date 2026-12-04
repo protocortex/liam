@@ -12,15 +12,22 @@ All notable changes to LIAM are recorded here. The format follows
   It refuses to replace a file and never makes a key. See [Backing up the key](docs/operations/backup.md).
 - An embedder-only multilingual retrieval check in eight languages, with a gate on English, Portuguese
   and Spanish. It runs as an ignored test. See [Evaluating retrieval](docs/development/evaluating-retrieval.md#multilingual-embedder-check).
-- `recall_timeout_secs` (default `10`) bounds how long `recall` and `ask` spend retrieving. Past it they reply
-  with a timeout. Cancelling a request now stops retrieval with a `cancelled` reply; the `ask` model call that
-  follows retrieval still runs until `ask_timeout_secs`.
-- `recall` and `ask` now report when a reply used a fallback. Every reply carries a structured `degraded` list
-  (`embed_failed`, `synthesis_unavailable`), and a degraded reply
+- `recall_timeout_secs` (default `10`) bounds how long `recall` spends retrieving. Past it `recall` replies
+  with a timeout. Cancelling a request now stops retrieval with a `cancelled` reply.
+- `recall` now reports when a reply used a fallback. Every reply carries a structured `degraded` list
+  (`embed_failed`), and a degraded reply
   starts with a marker line that names each reason. A new `degraded_replies` metric counts them by tool and reason.
   See [Degraded replies](docs/reference/tools.md#degraded-replies).
 - Summaries are written again and are on by default (`summary.enabled = true`). Each one is the sentence of its
   cluster nearest the cluster's centroid, so no model writes them and none is called. See [Summaries](docs/concepts/summaries.md).
+- `liam upgrade` moves a v0.1 store to v0.2. It backs up the store and config to `~/.liam/backup-v0.1/`, drops the
+  removed config keys, seals the plaintext log and rebuilds the database on arctic. `liamd` refuses to start on a
+  log that holds v0.1 plaintext and names `liam upgrade`. See [Upgrading from v0.1](docs/operations/upgrading.md).
+- `liam doctor` checks the store, the key, the config and the daemon, and writes nothing to the store.
+- Closed log partitions are archived by default, under `[archive]`.
+- Extraction runs its rules pass with no model, so a default config extracts facts with nothing to download.
+- `liamd` writes its own `liamd.log` beside the database at `info` level and rotates it. `log_max_bytes`
+  (10 MiB) and `log_keep_files` (5) set the limits. launchd stderr goes to `liamd.boot.log`.
 - `liam stats` prints the sizes of the database, its WAL, the event log and the archive. See [disk and retention](docs/operations/disk-and-retention.md).
 
 ### Changed
@@ -28,8 +35,8 @@ All notable changes to LIAM are recorded here. The format follows
 - **Breaking:** the event log is encrypted by default. The first start makes the master key (in the macOS
   login keychain, or in `~/.liam/master.key` where there is no keychain) and never replaces it. There is no
   setting that turns encryption off, and an unset `[encryption]` section now means the platform default
-  instead of a plaintext log. A log that already holds plaintext from an earlier version is not touched: it
-  stays plaintext, with one warning at start, so it still opens. A locked keychain stops the start at once
+  instead of a plaintext log. `liamd` refuses a log that already holds plaintext records from v0.1 and names `liam upgrade`, which
+  seals it. A locked keychain stops the start at once
   with the fix named and no retry. `liamd encrypt-log` no longer needs `[encryption]`. Back the key up with
   `liam key export`. See [Backing up the key](docs/operations/backup.md).
 - **Breaking:** the local generation model is removed, and with it llama.cpp from the daemon. LIAM now holds one
@@ -55,9 +62,9 @@ All notable changes to LIAM are recorded here. The format follows
     calls take turns.
   - A daemon older than this version cannot resume an extraction or consolidation run saved by this version,
     because the manifest lost `llm_model_fingerprint`. Old manifests still load.
-  - Summaries the local model already wrote stay stored and the `summaries` tool still returns them. No new ones
-    are written unless a hosted provider is configured.
-  - The extraction sidecar is unchanged: it runs its own `llama-server` and model, and is off by default.
+  - Summaries the local model already wrote stay stored and the `summaries` tool still returns them. They are
+    rewritten as extractive summaries, see Added.
+  - The extraction sidecar was removed later in this release, see Removed.
   See [ADR 0019](docs/adr/0019-remove-the-local-generation-model.md).
 - Entity pages are built from the stored sentences of an entity without a model, and `timeline` shows them as
   before. A page lists the entity's memories oldest first with their dates, drops near duplicates and keeps at
@@ -130,14 +137,6 @@ All notable changes to LIAM are recorded here. The format follows
   warning when embedding fails.
 - The toolchain is pinned to Rust 1.99.1 in `rust-toolchain.toml`, CI installs it from that file, and the
   workspace declares a minimum Rust version of 1.89.
-- The answer LLM now loads on first use and unloads after 5 minutes idle, so a daemon nobody is asking holds
-  no model memory (about 1.0 to 1.3 GB). The first `ask` after an idle period is slower by the load time. A new
-  `llm.idle_unload_secs` key (default `300`, `0` never unloads) sets the idle period, and the default of
-  `llm.warmup` is now `false`. For the old behaviour set `llm.warmup = true` and `llm.idle_unload_secs = 0`.
-  With `warmup = false` a model that cannot load is reported on the first `ask`, and at start only as a
-  warning when the model file is missing from the cache; before, the daemon refused to start. With
-  `warmup = true` a model that fails to load still stops the daemon at start.
-  See [ADR 0015](docs/adr/0015-load-the-llm-on-first-use-and-unload-it-when-idle.md).
 - **Breaking:** the default `embedder.model` is now `Snowflake/snowflake-arctic-embed-m-v2.0`, an int8 ONNX
   model on the CPU (311 MB, cut to 384 dimensions). On English, Portuguese and Spanish it matches or beats the
   previous default, Qwen3 Q8 on llama.cpp (nDCG@10 0.949 against 0.932 on the English 340 question set, 0.966
@@ -150,22 +149,21 @@ All notable changes to LIAM are recorded here. The format follows
   model or width, including the new default, it is refused with the same message that names `liam rebuild`.
 - The embedder fingerprint records an ONNX model under its canonical id, so `embedder.model` spelled in another
   case no longer reads as a change of embedder.
-- **Breaking:** the reranker is removed. `recall` and `ask` return candidates in store order, which is what
+- **Breaking:** the reranker is removed. `recall` returns candidates in store order, which is what
   the default setting already gave. A `[reranker]` section in `liam.toml` is ignored and the daemon logs one
   warning at start, so you can delete it; the `rerank_*` degraded reasons and the `stage_rerank_*` metrics are
   gone. On 10,000 passages the best reranker gained 0.05 nDCG@10 but took hundreds of milliseconds to seconds per
   recall and over 1 GB, and no model under 150 MB gained anything significant. A lighter daemon is worth more than that gain.
   See [ADR 0014](docs/adr/0014-remove-the-reranker.md).
-- `recall` and `ask` now set `isError` when the call fails: the retrieval deadline passes, the store fails, or the
-  query is invalid. A cancelled call still returns a normal reply. `recall` and `ask` now log a failed embed and
+- `recall` now sets `isError` when the call fails: the retrieval deadline passes, the store fails, or the
+  query is invalid. A cancelled call still returns a normal reply. `recall` now logs a failed embed and
   report `embed_failed` instead of hiding it.
 - An embed that gave up waiting for the model no longer queues behind it. A call waits for the model lock before it
   starts the work, so a client that disconnects while waiting leaves no thread behind. A cancel that arrives after
   the call took the lock still runs its embed to the end.
-- `recall` and `ask` now reject an empty, whitespace-only or NUL-containing query and one over 4000 characters
+- `recall` now rejects an empty, whitespace-only or NUL-containing query and one over 4000 characters
   with a clear error. Only the first 64 distinct words reach the lexical arm; later words reach only the vector arm.
 - `recall` now fetches a wider pool of candidates (twice `k`, at least 16, at most 32) before it cuts to `k`. A `k` over 32 now returns 32, and `k = 0` now returns 1 hit.
-- `ask` now fetches a wider pool of candidates before it cuts. The evidence stays `k` hits plus at most 3 summaries.
 - One slow read no longer blocks other clients' reads: each read takes its own connection from the pool and waits for a
   free one when all are busy. A read that is dropped before it finishes now stops its SQLite statement and returns its
   connection to the pool. A cancelled read also stops at its next row. Single-connection stores (in-memory and `file:`
@@ -174,19 +172,21 @@ All notable changes to LIAM are recorded here. The format follows
   `/v1/chat/completions` contract the extraction sidecar relies on are unchanged.
 - The `local`, `llama`, `hosted` and `backend-libsql` build flags are removed. Every build now
   includes the local models, llama.cpp and the hosted-provider code, so `cargo install` and
-  `cargo build` need no `--features`. Hosted calls stay off until `[hosted]` is configured.
+  `cargo build` need no `--features`.
   The two `test-support` flags remain.
-- The default `embedder.model` is now `Qwen/Qwen3-Embedding-0.6B-GGUF` (Q8_0 on llama.cpp, on Metal
-  on macOS). In the benchmark in `docs/specs/2026-11-09-llama-embedder-benchmark.md` it answers a
-  query 8 times faster than candle on the CPU (23 ms against 183 ms median, the behaviour of
-  v0.1.1) and the embedder uses 59 percent less memory (1072 MB against 2596 MB peak). Against
-  candle on Metal, which `auto` picks on current main, it is 3 times faster (23 ms against 72 ms)
-  and uses 53 percent less embedder memory (1072 MB against 2299 MB). Retrieval quality is equal
-  (nDCG@10 0.934 against 0.933). A store created with `provider = "mock"` is not affected.
-  `liam fetch-models` now downloads the 0.6 GB GGUF and no longer the safetensors unless the candle
-  id is configured.
-- The shipped `liam.toml` now uses the local embedder and the llama-cpp LLM. `provider = "mock"`
-  is still accepted for tests and dev, and an unknown provider name is now an error.
+### Removed
+
+- **Breaking:** the local generation model (Qwen2.5 1.5B on llama.cpp) and llama.cpp itself. See the entry in
+  Changed and [ADR 0019](docs/adr/0019-remove-the-local-generation-model.md).
+- **Breaking:** the `llama-server` extraction sidecar, its GGUF model and its config keys. `liam fetch-models`
+  fetches the arctic embedder only. Keys that chose a model stop the config load and name every such key. The
+  old sidecar tuning keys load with one warning. A stray v0.1 sidecar pidfile gets a one-line startup warning.
+- **Breaking:** the `ask` tool and the `synthesis_unavailable` degraded reason are removed. Use `recall`. See
+  [ADR 0017](docs/adr/0017-remove-the-ask-tool.md).
+- **Breaking:** the embedder enable flag. The embedder is always on.
+- **Breaking:** the `[hosted]` section and the hosted Anthropic, OpenAI and Gemini providers. A file that still
+  sets a hosted key fails to load and the error names every such key.
+- `liam devices` and `docs/reference/devices.md`, because the embedder runs on the CPU.
 
 ### Fixed
 
@@ -232,13 +232,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Added
 
-- `liam devices` (and `--json`) prints the platform, the performance and efficiency cores, whether
-  Metal opens, the compute backends this build has, the devices llama.cpp reports, and what `auto`
-  resolves to for `embedder.device` and `llm.device`. See `docs/reference/devices.md`.
 - Two producers writing the same `subject` in one scope now each keep a live fact instead of
   the later write replacing the earlier one. Entity pages stay one shared page per subject and
   scope. A scope filter such as `work` also matches `work/...` descendants on read, and a
-  `same_as` relation, set through `relate`, makes `recall` and `ask` follow links between
+  `same_as` relation, set through `relate`, makes `recall` follow links between
   entities across scopes.
 - An append-only event log (new `liam-log` crate) that the store rebuilds from: `liam rebuild`,
   snapshots and restore, per-key-group encryption, and archive of old partitions.
@@ -249,12 +246,7 @@ All notable changes to LIAM are recorded here. The format follows
   a `summaries` tool.
 - Utility-based tiering, with a `feedback` tool and result handles, and a cold search arm for
   demoted memories.
-- `liam eval retrieval`, a BGE-M3 embedder option, and a pinned embedder fingerprint.
-- Seven small ONNX embedders as `embedder.model` options (bge-small, MiniLM L6 and L12, Arctic
-  xs and s, nomic v1.5, multilingual e5 small), `liam eval retrieval --dims`, and `liam eval
-  embedder`, a 340 question embedder benchmark with load time, latency and throughput. The
-  default embedder is unchanged.
-
+- `liam eval retrieval` and a pinned embedder fingerprint.
 - `remember` accepts an optional `episode` field, so a client can write several related facts,
   the entities they mention, and the edges between them in one call. Everything in the episode
   lands together, or none of it does. Leaving `episode` out keeps `remember` working exactly as
@@ -277,11 +269,7 @@ All notable changes to LIAM are recorded here. The format follows
 - A trust ceiling for the fallback producer, `tiering.unknown_trust_ceiling`, so a writer that
   names no producer cannot outrank a known one.
 - Archive of old closed log partitions to `archive.dir`, under `[archive]`. A rebuild reads
-  archived partitions.
-- Sealing of new log events when `encryption.master_key` is set. Unset keeps a plaintext log.
-- Hosted model providers (Anthropic, OpenAI and Gemini) for extraction and summaries. They are
-  off by default: they need `hosted.enabled = true` and an allow-list of hosts.
-
+  archived partitions. It is on by default, see Added.
 ### Changed
 
 - `llm.max_concurrent_generations` now defaults to `0`, meaning auto-tune, instead of `1`. A `0`
@@ -354,16 +342,16 @@ All notable changes to LIAM are recorded here. The format follows
   `confidence`, so a client can write the same shape of fact the store has always been able to
   hold, not just kind, label, and content. `confidence` outside `0.0` to `1.0` and `attributes`
   that is not a JSON object are rejected rather than silently accepted. Recorded as ADR-0004.
-- `recall` and `ask` accept `as_of`, an epoch-millisecond instant, so a client can ask what was
+- `recall` accepts `as_of`, an epoch-millisecond instant, so a client can query what was
   true at a past moment instead of only now. Recorded as ADR-0004.
 
 ### Changed
 
-- `recall` and `ask` now show `confidence` and `attributes` on a hit when either was set to
+- `recall` now shows `confidence` and `attributes` on a hit when either was set to
   something other than the default, as trailing lines after the memory's content. A hit with
   neither set renders exactly as before. Recorded as ADR-0004.
 
-## [0.1.1] - 2026-08-22
+## [0.1.1] - 2026-08-22 [pre-release]
 
 First release with a published artifact. macOS on Apple Silicon only.
 
@@ -429,7 +417,7 @@ First release with a published artifact. macOS on Apple Silicon only.
   a bundle artifact with weights included, so fetch-on-install is the only route.
 - Linux and Intel macOS aren't built or tested.
 
-## [0.1.0] - 2026-07-31
+## [0.1.0] - 2026-07-31 [pre-release]
 
 Baseline tag on the rename from protocortex to LIAM. No artifact was published for
 this version, and it predates local generation, the socket transport, and a working
