@@ -22,9 +22,8 @@ pub enum MasterKeySource {
 #[serde(default, deny_unknown_fields)]
 pub struct EncryptionConfig {
     /// Where the master key lives. Unset uses the macOS login keychain on
-    /// macOS and a key file elsewhere. A log that predates encryption and
-    /// holds plaintext stays plaintext until this is set, and then only new
-    /// events are sealed: `liamd encrypt-log` seals the rest.
+    /// macOS and a key file elsewhere. A plaintext log from v0.1 is not
+    /// opened until `liam upgrade` encrypts it.
     pub master_key: Option<MasterKeySource>,
     /// The key file for `master_key = "file"`. Unset uses `~/.liam/master.key`
     /// where the default source is a file. Not allowed with the keychain.

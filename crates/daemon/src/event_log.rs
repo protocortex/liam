@@ -47,11 +47,13 @@ pub fn system_keychain() -> Arc<dyn KeychainItems> {
     }
 }
 
-/// The key registry of the log in `log_dir`, or `None` for a log that stays
-/// plaintext. Every log is sealed unless it already holds plaintext records
-/// from before encryption was the default and `[encryption]` does not name a
-/// source: that log stays plaintext, with one warning, so it still opens. The
-/// first start with no key makes one, and no later start replaces it.
+/// Names a log known to hold no unsealed record, so the next start skips the scan.
+pub const SEALED_STAMP_FILE: &str = "sealed.stamp";
+
+/// The key registry of the log in `log_dir`. Every log is sealed. A log that
+/// holds plaintext records from v0.1 is refused, whatever the key source, because
+/// `liam upgrade` is what encrypts it safely. The first start with no key makes
+/// one, and no later start replaces it.
 pub fn open_key_registry(
     log_dir: &Path,
     encryption: &EncryptionConfig,
@@ -65,8 +67,56 @@ pub fn open_key_registry_with(
     encryption: &EncryptionConfig,
     keychain: &Arc<dyn KeychainItems>,
 ) -> anyhow::Result<Option<Arc<KeyRegistry>>> {
+    open_checked(log_dir, encryption, keychain, Stamp::Write)
+}
+
+/// `open_key_registry_with` for a caller that must write nothing to the log
+/// directory: a passing check does not leave the sealed stamp.
+pub fn open_key_registry_read_only(
+    log_dir: &Path,
+    encryption: &EncryptionConfig,
+    keychain: &Arc<dyn KeychainItems>,
+) -> anyhow::Result<Option<Arc<KeyRegistry>>> {
+    open_checked(log_dir, encryption, keychain, Stamp::Skip)
+}
+
+fn open_checked(
+    log_dir: &Path,
+    encryption: &EncryptionConfig,
+    keychain: &Arc<dyn KeychainItems>,
+    stamp: Stamp,
+) -> anyhow::Result<Option<Arc<KeyRegistry>>> {
     let has_registry = log_dir.join(REGISTRY_FILE).is_file();
-    if !has_registry && encryption.master_key.is_none() && log_has_records(log_dir)? {
+    ensure_log_openable(
+        log_dir,
+        !has_registry && encryption.master_key.is_none(),
+        stamp,
+    )?;
+    open_registry(log_dir, encryption, keychain, has_registry).map(Some)
+}
+
+/// Whether a passing check leaves the sealed stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stamp {
+    Write,
+    Skip,
+}
+
+/// Refuses a log that must not be opened as it is: one that holds records still
+/// in plaintext, whatever the key source, and, when `registry_missing`, one that
+/// holds sealed records but has lost its key registry. A log the stamp names as
+/// sealed is not scanned for plaintext, which keeps a start cheap on a big log:
+/// every append is sealed once the registry exists, so the stamp stays true.
+/// A passing scan leaves the stamp when `stamp` says so.
+pub fn ensure_log_openable(
+    log_dir: &Path,
+    registry_missing: bool,
+    stamp: Stamp,
+) -> anyhow::Result<()> {
+    if !log_has_records(log_dir)? {
+        return Ok(());
+    }
+    if registry_missing {
         anyhow::ensure!(
             !liam_log::migrate::holds_sealed_records(log_dir).with_context(|| format!(
                 "could not read the log in {} to check whether it is sealed",
@@ -77,10 +127,45 @@ pub fn open_key_registry_with(
              and the master key from your `liam key export` copy (see docs/operations/backup.md)",
             log_dir.display()
         );
-        warn_plaintext_log_once(log_dir);
-        return Ok(None);
     }
-    open_registry(log_dir, encryption, keychain, has_registry).map(Some)
+    if log_dir.join(SEALED_STAMP_FILE).is_file() {
+        return Ok(());
+    }
+    anyhow::ensure!(
+        !holds_unsealed_records(log_dir)?,
+        "the log in {} holds plaintext records from liam v0.1 and is not encrypted, so it \
+         is not opened; run `liam upgrade` to back it up, encrypt it and rebuild the \
+         database, then start liamd again",
+        log_dir.display()
+    );
+    if stamp == Stamp::Write {
+        write_sealed_stamp(log_dir)?;
+    }
+    Ok(())
+}
+
+/// Records that the log in `log_dir` holds no unsealed record, through a
+/// temporary file so a crash never leaves a half-written stamp.
+pub fn write_sealed_stamp(log_dir: &Path) -> anyhow::Result<()> {
+    let stamp = log_dir.join(SEALED_STAMP_FILE);
+    let temp = log_dir.join(format!("{SEALED_STAMP_FILE}.tmp"));
+    std::fs::File::create(&temp)
+        .and_then(|file| file.sync_all())
+        .and_then(|()| std::fs::rename(&temp, &stamp))
+        .with_context(|| format!("could not write {}", stamp.display()))
+}
+
+/// Whether the log holds a record that is not sealed yet.
+pub fn holds_unsealed_records(log_dir: &Path) -> anyhow::Result<bool> {
+    if !log_has_records(log_dir)? {
+        return Ok(false);
+    }
+    liam_log::migrate::holds_unsealed_records(log_dir).with_context(|| {
+        format!(
+            "could not read the log in {} to check whether it is sealed",
+            log_dir.display()
+        )
+    })
 }
 
 /// The registry of a log that is about to be sealed, making the key when the
@@ -88,9 +173,22 @@ pub fn open_key_registry_with(
 pub fn open_key_registry_for_sealing(
     log_dir: &Path,
     encryption: &EncryptionConfig,
+    keychain: &Arc<dyn KeychainItems>,
 ) -> anyhow::Result<Arc<KeyRegistry>> {
     let has_registry = log_dir.join(REGISTRY_FILE).is_file();
-    open_registry(log_dir, encryption, &system_keychain(), has_registry)
+    open_registry(log_dir, encryption, keychain, has_registry)
+}
+
+/// Reads the master key of the log in `log_dir`, making it when the log has no
+/// registry yet. It writes nothing to the log, so a locked keychain stops a
+/// caller here before it changes any file of the store.
+pub fn ensure_master_key(
+    log_dir: &Path,
+    encryption: &EncryptionConfig,
+    keychain: &Arc<dyn KeychainItems>,
+) -> anyhow::Result<()> {
+    let has_registry = log_dir.join(REGISTRY_FILE).is_file();
+    master_key(encryption, keychain, has_registry).map(drop)
 }
 
 fn open_registry(
@@ -108,7 +206,7 @@ fn open_registry(
 
 /// Whether the log holds any record, in a closed segment or an open one.
 /// A log a writer just made holds none.
-fn log_has_records(log_dir: &Path) -> anyhow::Result<bool> {
+pub fn log_has_records(log_dir: &Path) -> anyhow::Result<bool> {
     let entries = match std::fs::read_dir(log_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -132,17 +230,6 @@ fn log_has_records(log_dir: &Path) -> anyhow::Result<bool> {
         }
     }
     Ok(false)
-}
-
-fn warn_plaintext_log_once(log_dir: &Path) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(
-            log_dir = %log_dir.display(),
-            "this log holds plaintext records from before encryption was the default, so it \
-             stays plaintext; run `liamd encrypt-log` to encrypt it"
-        );
-    });
 }
 
 /// The key file of a file source: the configured one, else the default when
@@ -344,7 +431,7 @@ mod tests {
 
     /// A log directory a writer has made, with a record in its open segment.
     fn plaintext_log(dir: &Path) {
-        std::fs::write(dir.join("00000000000000000000.wal"), b"a record").unwrap();
+        append_event(dir, &node_event("old", "plaintext-old-record"), None);
     }
 
     const ROOMY_WAL: WalConfig = WalConfig {
@@ -403,28 +490,78 @@ mod tests {
         writer.append(&event).unwrap();
     }
 
-    /// Every segment file of the log in `dir`, as raw bytes.
-    fn raw_log_bytes(dir: &Path) -> Vec<u8> {
-        let mut paths: Vec<_> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension() == Some(std::ffi::OsStr::new(SEGMENT_EXTENSION)))
-            .collect();
-        paths.sort();
-        paths
-            .iter()
-            .flat_map(|path| std::fs::read(path).unwrap())
-            .collect()
+    /// A sealed log with a registry, as a daemon leaves it, but never opened
+    /// through the checked path, so it has no stamp.
+    fn sealed_log(dir: &Path, items: &Arc<dyn KeychainItems>) -> Arc<KeyRegistry> {
+        std::fs::create_dir_all(dir).unwrap();
+        let keys = open_key_registry_for_sealing(dir, &keychain_config(), items).unwrap();
+        append_event(dir, &node_event("a", "sealed-record"), Some(&keys));
+        keys
     }
 
-    fn contains_bytes(haystack: &[u8], needle: &str) -> bool {
-        haystack
-            .windows(needle.len())
-            .any(|window| window == needle.as_bytes())
+    const UNPARSABLE_PARTITION: &str = "00000000000000000099.parquet";
+
+    #[test]
+    fn a_passing_check_stamps_the_log_as_sealed() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (_, items) = memory_keychain();
+        sealed_log(dir.path(), &items);
+
+        // Act
+        open_key_registry_with(dir.path(), &keychain_config(), &items).unwrap();
+
+        // Assert
+        assert!(dir.path().join(SEALED_STAMP_FILE).is_file());
     }
 
     #[test]
-    fn a_log_with_records_and_no_registry_stays_plaintext_and_makes_no_key() {
+    fn a_stamped_log_is_not_scanned_again() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (_, items) = memory_keychain();
+        sealed_log(dir.path(), &items);
+        open_key_registry_with(dir.path(), &keychain_config(), &items).unwrap();
+        std::fs::write(dir.path().join(UNPARSABLE_PARTITION), b"not parquet").unwrap();
+
+        // Act
+        let result = open_key_registry_with(dir.path(), &keychain_config(), &items);
+
+        // Assert
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn an_unstamped_log_is_scanned() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (_, items) = memory_keychain();
+        sealed_log(dir.path(), &items);
+        std::fs::write(dir.path().join(UNPARSABLE_PARTITION), b"not parquet").unwrap();
+
+        // Act
+        let result = open_key_registry_with(dir.path(), &keychain_config(), &items);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_plaintext_log_gets_no_stamp() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        plaintext_log(dir.path());
+        let (_, items) = memory_keychain();
+
+        // Act
+        assert!(open_key_registry_with(dir.path(), &keychain_config(), &items).is_err());
+
+        // Assert
+        assert!(!dir.path().join(SEALED_STAMP_FILE).exists());
+    }
+
+    #[test]
+    fn a_plaintext_log_is_refused_naming_the_upgrade_command_and_makes_no_key() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         plaintext_log(dir.path());
@@ -432,12 +569,17 @@ mod tests {
         let config = EncryptionConfig::default();
 
         // Act
-        let keys = open_key_registry_with(dir.path(), &config, &items).unwrap();
+        let result = open_key_registry_with(dir.path(), &config, &items);
 
         // Assert
-        assert!(keys.is_none());
+        let message = format!("{:#}", result.err().expect("must refuse"));
+        assert!(message.contains("liam upgrade"), "{message}");
+        assert!(
+            message.contains(&dir.path().display().to_string()),
+            "{message}"
+        );
         assert!(!dir.path().join(REGISTRY_FILE).exists());
-        assert!(stored_key(&memory).is_none(), "no key for a plaintext log");
+        assert!(stored_key(&memory).is_none(), "no key for a refused log");
     }
 
     #[test]
@@ -637,32 +779,20 @@ mod tests {
     }
 
     #[test]
-    fn a_log_that_holds_plaintext_is_sealed_when_a_source_is_named() {
+    fn a_log_that_holds_plaintext_is_refused_even_when_a_source_is_named() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
-        append_event(dir.path(), &node_event("old", "plaintext-old-record"), None);
-        let (_, items) = memory_keychain();
+        plaintext_log(dir.path());
+        let (memory, items) = memory_keychain();
 
         // Act
-        let keys = open_key_registry_with(dir.path(), &keychain_config(), &items)
-            .unwrap()
-            .expect("a named source seals");
-        append_event(
-            dir.path(),
-            &node_event("new", "plaintext-new-record"),
-            Some(&keys),
-        );
+        let result = open_key_registry_with(dir.path(), &keychain_config(), &items);
 
         // Assert
-        let raw = raw_log_bytes(dir.path());
-        assert!(
-            contains_bytes(&raw, "plaintext-old-record"),
-            "old stays plaintext"
-        );
-        assert!(
-            !contains_bytes(&raw, "plaintext-new-record"),
-            "new is sealed"
-        );
+        let message = format!("{:#}", result.err().expect("must refuse"));
+        assert!(message.contains("liam upgrade"), "{message}");
+        assert!(!dir.path().join(REGISTRY_FILE).exists());
+        assert!(stored_key(&memory).is_none(), "no key for a refused log");
     }
 
     #[test]

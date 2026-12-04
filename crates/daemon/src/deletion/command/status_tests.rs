@@ -165,7 +165,7 @@ async fn resuming_a_job_that_does_not_exist_is_an_error_naming_it() {
 }
 
 #[tokio::test]
-async fn a_delete_on_a_plaintext_log_asks_for_encryption_first() {
+async fn a_delete_on_a_plaintext_log_is_refused_and_names_the_upgrade_command() {
     // Arrange
     let dir = TempDir::new().unwrap();
     let config = Config {
@@ -191,5 +191,5 @@ async fn a_delete_on_a_plaintext_log_asks_for_encryption_first() {
 
     // Assert
     let error = format!("{:#}", result.expect_err("no keys"));
-    assert!(error.contains("encrypt it first"), "{error}");
+    assert!(error.contains("liam upgrade"), "{error}");
 }

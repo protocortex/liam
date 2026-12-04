@@ -113,6 +113,11 @@ done
 if [ -f "$CONFIG" ]; then
     echo "keeping your existing ${CONFIG}"
     echo "  (compare it against ${SRC}/liam.toml if this is an upgrade)"
+    # A v0.1 config can still set keys v0.2 refuses to load, and the model
+    # fetch below reads the config under `set -e`. This keeps a copy of the old
+    # file, drops only those keys and leaves the rest as written. It does not
+    # touch the store: `liam upgrade` does that.
+    "${PREFIX}/liam" upgrade --config-only --config "$CONFIG"
 else
     install -m 0644 "${SRC}/liam.toml" "$CONFIG"
     echo "wrote ${CONFIG}"

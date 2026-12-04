@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Seals a log written before encryption was turned on.
+//! Seals a log written before encryption was the default. Shared by `liamd
+//! encrypt-log` and `liam upgrade`.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use liam_daemon::event_log;
-use liam_daemon::store_open::open_database;
+use liam_log::crypto::KeychainItems;
 use liam_log::envelope::Sealer;
 use liam_log::migrate::{seal_log, MigrateReport, NoFault, NodeKeyHints};
 use liam_store::{DefaultGraph, GraphConfig};
 
 use crate::config::Config;
+use crate::event_log;
+use crate::store_open::open_database;
 
 /// Seals every plaintext event of the log in `log_dir`. The caller holds the
 /// store lock.
@@ -20,8 +22,9 @@ pub async fn encrypt_log(
     config: &Config,
     database_path: &Path,
     log_dir: &Path,
+    keychain: &Arc<dyn KeychainItems>,
 ) -> anyhow::Result<MigrateReport> {
-    let registry = event_log::open_key_registry_for_sealing(log_dir, &config.encryption)?;
+    let registry = event_log::open_key_registry_for_sealing(log_dir, &config.encryption, keychain)?;
     let lineage_nodes = lineage_nodes(config, database_path).await?;
     let sealed_dir = log_dir.to_path_buf();
     let sealer = Sealer::new(Arc::clone(&registry));
@@ -37,7 +40,7 @@ pub async fn encrypt_log(
     .await
     .context("the migration task failed")?
     .context("the log could not be sealed")?;
-    backfill_node_keys(config, database_path, log_dir).await?;
+    backfill_node_keys(config, database_path, log_dir, keychain).await?;
     Ok(report)
 }
 
@@ -47,13 +50,14 @@ async fn backfill_node_keys(
     config: &Config,
     database_path: &Path,
     log_dir: &Path,
+    keychain: &Arc<dyn KeychainItems>,
 ) -> anyhow::Result<()> {
     if !database_path.exists() {
         return Ok(());
     }
     let store = open_database(config, database_path).await?;
     let writer = event_log::open_writer(log_dir, config.log.wal())?;
-    let keys = event_log::open_key_registry(log_dir, &config.encryption)?;
+    let keys = event_log::open_key_registry_with(log_dir, &config.encryption, keychain)?;
     let log = event_log::shared_log(writer, log_dir, config.log.bloom()?, None, keys)?;
     let store = store
         .with_log(log)

@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use crate::compactor::{decode_parquet, segment_parquet_bytes, CompactError};
 use crate::crypto::KeyRegistry;
 use crate::envelope::{
-    named_lineages, open_record, outside_edge_sources, row_keys, KeyHints, OpenError, RowKind,
-    SealError, Sealer,
+    named_lineages, needs_sealing, open_record, outside_edge_sources, row_keys, KeyHints,
+    OpenError, RowKind, SealError, Sealer,
 };
 use crate::event::{EventError, LogEvent};
 use crate::wal::{
@@ -185,6 +185,20 @@ pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
             .iter()
             .any(|event| matches!(event.payload, crate::event::LogPayload::Sealed(_)));
         if sealed {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether any record of the log in `dir` still holds content that sealing
+/// would encrypt. It reads the files as they are, so it needs no key.
+pub fn holds_unsealed_records(dir: &Path) -> Result<bool, MigrateError> {
+    for partition in partitions(dir)? {
+        let unsealed = read_events(&partition)?
+            .iter()
+            .any(|event| needs_sealing(&event.payload));
+        if unsealed {
             return Ok(true);
         }
     }

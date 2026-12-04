@@ -181,6 +181,14 @@ jobs:
             ci/check-ceiling.sh linux_x86_64 "$name" rebuild.log
           done
 
+          # The v0.1.1 upgrade time is held to the platform's ceiling in
+          # ci/eval-ceilings.toml: the test fails above it.
+          LIAM_EVAL_CACHE_DIR="$HOME/.liam/models" \
+            cargo test --release -p liam-daemon --test upgrade_arctic -- --ignored --exact \
+            a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
+            --nocapture --test-threads=1 2>&1 | tee upgrade.log
+          ci/check-count.sh linux_x86_64 arctic_upgrade upgrade.log
+
   # macOS arm64: the arctic embedder group again, to catch an Apple Silicon
   # only break. Expected counts come from ci/eval-ceilings.toml, checked by
   # ci/check-count.sh like the other arctic legs. macOS minutes cost about ten
@@ -312,6 +320,14 @@ jobs:
             ci/check-ceiling.sh macos_arm64 "$name" rebuild.log
           done
 
+          # The v0.1.1 upgrade time is held to the platform's ceiling in
+          # ci/eval-ceilings.toml: the test fails above it.
+          LIAM_EVAL_CACHE_DIR="$HOME/.liam/models" \
+            cargo test --release -p liam-daemon --test upgrade_arctic -- --ignored --exact \
+            a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
+            --nocapture --test-threads=1 2>&1 | tee upgrade.log
+          ci/check-count.sh macos_arm64 arctic_upgrade upgrade.log
+
   # Linux arm64: the arctic embedder group again, to catch an aarch64 only
   # break such as a dependency that does not build or link there. Expected
   # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
@@ -442,6 +458,14 @@ jobs:
           for name in rebuild_1k_secs rebuild_10k_secs rebuild_100k_secs; do
             ci/check-ceiling.sh linux_arm64 "$name" rebuild.log
           done
+
+          # The v0.1.1 upgrade time is held to the platform's ceiling in
+          # ci/eval-ceilings.toml: the test fails above it.
+          LIAM_EVAL_CACHE_DIR="$HOME/.liam/models" \
+            cargo test --release -p liam-daemon --test upgrade_arctic -- --ignored --exact \
+            a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
+            --nocapture --test-threads=1 2>&1 | tee upgrade.log
+          ci/check-count.sh linux_arm64 arctic_upgrade upgrade.log
 
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:

@@ -10,7 +10,6 @@ mod exit_criteria;
 mod files;
 pub(crate) mod job;
 mod memory;
-mod migrate;
 mod preview;
 mod registry;
 mod scan;
@@ -25,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use liam_daemon::event_log;
+use liam_daemon::{encrypt_log, event_log};
 use liam_log::crypto::KeyRegistry;
 use liam_store::{DefaultGraph, SystemClock};
 
@@ -51,7 +50,13 @@ pub async fn encrypt_log(config: &Config) -> anyhow::Result<()> {
     let log_dir = resolve_log_dir(config, &database_path)?;
     let _lock = storelock::StoreLock::acquire(&database_path)
         .context("encrypt-log needs the store to itself: stop liamd, then rerun")?;
-    let report = migrate::encrypt_log(config, &database_path, &log_dir).await?;
+    let report = encrypt_log::encrypt_log(
+        config,
+        &database_path,
+        &log_dir,
+        &event_log::system_keychain(),
+    )
+    .await?;
     tracing::info!(
         partitions = report.partitions_rewritten,
         events = report.events_sealed,
