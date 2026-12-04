@@ -51,8 +51,8 @@ size_100000 = 110644020
 # Ceilings in seconds, read by ci/check-ceiling.sh. Each is twice the highest
 # measured run on that platform. Shared runners varied by up to 1.7x between
 # runs of the same commit, so the 10 percent margin the memory ceilings use
-# failed on healthy code. A measured value above its ceiling fails the job. A rebuild measure times `Graph::rebuild_from_log`
-# over a log of that many nodes.
+# failed on healthy code. A measured value above its ceiling fails the job. A
+# rebuild measure times `Graph::rebuild_from_log` over a log of that many nodes.
 
 [ceilings.macos_arm64]
 rebuild_1k_secs = 4.87
