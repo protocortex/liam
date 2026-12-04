@@ -172,6 +172,66 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh macos_arm64 arctic_bin bin.log
 
+  # Linux arm64: the arctic embedder group again, to catch an aarch64 only
+  # break such as a dependency that does not build or link there. Expected
+  # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
+  # the other arctic legs.
+  arctic-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+      - name: Count check self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'test result: ok. 5 passed; 0 failed; 0 ignored' > "$RUNNER_TEMP/fake.log"
+          ci/check-count.sh linux_arm64 arctic_lib "$RUNNER_TEMP/fake.log" 5
+          if ci/check-count.sh linux_arm64 arctic_lib "$RUNNER_TEMP/fake.log" 999; then
+            echo "the count check accepted a wrong expected count" >&2
+            exit 1
+          fi
+      - name: Arctic embedder tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.liam/models"
+          export LIAM_MODEL_CACHE="$HOME/.liam/models"
+          export LIAM_EVAL_CACHE_DIR="$LIAM_MODEL_CACHE"
+          export LIAM_RECALL_BENCH_CACHE_DIR="$LIAM_MODEL_CACHE"
+
+          # One test at a time, as in the x86_64 arctic job.
+          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            models::tests::arctic_ranks_the_relevant_document_first \
+            retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
+            retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
+            retrieval_eval::real_embedder_run::real_embedder_tier_scores_every_category_including_vector_semantic \
+            retrieval_eval::real_embedder_run::two_real_runs_agree_on_every_ranking_metric \
+            --nocapture --test-threads=1 2>&1 | tee lib.log
+          ci/check-count.sh linux_arm64 arctic_lib lib.log
+
+          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+            recall_bench::tests::real_models_report_recall_latency_and_ndcg \
+            tool_eval::real_tier::semantic_paraphrase_recovers_the_remembered_fact \
+            tool_eval::embedder_ranking_regression::recall_dog_k1 \
+            tool_eval::embedder_ranking_regression::recall_dog_k3 \
+            tool_eval::embedder_ranking_regression::recall_dog_k8 \
+            --nocapture --test-threads=1 2>&1 | tee bin.log
+          ci/check-count.sh linux_arm64 arctic_bin bin.log
+
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:
     runs-on: ubuntu-latest
