@@ -15,7 +15,6 @@ use super::sink::MetricId;
 const STATE_FILE_SUFFIX: &str = ".metrics-state.json";
 const FORMAT_VERSION: u32 = 1;
 const PERCENT: f64 = 100.0;
-const MILLIS_PER_HOUR: f64 = 3_600_000.0;
 
 pub fn state_path_for(database_path: &Path) -> PathBuf {
     let mut path = database_path.as_os_str().to_owned();
@@ -30,8 +29,6 @@ pub enum Rule {
     Delta { pct: f64, min_samples: u32 },
     /// The value reached `ceiling`, whatever the previous run held.
     Absolute { ceiling: f64 },
-    /// The value grew at least `per_hour` an hour since the previous run.
-    Rate { per_hour: f64, min_samples: u32 },
 }
 
 /// A metric's value at the end of a run and the samples behind it.
@@ -174,7 +171,6 @@ pub fn evaluate(
     previous: &AlertState,
     observations: &[Observation],
     rules: &RuleSet,
-    at: Millis,
 ) -> Vec<Alert> {
     let mut alerts = Vec::new();
     for observation in observations {
@@ -183,7 +179,7 @@ pub fn evaluate(
         }
         let before = previous.values.get(&observation.metric);
         for rule in rules.get(&observation.metric).into_iter().flatten() {
-            if fires(*rule, observation, before, at) {
+            if fires(*rule, observation, before) {
                 alerts.push(Alert {
                     metric: observation.metric,
                     rule: *rule,
@@ -195,7 +191,7 @@ pub fn evaluate(
     alerts
 }
 
-fn fires(rule: Rule, now: &Observation, before: Option<&Previous>, at: Millis) -> bool {
+fn fires(rule: Rule, now: &Observation, before: Option<&Previous>) -> bool {
     match rule {
         Rule::Absolute { ceiling } => now.value >= ceiling,
         Rule::Delta { pct, min_samples } => {
@@ -204,18 +200,6 @@ fn fires(rule: Rule, now: &Observation, before: Option<&Previous>, at: Millis) -
             };
             now.samples >= min_samples
                 && (now.value - before.value).abs() * PERCENT >= pct * before.value.abs()
-        }
-        Rule::Rate {
-            per_hour,
-            min_samples,
-        } => {
-            let Some(before) = before else {
-                return false;
-            };
-            let hours = (at.0 - before.at) as f64 / MILLIS_PER_HOUR;
-            now.samples >= min_samples
-                && hours > 0.0
-                && (now.value - before.value) / hours >= per_hour
         }
     }
 }
@@ -251,7 +235,7 @@ pub fn evaluate_run(
     if warnings > 0 {
         tracing::warn!("the alert state was reset, so this run raises no relative alerts");
     }
-    let alerts = evaluate(&state, observations, rules, at);
+    let alerts = evaluate(&state, observations, rules);
     state.remember(observations, at);
     state.save(state_path)?;
     Ok(alerts)

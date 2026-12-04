@@ -71,7 +71,7 @@ mod tests {
 
     const OLD_MODEL_IDS: [&str; 4] = [
         "Qwen/Qwen3-Embedding-0.6B",
-        "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0",
+        "BAAI/bge-small-en-v1.5",
         "BAAI/bge-m3",
         "sentence-transformers/all-MiniLM-L6-v2",
     ];

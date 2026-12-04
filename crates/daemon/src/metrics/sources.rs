@@ -22,8 +22,7 @@ pub struct RunSources {
     pub database_path: PathBuf,
     pub log_dir: PathBuf,
     pub archive_dir: Option<PathBuf>,
-    /// Present when extraction is on, which is what gives the backlogs and the
-    /// response cache a meaning.
+    /// Present when extraction is on, which is what gives the backlog a meaning.
     pub extraction: Option<Arc<dyn ExtractionHook>>,
     pub clock: Arc<dyn Clock>,
     memory: Mutex<SystemMemory>,
@@ -61,11 +60,8 @@ impl RunSources {
             now,
         ));
         self.read_deletions(&mut samples);
-        if let Some(extraction) = &self.extraction {
+        if self.extraction.is_some() {
             self.read_backlogs(&mut samples).await;
-            if let Some(lookups) = extraction.cache_lookups() {
-                samples.extend(collect::cache_hit_rate(lookups.hits, lookups.misses, now));
-            }
         }
         samples
     }
@@ -123,22 +119,18 @@ impl RunSources {
             Ok(store) => store,
             Err(_) => return,
         };
-        for (name, metric) in [
-            (ExtractorName::Rules, MetricId::RulesExtractionBacklog),
-            (ExtractorName::Llm, MetricId::ModelExtractionBacklog),
-        ] {
-            let cursor = match store.extraction_cursor(name).await {
-                Ok(cursor) => cursor,
-                Err(error) => {
-                    tracing::warn!(%error, metric = metric.name(), "metrics: a cursor could not be read");
-                    continue;
-                }
-            };
-            match events_after(&self.log_dir, cursor).await {
-                Ok(count) => samples.push(collect::extraction_backlog(metric, count, now)),
-                Err(error) => {
-                    tracing::warn!(%error, metric = metric.name(), "metrics: the log could not be counted")
-                }
+        let metric = MetricId::RulesExtractionBacklog;
+        let cursor = match store.extraction_cursor(ExtractorName::Rules).await {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                tracing::warn!(%error, metric = metric.name(), "metrics: a cursor could not be read");
+                return;
+            }
+        };
+        match events_after(&self.log_dir, cursor).await {
+            Ok(count) => samples.push(collect::extraction_backlog(metric, count, now)),
+            Err(error) => {
+                tracing::warn!(%error, metric = metric.name(), "metrics: the log could not be counted")
             }
         }
     }

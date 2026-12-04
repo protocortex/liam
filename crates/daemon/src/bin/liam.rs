@@ -33,7 +33,6 @@ use liam_daemon::consolidation::manifest::RunOutcome;
 use liam_daemon::consolidation::offline::{print_status, run_offline};
 use liam_daemon::embedder_fingerprint::{self, EmbedderFingerprint};
 use liam_daemon::event_log;
-use liam_daemon::fetch;
 use liam_daemon::models::{self, StoreEmbedder};
 use liam_daemon::retrieval_eval::{
     run_embedder_bench, run_retrieval_eval, BenchReport, EvalReport,
@@ -742,12 +741,7 @@ fn embedder_name(config: &Config) -> &str {
 fn fetch_models(config: &Config, config_path: &Path) -> anyhow::Result<()> {
     println!("config: {}", config_path.display());
 
-    let home = std::env::var("HOME").unwrap_or_default();
-    // Fails before any download when the packaged server cannot run here.
-    let plan =
-        fetch::FetchPlan::for_host(config, &home, std::env::consts::OS, std::env::consts::ARCH)?;
-
-    if plan.is_empty() {
+    if config.embedder.provider == models::MOCK_PROVIDER {
         // `Config::load` falls back to built-in defaults when the file is
         // absent, and that default is mock. So a mistyped
         // `--config` arrives here looking exactly like a deliberately mock
@@ -765,26 +759,13 @@ fn fetch_models(config: &Config, config_path: &Path) -> anyhow::Result<()> {
         anyhow::bail!(
             "nothing to fetch: embedder.provider = {:?} is the mock provider, and mocks \
              load no weights. Mock embeddings are random, so set embedder.provider = \
-             \"local\" before fetching, or enable [extraction] to fetch its server and \
-             model.{note}",
+             \"local\" before fetching.{note}",
             config.embedder.provider
         );
     }
-    if plan.embedder {
-        println!("embedder: {}", config.embedder.model);
-        let _embedder = models::build_embedder_for(config, liam_model::NoticeCaller::FetchModels)?;
-        println!("embedder: ready");
-    }
-
-    if plan.extraction.is_some() {
-        fetch::fetch_extraction(
-            &config.extraction,
-            &home,
-            &fetch::CurlFetcher::https_only(),
-            &fetch::PINNED,
-            &mut std::io::stdout(),
-        )?;
-    }
+    println!("embedder: {}", config.embedder.model);
+    let _embedder = models::build_embedder_for(config, liam_model::NoticeCaller::FetchModels)?;
+    println!("embedder: ready");
 
     println!("done: liamd can now start without downloading anything.");
     Ok(())

@@ -147,7 +147,8 @@ mod tests {
     };
     use crate::deletion::memory::{InMemoryLineage, NodeState};
     use crate::deletion::test_support::sealed_subjects;
-    use crate::extraction::cache::{cache_path, CacheStore, NewEntry};
+    use crate::extraction::cache::fixture::plant;
+    use crate::extraction::cache::{cache_path, CacheStore};
     use crate::tiering::usage::UsageRecorder;
 
     const CAPACITY: usize = 16;
@@ -159,17 +160,10 @@ mod tests {
         let subjects = sealed_subjects(dir.path()).await;
         let mut target = subjects.target.clone();
         target.lineage_keys = vec!["e:alice".to_owned()];
-        let cache = Arc::new(CacheStore::open(cache_path(&dir.path().join("cache.db"))).unwrap());
-        cache
-            .put(NewEntry {
-                key: "k",
-                response: "{}",
-                model_id: "m",
-                model_sha256: "s",
-                prompt_version: "p",
-                source_event_ids: &target.event_ids,
-            })
-            .unwrap();
+        let cache_file = cache_path(&dir.path().join("cache.db"));
+        let cited: Vec<&str> = target.event_ids.iter().map(String::as_str).collect();
+        plant(&cache_file, "k", "{}", &cited);
+        let cache = Arc::new(CacheStore::open(cache_file).unwrap());
         let snapshots = dir.path().join("snapshots");
         std::fs::create_dir_all(snapshots.join("run-1")).unwrap();
         std::fs::write(snapshots.join("run-1/snapshot.db"), b"plain").unwrap();

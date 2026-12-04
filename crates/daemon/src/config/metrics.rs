@@ -11,7 +11,6 @@ const DEFAULT_MIN_SAMPLES: u32 = 5;
 const DEFAULT_DELTA_PCT: f64 = 20.0;
 const DEFAULT_ROLLBACK_CEILING: f64 = 1.0;
 const DEFAULT_EXTRACTION_BACKLOG_CEILING: f64 = 10_000.0;
-const DEFAULT_MODEL_CALLS_PER_HOUR: f64 = 1_000.0;
 
 /// Where metrics and active alerts go besides the snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -30,7 +29,7 @@ pub enum SinkKind {
 pub struct MetricsConfig {
     pub enabled: bool,
     pub sink: SinkKind,
-    /// Samples a metric needs before a relative or rate rule can raise an alert.
+    /// Samples a metric needs before a relative rule can raise an alert.
     pub min_samples: u32,
     /// Percent a probe recall, latency, `ece` or Bloom rate may move between
     /// runs before an alert.
@@ -39,8 +38,6 @@ pub struct MetricsConfig {
     pub rollback_ceiling: f64,
     /// Events past an extraction cursor at which an alert is raised.
     pub extraction_backlog_ceiling: f64,
-    /// Model calls per hour at which an alert is raised.
-    pub model_calls_per_hour: f64,
 }
 
 impl Default for MetricsConfig {
@@ -52,7 +49,6 @@ impl Default for MetricsConfig {
             delta_pct: DEFAULT_DELTA_PCT,
             rollback_ceiling: DEFAULT_ROLLBACK_CEILING,
             extraction_backlog_ceiling: DEFAULT_EXTRACTION_BACKLOG_CEILING,
-            model_calls_per_hour: DEFAULT_MODEL_CALLS_PER_HOUR,
         }
     }
 }
@@ -67,7 +63,6 @@ impl MetricsConfig {
                 "extraction_backlog_ceiling",
                 self.extraction_backlog_ceiling,
             ),
-            ("model_calls_per_hour", self.model_calls_per_hour),
         ] {
             anyhow::ensure!(
                 value.is_finite() && value >= 0.0,
@@ -106,7 +101,6 @@ mod tests {
         for (toml, mention) in [
             ("delta_pct = -1.0", "metrics.delta_pct"),
             ("rollback_ceiling = -0.5", "metrics.rollback_ceiling"),
-            ("model_calls_per_hour = nan", "metrics.model_calls_per_hour"),
             ("min_samples = 0", "metrics.min_samples"),
             ("sink = \"file\"", "file"),
             ("colour = \"red\"", "colour"),

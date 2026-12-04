@@ -21,11 +21,13 @@ use tempfile::TempDir;
 use crate::deletion::batch_lineage::BatchCanceller;
 use crate::deletion::batch_store::{batch_store_path_for, BatchEntry, BatchState, BatchStore};
 use crate::deletion::memory::NodeState;
+use crate::deletion::send_ledger::tests::plant as plant_row;
 use crate::deletion::send_ledger::{send_ledger_path_for, SendLedger, SendRow};
 use crate::deletion::service::{DeleteService, StoreParts};
 use crate::deletion::target::DeleteTarget;
 use crate::deletion::test_support::{sealed_subjects_with, Subjects};
-use crate::extraction::cache::{cache_path, CacheStore, NewEntry};
+use crate::extraction::cache::cache_path;
+use crate::extraction::cache::fixture::plant;
 use crate::log_startup::test_support::{database_in, log_dir_in, DIMS};
 use crate::metrics::alerts::state_path_for;
 use crate::storelock::StoreLock;
@@ -244,8 +246,8 @@ impl Fixture {
             ])
             .unwrap();
         let ledger = SendLedger::new(send_ledger_path_for(&self.database()));
-        ledger.append(&row(ALICE_REQUEST, alice_events)).unwrap();
-        ledger.append(&row(BOB_REQUEST, bob_events)).unwrap();
+        plant_row(&ledger, &row(ALICE_REQUEST, alice_events));
+        plant_row(&ledger, &row(BOB_REQUEST, bob_events));
     }
 
     async fn plant_derived(&self, alice_events: &[String], bob_events: &[String]) {
@@ -347,17 +349,13 @@ impl Fixture {
 
     /// The cache entry, the usage and tier rows, and the state files.
     async fn plant_rows_beside_the_database(&self, alice_events: &[String]) {
-        let cache = CacheStore::open(self.cache_file()).unwrap();
-        cache
-            .put(NewEntry {
-                key: "alice-response",
-                response: &format!("{{\"object\":\"{CANARY}\"}}"),
-                model_id: "model",
-                model_sha256: "sha",
-                prompt_version: "prompt-1",
-                source_event_ids: alice_events,
-            })
-            .unwrap();
+        let cited: Vec<&str> = alice_events.iter().map(String::as_str).collect();
+        plant(
+            &self.cache_file(),
+            "alice-response",
+            &format!("{{\"object\":\"{CANARY}\"}}"),
+            &cited,
+        );
         let store = &self.subjects.store;
         store
             .put_usage_logged(

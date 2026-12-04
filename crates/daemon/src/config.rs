@@ -21,8 +21,6 @@ mod embedder;
 mod encryption;
 mod extraction;
 mod metrics;
-mod pricing;
-mod privacy;
 mod summary;
 mod tiering;
 
@@ -33,13 +31,8 @@ pub use consolidation::ConsolidationConfig;
 pub use deletion::DeletionConfig;
 pub use embedder::EmbedderConfig;
 pub use encryption::{EncryptionConfig, MasterKeySource};
-pub use extraction::{
-    declared_predicates, resolve_vocabulary, ExtractionConfig, PredicateOverride,
-    MAX_RUN_DEADLINE_SECS,
-};
+pub use extraction::{resolve_vocabulary, ExtractionConfig, PredicateOverride};
 pub use metrics::{MetricsConfig, SinkKind};
-pub use pricing::{Price, Provider, TokenUsage};
-pub use privacy::PrivacyConfig;
 pub use summary::{
     SummaryConfig, DEFAULT_MAX_BASIS_IDS_RENDERED, DEFAULT_MIN_SUMMARY_SIMILARITY,
     MAX_SUMMARY_DEPTH,
@@ -69,8 +62,8 @@ const REMOVED_LLM_WARNING: &str =
      your liam.toml. You may also delete the old model file from the models directory, \
      which LIAM no longer reads";
 
-/// Keys of the removed hosted and local models. A file that still sets one
-/// stops the load, because ignoring it would silently run a different setup.
+/// Keys that chose a hosted or local model. A file that still sets one stops
+/// the load, because ignoring it would silently run a different setup.
 const REMOVED_MODEL_KEYS: [&[&str]; 6] = [
     &["hosted"],
     &["extraction", "provider"],
@@ -78,6 +71,25 @@ const REMOVED_MODEL_KEYS: [&[&str]; 6] = [
     &["extraction", "llama_server_path"],
     &["extraction", "model_gguf"],
     &["summary", "provider"],
+];
+
+/// Tuning keys of the removed local model. They change nothing that runs, so
+/// a file that still sets them loads and each is ignored with one warning.
+const IGNORED_TUNING_KEYS: [&[&str]; 14] = [
+    &["extraction", "extra_args"],
+    &["extraction", "host"],
+    &["extraction", "port"],
+    &["extraction", "ctx_tokens"],
+    &["extraction", "request_timeout_secs"],
+    &["extraction", "start_timeout_secs"],
+    &["extraction", "run_deadline_secs"],
+    &["extraction", "ram_budget_mb"],
+    &["extraction", "batch_events"],
+    &["extraction", "max_batch_failures"],
+    &["extraction", "llm_trust_factor"],
+    &["extraction", "end_cues"],
+    &["extraction", "min_confidence"],
+    &["metrics", "model_calls_per_hour"],
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -159,6 +171,10 @@ pub struct Config {
     /// the built-in defaults. Never read from a file.
     #[serde(skip)]
     pub missing_file: Option<PathBuf>,
+    /// The removed tuning keys the file set, dotted, in a fixed order. Taken
+    /// out before the strict parse, see `ignored_tuning_keys_warning`.
+    #[serde(skip)]
+    pub ignored_tuning_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -248,6 +264,7 @@ impl Default for Config {
             metrics: MetricsConfig::default(),
             reranker: None,
             missing_file: None,
+            ignored_tuning_keys: Vec::new(),
         }
     }
 }
@@ -472,9 +489,11 @@ impl Config {
         // matching on toml's error string: error text is not part of the
         // crate's stability contract, so a string match would silently stop
         // catching this the next time the `toml` dependency is upgraded.
-        let value: toml::Value = toml::from_str(&text)?;
+        let mut value: toml::Value = toml::from_str(&text)?;
         reject_removed_model_keys(&value)?;
-        let mut config: Self = toml::from_str(&text)?;
+        let ignored_tuning_keys = take_ignored_tuning_keys(&mut value);
+        let mut config: Self = value.try_into()?;
+        config.ignored_tuning_keys = ignored_tuning_keys;
         config.embedder.validate()?;
         config.encryption.expand_paths(home)?;
         config.archive.expand_paths(home)?;
@@ -522,6 +541,18 @@ impl Config {
         removed_key(&self.llm, REMOVED_LLM_WARNING)
     }
 
+    /// The warning to log at start naming every removed local model tuning key
+    /// the config still sets, or none when it sets none.
+    pub fn ignored_tuning_keys_warning(&self) -> Option<String> {
+        (!self.ignored_tuning_keys.is_empty()).then(|| {
+            format!(
+                "the local generation model was removed and these keys are ignored: delete them \
+                 from your liam.toml: {}",
+                self.ignored_tuning_keys.join(", ")
+            )
+        })
+    }
+
     /// The warnings to log at start for each removed `[gc]` key the config
     /// still sets, one per key, in a fixed order.
     pub fn removed_gc_page_warnings(&self) -> Vec<&'static str> {
@@ -542,7 +573,7 @@ impl Config {
 
     /// Every warning to log at start for a removed key the config still sets,
     /// one per key, in a fixed order.
-    pub fn removed_key_warnings(&self) -> Vec<&'static str> {
+    pub fn removed_key_warnings(&self) -> Vec<String> {
         [
             self.removed_reranker_warning(),
             self.embedder.removed_device_warning(),
@@ -553,6 +584,8 @@ impl Config {
         .into_iter()
         .flatten()
         .chain(self.removed_gc_page_warnings())
+        .map(str::to_owned)
+        .chain(self.ignored_tuning_keys_warning())
         .collect()
     }
 
@@ -601,6 +634,23 @@ fn reject_removed_model_keys(value: &toml::Value) -> anyhow::Result<()> {
             .join(", ")
     );
     Ok(())
+}
+
+/// Removes every ignored tuning key from the parsed file and returns the
+/// dotted names of those it held, so the strict parse does not reject them.
+fn take_ignored_tuning_keys(value: &mut toml::Value) -> Vec<String> {
+    IGNORED_TUNING_KEYS
+        .iter()
+        .filter(|path| {
+            let (last, parents) = path.split_last().expect("a key path is never empty");
+            parents
+                .iter()
+                .try_fold(&mut *value, |table, key| table.get_mut(key))
+                .and_then(toml::Value::as_table_mut)
+                .is_some_and(|table| table.remove(*last).is_some())
+        })
+        .map(|path| path.join("."))
+        .collect()
 }
 
 /// The warning for a removed key that is still set. Its value is never read:
@@ -1457,13 +1507,14 @@ mod tests {
     fn every_removed_model_key_set_at_once_is_named_in_one_error() {
         // Arrange
         let text = "[hosted]\nenabled = false\n[extraction]\nprovider = \"local\"\n\
-                    model_gguf = \"m.gguf\"\n";
+                    model_gguf = \"m.gguf\"\nllm_enabled = false\n\
+                    llama_server_path = \"/bin/llama-server\"\n[summary]\nprovider = \"local\"\n";
 
         // Act
         let error = load_text(text, "/home/alice").unwrap_err().to_string();
 
         // Assert
-        for key in ["hosted", "extraction.provider", "extraction.model_gguf"] {
+        for key in REMOVED_MODEL_KEYS.map(|path| path.join(".")) {
             assert!(error.contains(&format!("{key} was")), "{key}: {error}");
         }
     }
@@ -1502,5 +1553,57 @@ mod tests {
                 "{key}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn removed_tuning_keys_load_and_one_warning_names_every_one_set() {
+        // Arrange
+        let text = "[extraction]\nhost = \"127.0.0.1\"\nport = 0\nctx_tokens = 4096\n\
+                    extra_args = [\"--threads\", \"4\"]\nmax_events_per_run = 7\n\
+                    [metrics]\nmodel_calls_per_hour = 1000.0\n";
+
+        // Act
+        let config = load_text(text, "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(config.extraction.max_events_per_run, 7);
+        let warning = config.ignored_tuning_keys_warning().unwrap();
+        for key in [
+            "extraction.host",
+            "extraction.port",
+            "extraction.ctx_tokens",
+            "extraction.extra_args",
+            "metrics.model_calls_per_hour",
+        ] {
+            assert!(warning.contains(key), "{key}: {warning}");
+        }
+        assert!(!warning.contains("extraction.batch_events"), "{warning}");
+        let all = config.removed_key_warnings();
+        assert_eq!(all, vec![warning]);
+    }
+
+    #[test]
+    fn every_removed_tuning_key_loads_and_is_named_in_the_warning() {
+        for path in IGNORED_TUNING_KEYS {
+            // Arrange
+            let (table, key) = (path[0], path[1]);
+            let text = format!("[{table}]\n{key} = 1\n");
+
+            // Act
+            let config = load_text(&text, "/home/alice").unwrap();
+
+            // Assert
+            let warning = config.ignored_tuning_keys_warning().unwrap();
+            assert!(warning.contains(&path.join(".")), "{warning}");
+        }
+    }
+
+    #[test]
+    fn a_config_without_tuning_keys_has_no_tuning_warning() {
+        // Act
+        let config = load_text("[extraction]\nenabled = true\n", "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(config.ignored_tuning_keys_warning(), None);
     }
 }

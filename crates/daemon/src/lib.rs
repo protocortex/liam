@@ -33,7 +33,6 @@ pub mod config;
 pub mod consolidation;
 pub mod embedder_fingerprint;
 pub mod event_log;
-pub mod fetch;
 pub mod models;
 pub mod recall;
 pub mod retrieval_eval;

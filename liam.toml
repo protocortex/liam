@@ -136,11 +136,10 @@ zstd_level = 3          # 1 to 22; sealed bodies barely compress, so higher most
 [metrics]
 enabled                    = true      # false keeps no metrics and exposes no readings
 sink                       = "memory"  # "memory", or "log" to also log each active alert
-min_samples                = 5         # samples a metric needs before a relative or rate rule alerts
+min_samples                = 5         # samples a metric needs before a relative rule alerts
 delta_pct                  = 20.0      # percent a recall, latency, ece or Bloom rate may move between runs
 rollback_ceiling           = 1.0       # rollbacks at which an alert is raised
 extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at which an alert is raised
-model_calls_per_hour       = 1000.0    # model calls an hour at which an alert is raised
 
 [embedder]
 provider  = "local"                      # "local" (in-process) or "mock" (tests and dev)
@@ -150,23 +149,10 @@ cache_dir = "~/.liam/models"       # the embedder's files land here
 # Derives subject/predicate/object facts from the log. Off until enabled.
 [extraction]
 enabled              = false     # false makes the whole hook a no-op
-# extra_args         = ["--threads", "4"]   # --host, --port, --api-key and --alias are set by liam
-host                 = "127.0.0.1"   # loopback addresses only
-port                 = 0         # 0 picks a free port
-ctx_tokens           = 4096
-request_timeout_secs = 120
-start_timeout_secs   = 120
-run_deadline_secs    = 600       # bounds one extraction run
-ram_budget_mb        = 4096
 max_events_per_run   = 200
-batch_events         = 8
 min_event_chars      = 40
-max_batch_failures   = 3
-# max_event_chars    = 4096      # default: half the context window in characters (8192 here)
-# end_cues           = ["no longer"]   # added to the built-in English and Portuguese cues
+max_event_chars      = 8192      # the rules read at most this many characters of one event
 max_competing_per_key = 5
-min_confidence       = 0.5
-llm_trust_factor     = 0.8       # share of a source's trust an LLM fact keeps
 default_trust        = 0.5       # for a source not named below
 
 [extraction.trust]

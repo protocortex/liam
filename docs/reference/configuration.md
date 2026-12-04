@@ -46,11 +46,10 @@ unknown key fails loudly.
 | `archive.zstd_level` | `3` | The zstd level of an archived copy, from `1` to `22`. |
 | `metrics.enabled` | `true` | Keep metrics and raise alerts. `false` exposes no readings. |
 | `metrics.sink` | `memory` | `memory`, or `log` to also log each active alert at error level. |
-| `metrics.min_samples` | `5` | Samples a metric needs before a relative or rate rule can alert. At least `1`. |
+| `metrics.min_samples` | `5` | Samples a metric needs before a relative rule can alert. At least `1`. |
 | `metrics.delta_pct` | `20.0` | Percent a recall, latency, `ece` or Bloom rate may move between runs before an alert. |
 | `metrics.rollback_ceiling` | `1.0` | Rollbacks at which an alert is raised. |
 | `metrics.extraction_backlog_ceiling` | `10000.0` | Events past an extraction cursor at which an alert is raised. |
-| `metrics.model_calls_per_hour` | `1000.0` | Model calls an hour at which an alert is raised. |
 | `producers.unknown_id` | `unknown` | Producer recorded for a client not in the table below. |
 | `producers.clients` | empty | Maps a client's declared MCP name to a producer id. Matching ignores case. |
 
@@ -67,7 +66,7 @@ The reranker was removed. A `[reranker]` section from an older `liam.toml` is ig
 
 The local generation model was removed, and with it the whole `[llm]` section. An old `[llm]` section, whatever keys it holds, is ignored, and the daemon logs one warning at start. You can delete it. The old model, in the folder `models--Qwen--Qwen2.5-1.5B-Instruct-GGUF` of `~/.liam/models`, stays there. LIAM no longer reads it, and you may delete it. `ask_timeout_secs` stays, because entity pages still use it.
 
-These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names it: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled`, `extraction.llama_server_path`, `extraction.model_gguf` and `summary.provider`. Delete the key. Extraction runs the rules only.
+These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names it: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled`, `extraction.llama_server_path`, `extraction.model_gguf`, `extraction.extra_args`, `extraction.host`, `extraction.port`, `extraction.ctx_tokens`, `extraction.request_timeout_secs`, `extraction.start_timeout_secs`, `extraction.run_deadline_secs`, `extraction.ram_budget_mb`, `extraction.batch_events`, `extraction.max_batch_failures`, `extraction.llm_trust_factor`, `extraction.end_cues`, `extraction.min_confidence`, `metrics.model_calls_per_hour` and `summary.provider`. Delete the key. Extraction runs the rules only.
 
 `embedder.device` was removed, because the embedder always runs on the CPU. An old `device` line under `[embedder]` is ignored, and the daemon logs one warning at start. You can delete it.
 

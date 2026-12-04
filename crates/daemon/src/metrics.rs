@@ -67,22 +67,10 @@ pub fn rules(config: &MetricsConfig, deadline_days: u32) -> RuleSet {
             ceiling: config.rollback_ceiling,
         }],
     );
-    for metric in [
-        MetricId::RulesExtractionBacklog,
-        MetricId::ModelExtractionBacklog,
-    ] {
-        rules.insert(
-            metric,
-            vec![Rule::Absolute {
-                ceiling: config.extraction_backlog_ceiling,
-            }],
-        );
-    }
     rules.insert(
-        MetricId::ModelCalls,
-        vec![Rule::Rate {
-            per_hour: config.model_calls_per_hour,
-            min_samples: config.min_samples,
+        MetricId::RulesExtractionBacklog,
+        vec![Rule::Absolute {
+            ceiling: config.extraction_backlog_ceiling,
         }],
     );
     let deadline = f64::from(deadline_days);
@@ -125,7 +113,6 @@ mod tests {
             min_samples: 3,
             rollback_ceiling: 2.0,
             extraction_backlog_ceiling: 50.0,
-            model_calls_per_hour: 9.0,
             ..MetricsConfig::default()
         };
 
@@ -145,15 +132,8 @@ mod tests {
             [Rule::Absolute { ceiling: 2.0 }]
         );
         assert_eq!(
-            rules[&MetricId::ModelExtractionBacklog],
+            rules[&MetricId::RulesExtractionBacklog],
             [Rule::Absolute { ceiling: 50.0 }]
-        );
-        assert_eq!(
-            rules[&MetricId::ModelCalls],
-            [Rule::Rate {
-                per_hour: 9.0,
-                min_samples: 3
-            }]
         );
     }
 }

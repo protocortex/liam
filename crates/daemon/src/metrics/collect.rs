@@ -3,15 +3,14 @@
 //! function of counts and timings, and returns nothing when it has no data, so
 //! an empty window or a zero denominator never reports a made-up zero.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 
 use liam_store::{Millis, TierBytes};
 
 use super::memory::ProcessMemory;
-use super::sink::{Labels, MetricId, Sample, TierLabel, Usage};
-pub use crate::config::Price;
+use super::sink::{Labels, MetricId, Sample, TierLabel};
 use crate::deletion::DeleteJob;
 use liam_daemon::consolidation::probes::ProbeReport;
 
@@ -129,49 +128,6 @@ pub fn deletion_backlog(jobs: &[DeleteJob], now: Millis) -> Vec<Sample> {
         samples.push(sample(MetricId::DeletionBacklogAgeDays, age, now));
     }
     samples
-}
-
-/// Running totals of calls and cost per provider and model. The alert rules
-/// read growth between runs, so a sample carries the total, not one call.
-#[derive(Debug, Default)]
-pub struct ModelMeter {
-    totals: BTreeMap<Labels, (u64, u64)>,
-}
-
-impl ModelMeter {
-    pub fn record(&mut self, usage: Usage, price: Price, at: Millis) -> [Sample; 2] {
-        let labels = Labels::Model {
-            provider: usage.provider,
-            model: usage.model,
-        };
-        let total = self.totals.entry(labels).or_default();
-        total.0 += 1;
-        total.1 = total
-            .1
-            .saturating_add(price.cost_micro(&usage.tokens, usage.batch));
-        [
-            Sample {
-                metric: MetricId::ModelCalls,
-                value: total.0 as f64,
-                labels,
-                at,
-            },
-            Sample {
-                metric: MetricId::ModelCostMicroDollars,
-                value: total.1 as f64,
-                labels,
-                at,
-            },
-        ]
-    }
-}
-
-pub fn cache_hit_rate(hits: u64, misses: u64, at: Millis) -> Option<Sample> {
-    Some(sample(
-        MetricId::CacheHitRate,
-        ratio(hits, hits + misses)?,
-        at,
-    ))
 }
 
 /// Lookups the Bloom filter passed that the log then showed absent, over those

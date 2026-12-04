@@ -98,9 +98,6 @@ pub(super) fn label_suffix(labels: Labels) -> String {
         Labels::None => String::new(),
         Labels::Tier(tier) => format!("{{tier={tier:?}}}").to_lowercase(),
         Labels::Arm(arm) => format!("{{arm={arm:?}}}").to_lowercase(),
-        Labels::Model { provider, model } => {
-            format!("{{provider={provider:?},model={model:?}}}").to_lowercase()
-        }
         Labels::Degraded { tool, reason } => {
             format!("{{tool={},reason={}}}", tool.name(), reason.as_str())
         }
@@ -111,6 +108,5 @@ fn describe(rule: Rule) -> String {
     match rule {
         Rule::Delta { pct, .. } => format!("moved at least {pct} percent since the last run"),
         Rule::Absolute { ceiling } => format!("reached {ceiling}"),
-        Rule::Rate { per_hour, .. } => format!("grew at least {per_hour} an hour"),
     }
 }

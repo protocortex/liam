@@ -13,8 +13,6 @@ mod entity_page;
 mod extraction;
 mod log_startup;
 mod mcp;
-// Dead until the remaining hosted-only callers are removed.
-#[allow(dead_code)]
 mod metrics;
 mod page_retry;
 /// Recall latency and nDCG@10 benchmark; test-only, see the module docs to run it.
@@ -23,7 +21,6 @@ mod recall_bench;
 mod render;
 mod shutdown;
 mod summary;
-mod sync;
 mod system_ram;
 #[cfg(test)]
 mod test_logs;

@@ -253,17 +253,12 @@ async fn plant_residual(fixture: &Fixture, class: FileClass) {
                 .unwrap();
         }
         FileClass::Cache => {
-            let cache = crate::extraction::cache::CacheStore::open(fixture.cache_file()).unwrap();
-            cache
-                .put(crate::extraction::cache::NewEntry {
-                    key: "left",
-                    response: CANARY,
-                    model_id: "model",
-                    model_sha256: "sha",
-                    prompt_version: "prompt-1",
-                    source_event_ids: &["left".to_owned()],
-                })
-                .unwrap();
+            crate::extraction::cache::fixture::plant(
+                &fixture.cache_file(),
+                "left",
+                CANARY,
+                &["left"],
+            );
         }
         other => {
             let needle = other.needle(fixture);
@@ -542,7 +537,7 @@ async fn a_pending_hosted_batch_is_cancelled_and_nothing_of_alice_is_left_in_its
     // Arrange
     let fixture = Fixture::new().await;
     let canceller = std::sync::Arc::new(Cancelling {
-        copies: ProviderCopies::Deleted,
+        copies: ProviderCopies::Kept,
         calls: std::sync::Mutex::default(),
     });
     let service = fixture.service_with(Some(canceller.clone()));
@@ -570,7 +565,7 @@ async fn a_pending_hosted_batch_is_cancelled_and_nothing_of_alice_is_left_in_its
         *canceller.calls.lock().unwrap(),
         [(HOSTED_PROVIDER.to_owned(), HOSTED_BATCH.to_owned())]
     );
-    assert!(job.notices.is_empty(), "{:?}", job.notices);
+    assert_eq!(job.notices.len(), 1, "{:?}", job.notices);
     assert_eq!(table.len(), 1);
     assert_eq!(table[0].cache_key, BOB_REQUEST);
     assert_eq!(
