@@ -4,9 +4,7 @@
 //! file beside the database, outside the snapshot.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use liam_log::wal::{write_atomically, OsFileOps};
@@ -15,7 +13,6 @@ use serde::{Deserialize, Serialize};
 /// Appended to the database path to name the ledger file.
 const LEDGER_FILE_SUFFIX: &str = ".hosted-sends.jsonl";
 const LINE_END: u8 = b'\n';
-const OWNER_ONLY: u32 = 0o600;
 
 /// Where the send ledger of the database at `database_path` lives.
 pub fn send_ledger_path_for(database_path: &Path) -> PathBuf {
@@ -92,29 +89,6 @@ impl SendLedger {
         Ok(rows)
     }
 
-    /// Adds `row` and syncs it, so a send is on record before the next step.
-    pub fn append(&self, row: &SendRow) -> anyhow::Result<()> {
-        let mut line = serde_json::to_vec(row)?;
-        line.push(LINE_END);
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(OWNER_ONLY)
-            .open(&self.path)?;
-        // A crash can leave half a line; cut it so the new row starts clean.
-        let bytes = fs::read(&self.path)?;
-        if bytes.last().is_some_and(|last| *last != LINE_END) {
-            let whole = bytes
-                .iter()
-                .rposition(|byte| *byte == LINE_END)
-                .map_or(0, |at| at + 1);
-            file.set_len(whole as u64)?;
-        }
-        file.write_all(&line)?;
-        file.sync_all()?;
-        Ok(())
-    }
-
     /// The rows built from one of `event_ids`.
     pub fn citing(&self, event_ids: &HashSet<String>) -> anyhow::Result<Vec<SendRow>> {
         Ok(self
@@ -142,7 +116,22 @@ impl SendLedger {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
     use super::*;
+
+    /// Adds one row line to the ledger file, the way an earlier send left it.
+    pub(crate) fn plant(ledger: &SendLedger, row: &SendRow) {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&ledger.path)
+            .unwrap();
+        let mut line = serde_json::to_vec(row).unwrap();
+        line.push(LINE_END);
+        file.write_all(&line).unwrap();
+    }
 
     pub(crate) fn row(cache_key: &str, provider: &str, events: &[&str]) -> SendRow {
         SendRow {
@@ -154,7 +143,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rows_append_in_order_and_replace_drops_the_rest() {
+    fn rows_load_in_order_and_replace_drops_the_rest() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         let ledger = SendLedger::new(send_ledger_path_for(&dir.path().join("liam.db")));
@@ -163,8 +152,8 @@ pub(crate) mod tests {
 
         // Act
         let empty = ledger.load().unwrap();
-        ledger.append(&first).unwrap();
-        ledger.append(&second).unwrap();
+        plant(&ledger, &first);
+        plant(&ledger, &second);
         let both = ledger.load().unwrap();
         ledger.replace(std::slice::from_ref(&second)).unwrap();
         let one = ledger.load().unwrap();
@@ -180,8 +169,8 @@ pub(crate) mod tests {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         let ledger = SendLedger::new(dir.path().join("sends.jsonl"));
-        ledger.append(&row("k1", "anthropic", &["e1"])).unwrap();
-        ledger.append(&row("k2", "anthropic", &["e2"])).unwrap();
+        plant(&ledger, &row("k1", "anthropic", &["e1"]));
+        plant(&ledger, &row("k2", "anthropic", &["e2"]));
         let asked: HashSet<String> = ["e2".to_owned()].into();
 
         // Act
@@ -192,23 +181,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_torn_last_line_is_skipped_and_the_next_append_starts_a_new_line() {
+    fn a_torn_last_line_is_skipped() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sends.jsonl");
         let ledger = SendLedger::new(path.clone());
-        ledger.append(&row("k1", "anthropic", &["e1"])).unwrap();
+        plant(&ledger, &row("k1", "anthropic", &["e1"]));
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(br#"{"provider":"anth"#).unwrap();
 
         // Act
-        let torn = ledger.load().unwrap();
-        ledger.append(&row("k2", "anthropic", &["e2"])).unwrap();
-        let healed = ledger.load().unwrap();
+        let loaded = ledger.load().unwrap();
 
         // Assert
-        assert_eq!(torn, vec![row("k1", "anthropic", &["e1"])]);
-        assert_eq!(healed.len(), 2);
+        assert_eq!(loaded, vec![row("k1", "anthropic", &["e1"])]);
     }
 
     #[test]

@@ -10,12 +10,9 @@ LIAM's own licensing terms are in this repository's LICENSE file.
 
 ## Native code in the binary
 
-LIAM no longer links llama.cpp or ggml: the in-process generation model was
-removed. The `zstd-sys` crate compiles the zstd C library (BSD-3-Clause) into
-the binary, for the log archive; see "zstd" below. The ONNX Runtime library
-that `ort` loads runs the embedder. llama.cpp still appears as the separate
-`llama-server` program that extraction downloads, see "Components fetched at
-install".
+LIAM does not link or run any generation model. The `zstd-sys` crate compiles
+the zstd C library (BSD-3-Clause) into the binary, for the log archive; see
+"zstd" below. The ONNX Runtime library that `ort` loads runs the embedder.
 
 ## zstd
 
@@ -26,13 +23,10 @@ licensed (zstd is offered under BSD or GPLv2; LIAM uses it under BSD). It is in
 every build, because the archive reader must open an archived partition even
 when `[archive]` is off.
 
-## The hosted client
+## The download client
 
-Every build links an HTTPS client, `ureq` 3 with its rustls backend. The hosted
-providers (Anthropic, OpenAI and Gemini) use it, and so does `hf-hub` when it
-downloads a model. Nothing is sent to a hosted provider unless `[hosted]` is on,
-the host is allowed and the privacy gate passes. The crates this brings in, with
-their licenses:
+`hf-hub` downloads the embedding model through an HTTPS client, `ureq` 3 with
+its rustls backend. The crates this brings in, with their licenses:
 
 - MIT OR Apache-2.0: ureq, ureq-proto, rustls-pki-types.
 - Apache-2.0 OR ISC OR MIT: rustls.
@@ -43,26 +37,16 @@ their licenses:
 
 ## Components fetched at install
 
-These are not part of the release tarball and are not linked into LIAM. They
-are downloaded by `liam fetch-models` (which `install.sh` runs) when
-`[extraction]` is enabled, and each file is checked against a pinned size and
-sha256 first.
+This is not part of the release tarball and is not linked into LIAM. It is
+downloaded by `liam fetch-models` (which `install.sh` runs), or on first use,
+and each file is checked first.
 
-- **llama-server** (from llama.cpp release `b12173`): MIT. It runs as a separate
-  local process during extraction. The release archive keeps llama.cpp's
-  `LICENSE` beside the binary, in `~/.liam/bin/llama-b12173/`. Source:
-  <https://github.com/ggml-org/llama.cpp/releases/tag/b12173>.
-- **Qwen3.5-4B, Q4_K_M GGUF** (unsloth/Qwen3.5-4B-GGUF): Apache-2.0, model
-  weights. Source: <https://huggingface.co/unsloth/Qwen3.5-4B-GGUF>.
 - **snowflake-arctic-embed-m-v2.0, int8 ONNX** (Snowflake/snowflake-arctic-embed-m-v2.0):
   Apache-2.0, the embedding model weights. They are fetched when `embedder.provider`
   is `local`. Source: <https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0>.
 
-The download uses the system `curl` rather than an HTTP client crate. `ureq` and
-`rustls` are in the dependency tree only through `hf-hub` (the embedder's model
-downloads), not as a direct dependency of LIAM. A direct one would have put a TLS
-stack and a CA bundle in every default build for a download only
-`fetch-models` makes.
+`ureq` and `rustls` are in the dependency tree only through `hf-hub` (the
+embedder's model downloads), not as a direct dependency of LIAM.
 
 ## Rust dependencies, by license
 
@@ -171,10 +155,8 @@ The plan for this migration calls out a few dependencies by name. Here is
 where each one landed, confirmed against the current tree rather than
 assumed:
 
-- **llama.cpp**: no longer linked. `llama-cpp-2` and `llama-cpp-sys-2` were
-  removed with the in-process generation model. The `llama-server` that
-  extraction downloads is a separate program, listed under "Components fetched
-  at install".
+- **llama.cpp**: not linked and not downloaded. `llama-cpp-2` and
+  `llama-cpp-sys-2` were removed with the in-process generation model.
 - **candle**: `candle-core`, `candle-nn` and `candle-metal-kernels` are no
   longer in the tree. The Qwen3 and BGE-M3 embedders that ran on it were
   removed when the Snowflake arctic ONNX model became the only embedder.
@@ -191,10 +173,8 @@ GPL, LGPL, or AGPL license.
 
 The full text of each Rust crate's license is available in that crate's own
 repository (linked from its crates.io page) or inside the crate's source,
-which `cargo vendor` or `cargo package --list` can retrieve locally. The
-full text of the MIT license of llama.cpp, the `llama-server` that extraction
-downloads, is kept beside that binary. For LIAM's own license terms, see this repository's
-LICENSE file.
+which `cargo vendor` or `cargo package --list` can retrieve locally. For
+LIAM's own license terms, see this repository's LICENSE file.
 
 ## Regenerating this list
 

@@ -371,7 +371,8 @@ mod tests {
 
     use super::*;
     use crate::deletion::test_support::sealed_subjects;
-    use crate::extraction::cache::{cache_path, NewEntry};
+    use crate::extraction::cache::cache_path;
+    use crate::extraction::cache::fixture::plant;
 
     const OWNER_ONLY: u32 = 0o600;
 
@@ -384,29 +385,15 @@ mod tests {
         }
     }
 
-    fn put(cache: &CacheStore, key: &str, events: &[&str]) {
-        let ids: Vec<String> = events.iter().map(|id| (*id).into()).collect();
-        cache
-            .put(NewEntry {
-                key,
-                response: "{}",
-                model_id: "model-a",
-                model_sha256: "sha-a",
-                prompt_version: "prompt-1",
-                source_event_ids: &ids,
-            })
-            .unwrap();
-    }
-
     #[tokio::test]
     async fn the_cache_purge_removes_exactly_the_entries_that_cite_a_deleted_event() {
         // Arrange
         let dir = TempDir::new().unwrap();
         let path = cache_path(&dir.path().join("liam.db"));
+        plant(&path, "a", "{}", &["e1", "e2"]);
+        plant(&path, "b", "{}", &["e3"]);
+        plant(&path, "c", "{}", &["e2"]);
         let cache = Arc::new(CacheStore::open(path.clone()).unwrap());
-        put(&cache, "a", &["e1", "e2"]);
-        put(&cache, "b", &["e3"]);
-        put(&cache, "c", &["e2"]);
         let store = CacheStoreLineage::new(Arc::clone(&cache));
         let doomed = target(&["e2"], &[]);
 
@@ -429,8 +416,8 @@ mod tests {
         // Arrange
         let dir = TempDir::new().unwrap();
         let path = cache_path(&dir.path().join("liam.db"));
+        plant(&path, "a", "{}", &["e1"]);
         let cache = Arc::new(CacheStore::open_with_refused_rename(path.clone()).unwrap());
-        put(&cache, "a", &["e1"]);
         let before = fs::read(&path).unwrap();
         let store = CacheStoreLineage::new(cache);
         let doomed = target(&["e1"], &[]);

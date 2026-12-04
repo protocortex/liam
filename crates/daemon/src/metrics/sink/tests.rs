@@ -42,41 +42,16 @@ fn every_label_is_copy_and_none_holds_text() {
     assert_copy::<Labels>();
     assert_copy::<TierLabel>();
     assert_copy::<RetrievalArm>();
-    assert_copy::<Provider>();
-    assert_copy::<ModelId>();
     let label = |labels: Labels| match labels {
         Labels::None => 0,
         Labels::Tier(TierLabel::Hot | TierLabel::Cold) => 1,
         Labels::Arm(RetrievalArm::F32 | RetrievalArm::Lexical | RetrievalArm::ColdProbe) => 2,
-        Labels::Model {
-            provider: Provider::Local | Provider::Anthropic | Provider::OpenAi | Provider::Gemini,
-            ..
-        } => 3,
         Labels::Degraded {
             tool: Tool::Recall,
             reason: _,
-        } => 4,
+        } => 3,
     };
     assert_eq!(label(Labels::None), 0);
-}
-
-#[test]
-fn a_model_id_is_validated_and_interned_once() {
-    // Arrange
-    let mut catalog = ModelCatalog::default();
-
-    // Act
-    let first = catalog.intern("claude-sonnet-4-20250514").unwrap();
-    let again = catalog.intern("claude-sonnet-4-20250514").unwrap();
-    let other = catalog.intern("gpt-5.1-2025-11-13").unwrap();
-
-    // Assert
-    assert_eq!(first, again);
-    assert_ne!(first, other);
-    assert_eq!(catalog.name(first), Some("claude-sonnet-4-20250514"));
-    for bad in ["", "has space", "semi;colon", &"x".repeat(65)] {
-        assert!(catalog.intern(bad).is_err(), "{bad:?}");
-    }
 }
 
 #[test]
@@ -175,7 +150,7 @@ fn concurrent_records_lose_no_sample() {
             std::thread::spawn(move || {
                 barrier.wait();
                 for _ in 0..RECORDS_PER_THREAD {
-                    sink.record(sample(MetricId::ModelCalls, 1.0));
+                    sink.record(sample(MetricId::ItemsPromoted, 1.0));
                 }
             })
         })

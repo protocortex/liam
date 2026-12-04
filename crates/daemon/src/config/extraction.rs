@@ -3,47 +3,16 @@
 //! facts. Off unless `enabled`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::IpAddr;
 
 use liam_store::{ArbitrationCaps, Cardinality, Grounding, MatchMode, PredicateSpec, Vocabulary};
 use serde::Deserialize;
 
-use super::pricing::Provider;
-
 /// Trust given to a source the `[extraction.trust]` table does not name.
 const DEFAULT_TRUST: f64 = 0.5;
-/// Share of an LLM fact's source trust that it keeps: a model can misread.
-const DEFAULT_LLM_TRUST_FACTOR: f64 = 0.8;
-const DEFAULT_MIN_CONFIDENCE: f64 = 0.5;
-const DEFAULT_HOST: &str = "127.0.0.1";
-const DEFAULT_CTX_TOKENS: usize = 4096;
-const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 120;
-const DEFAULT_START_TIMEOUT_SECS: u64 = 120;
-/// An hour is far past any model load; a larger value is a typo that would
-/// also overflow the deadline arithmetic.
-const MAX_START_TIMEOUT_SECS: u64 = 3600;
-const DEFAULT_RUN_DEADLINE_SECS: u64 = 600;
-/// A day is far past any extraction run; a larger value is a typo that would
-/// overflow the deadline arithmetic.
-pub const MAX_RUN_DEADLINE_SECS: u64 = 86_400;
-const DEFAULT_RAM_BUDGET_MB: u64 = 4096;
 const DEFAULT_MAX_EVENTS_PER_RUN: usize = 200;
-const DEFAULT_BATCH_EVENTS: usize = 8;
 const DEFAULT_MIN_EVENT_CHARS: usize = 40;
-const DEFAULT_MAX_BATCH_FAILURES: u32 = 3;
-/// Rough characters per token, to turn the context window into a text bound.
-const CHARS_PER_TOKEN: usize = 4;
-/// An event may take up to this share of the context window, the rest being
-/// the prompt and the answer.
-const EVENT_CONTEXT_SHARE_DIVISOR: usize = 2;
-/// One batch of events may take up to this share of the context window, for
-/// the same reason.
-const BATCH_CONTEXT_SHARE_DIVISOR: usize = 2;
-
-/// Server flags the guard sets itself, so `extra_args` may not repeat them.
-/// `-a` is the short form of `--alias`.
-const RESERVED_LONG_FLAGS: [&str; 4] = ["--host", "--port", "--api-key", "--alias"];
-const RESERVED_SHORT_ALIAS: &str = "-a";
+/// The longest event text the rules read; a longer event is cut to this.
+const DEFAULT_MAX_EVENT_CHARS: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 // Serialized only by the test that lists the keys the docs must cover.
@@ -52,39 +21,10 @@ const RESERVED_SHORT_ALIAS: &str = "-a";
 pub struct ExtractionConfig {
     /// When false the whole extraction hook is a no-op.
     pub enabled: bool,
-    // The skipped fields are internal stand-ins for the model pass until its
-    // code is deleted. They are never read from a file: each is a removed key.
-    #[serde(skip)]
-    pub provider: Provider,
-    /// Always false from a file, so extraction runs the rules only.
-    #[serde(skip)]
-    pub llm_enabled: bool,
-    #[serde(skip)]
-    pub llama_server_path: Option<String>,
-    /// Appended to the server command line, for example thread limits.
-    pub extra_args: Vec<String>,
-    #[serde(skip)]
-    pub model_gguf: Option<String>,
-    /// Loopback addresses only: the sidecar must not be reachable off-host.
-    pub host: String,
-    /// 0 picks a free port.
-    pub port: u16,
-    pub ctx_tokens: usize,
-    pub request_timeout_secs: u64,
-    pub start_timeout_secs: u64,
-    pub run_deadline_secs: u64,
-    pub ram_budget_mb: u64,
     pub max_events_per_run: usize,
-    pub batch_events: usize,
     pub min_event_chars: usize,
-    pub max_batch_failures: u32,
-    /// Unset means derived from `ctx_tokens`, see `max_event_chars`.
-    pub max_event_chars: Option<usize>,
-    /// Phrases that end a fact, added to the built-in English and Portuguese.
-    pub end_cues: Vec<String>,
+    pub max_event_chars: usize,
     pub max_competing_per_key: usize,
-    pub min_confidence: f64,
-    pub llm_trust_factor: f64,
     pub default_trust: f64,
     /// Source name to trust score; `backfill` names the backfilled history.
     pub trust: HashMap<String, f64>,
@@ -111,27 +51,10 @@ impl Default for ExtractionConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            provider: Provider::Local,
-            llm_enabled: false,
-            llama_server_path: None,
-            extra_args: Vec::new(),
-            model_gguf: None,
-            host: DEFAULT_HOST.into(),
-            port: 0,
-            ctx_tokens: DEFAULT_CTX_TOKENS,
-            request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,
-            start_timeout_secs: DEFAULT_START_TIMEOUT_SECS,
-            run_deadline_secs: DEFAULT_RUN_DEADLINE_SECS,
-            ram_budget_mb: DEFAULT_RAM_BUDGET_MB,
             max_events_per_run: DEFAULT_MAX_EVENTS_PER_RUN,
-            batch_events: DEFAULT_BATCH_EVENTS,
             min_event_chars: DEFAULT_MIN_EVENT_CHARS,
-            max_batch_failures: DEFAULT_MAX_BATCH_FAILURES,
-            max_event_chars: None,
-            end_cues: Vec::new(),
+            max_event_chars: DEFAULT_MAX_EVENT_CHARS,
             max_competing_per_key: ArbitrationCaps::DEFAULT_MAX_COMPETING_PER_KEY,
-            min_confidence: DEFAULT_MIN_CONFIDENCE,
-            llm_trust_factor: DEFAULT_LLM_TRUST_FACTOR,
             default_trust: DEFAULT_TRUST,
             trust: HashMap::new(),
             predicates: HashMap::new(),
@@ -142,84 +65,19 @@ impl Default for ExtractionConfig {
 impl ExtractionConfig {
     /// Rejects values extraction cannot run with, naming the key to fix.
     pub fn validate(&self) -> anyhow::Result<()> {
-        self.validate_host()?;
-        self.validate_extra_args()?;
-        // A zero here makes extraction a silent no-op or an instant timeout.
+        // A zero here makes extraction a silent no-op.
         for (key, value) in [
-            ("ctx_tokens", self.ctx_tokens as u64),
-            ("request_timeout_secs", self.request_timeout_secs),
-            ("start_timeout_secs", self.start_timeout_secs),
-            ("run_deadline_secs", self.run_deadline_secs),
-            ("max_events_per_run", self.max_events_per_run as u64),
-            ("batch_events", self.batch_events as u64),
-            ("max_competing_per_key", self.max_competing_per_key as u64),
-            ("max_batch_failures", u64::from(self.max_batch_failures)),
+            ("max_events_per_run", self.max_events_per_run),
+            ("max_event_chars", self.max_event_chars),
+            ("max_competing_per_key", self.max_competing_per_key),
         ] {
             anyhow::ensure!(value > 0, "extraction.{key} must be at least 1");
         }
-        anyhow::ensure!(
-            self.run_deadline_secs <= MAX_RUN_DEADLINE_SECS,
-            "extraction.run_deadline_secs must be at most {MAX_RUN_DEADLINE_SECS}"
-        );
-        anyhow::ensure!(
-            self.start_timeout_secs <= MAX_START_TIMEOUT_SECS,
-            "extraction.start_timeout_secs must be at most {MAX_START_TIMEOUT_SECS}"
-        );
-        anyhow::ensure!(
-            self.max_event_chars != Some(0),
-            "extraction.max_event_chars must be at least 1"
-        );
-        for (key, value) in [
-            ("min_confidence", self.min_confidence),
-            ("llm_trust_factor", self.llm_trust_factor),
-            ("default_trust", self.default_trust),
-        ] {
-            ensure_unit_interval(&format!("extraction.{key}"), value)?;
-        }
+        ensure_unit_interval("extraction.default_trust", self.default_trust)?;
         for (source, score) in &self.trust {
             ensure_unit_interval(&format!("extraction.trust.{source}"), *score)?;
         }
         Ok(())
-    }
-
-    fn validate_host(&self) -> anyhow::Result<()> {
-        let loopback = self
-            .host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
-        anyhow::ensure!(
-            loopback,
-            "extraction.host must be a loopback address such as {DEFAULT_HOST}, got {:?}",
-            self.host
-        );
-        Ok(())
-    }
-
-    fn validate_extra_args(&self) -> anyhow::Result<()> {
-        for arg in &self.extra_args {
-            let reserved = RESERVED_LONG_FLAGS.iter().any(|flag| arg.starts_with(flag))
-                || arg == RESERVED_SHORT_ALIAS
-                || arg.starts_with(&format!("{RESERVED_SHORT_ALIAS}="));
-            anyhow::ensure!(
-                !reserved,
-                "extraction.extra_args may not set {arg:?}: the daemon sets the address, \
-                 port, key and alias of the sidecar itself"
-            );
-        }
-        Ok(())
-    }
-
-    /// The most event text one batch holds: half the context window.
-    pub fn max_batch_chars(&self) -> usize {
-        self.ctx_tokens.saturating_mul(CHARS_PER_TOKEN) / BATCH_CONTEXT_SHARE_DIVISOR
-    }
-
-    /// The longest event text sent to the model: the configured bound, else
-    /// half the context window.
-    pub fn max_event_chars(&self) -> usize {
-        self.max_event_chars.unwrap_or(
-            self.ctx_tokens.saturating_mul(CHARS_PER_TOKEN) / EVENT_CONTEXT_SHARE_DIVISOR,
-        )
     }
 }
 
@@ -228,11 +86,6 @@ impl ExtractionConfig {
 /// step.
 pub fn resolve_vocabulary(config: &ExtractionConfig) -> Vocabulary {
     Vocabulary::new(merged_specs(config))
-}
-
-/// Every predicate name the model may use, built-ins and configured, sorted.
-pub fn declared_predicates(config: &ExtractionConfig) -> Vec<String> {
-    merged_specs(config).into_keys().collect()
 }
 
 fn merged_specs(config: &ExtractionConfig) -> BTreeMap<String, PredicateSpec> {
@@ -269,7 +122,7 @@ const SINGLE_EXACT_TEXT: PredicateSpec = PredicateSpec {
     grounding: Grounding::Text,
 };
 
-/// Predicates the rules extractor and the model prompt know without any
+/// Predicates the rules extractor knows without any
 /// configuration. A name left out is many-valued, which never destroys a fact.
 const BUILT_IN_PREDICATES: [(&str, PredicateSpec); 11] = [
     (
@@ -328,24 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn a_start_timeout_over_the_cap_is_rejected_and_the_cap_itself_is_allowed() {
-        // Arrange
-        let over = format!(
-            "[extraction]\nstart_timeout_secs = {}\n",
-            MAX_START_TIMEOUT_SECS + 1
-        );
-        let at = format!("[extraction]\nstart_timeout_secs = {MAX_START_TIMEOUT_SECS}\n");
-
-        // Act
-        let message = error_of(&over);
-        let allowed = loaded_extraction(&at);
-
-        // Assert
-        assert!(message.contains("start_timeout_secs"), "{message}");
-        assert_eq!(allowed.start_timeout_secs, MAX_START_TIMEOUT_SECS);
-    }
-
-    #[test]
     fn an_unknown_key_under_extraction_fails_loudly() {
         // Arrange
         let toml = "[extraction]\nbogus = 1\n";
@@ -365,41 +200,13 @@ mod tests {
         // Assert
         assert_eq!(config, ExtractionConfig::default());
         assert!(!config.enabled);
-        assert!(!config.llm_enabled);
-        assert_eq!(config.llama_server_path, None);
-        assert!(config.extra_args.is_empty());
-        assert_eq!(config.model_gguf, None);
-        assert_eq!(config.host, "127.0.0.1");
-        assert_eq!(config.port, 0);
-        assert_eq!(config.ctx_tokens, 4096);
-        assert_eq!(config.request_timeout_secs, 120);
-        assert_eq!(config.start_timeout_secs, 120);
-        assert_eq!(config.run_deadline_secs, 600);
-        assert_eq!(config.ram_budget_mb, 4096);
         assert_eq!(config.max_events_per_run, 200);
-        assert_eq!(config.batch_events, 8);
         assert_eq!(config.min_event_chars, 40);
-        assert_eq!(config.max_batch_failures, 3);
-        assert_eq!(config.max_event_chars, None);
-        assert_eq!(config.max_event_chars(), 8192);
-        assert!(config.end_cues.is_empty());
+        assert_eq!(config.max_event_chars, 8192);
         assert!(config.trust.is_empty());
         assert!(config.predicates.is_empty());
         assert_eq!(config.max_competing_per_key, 5);
-        assert_eq!(config.min_confidence, 0.5);
-        assert_eq!(config.llm_trust_factor, 0.8);
         assert_eq!(config.default_trust, 0.5);
-    }
-
-    #[test]
-    fn max_event_chars_is_derived_from_the_context_unless_set() {
-        // Arrange
-        let derived = loaded_extraction("[extraction]\nctx_tokens = 1000\n");
-        let set = loaded_extraction("[extraction]\nctx_tokens = 1000\nmax_event_chars = 77\n");
-
-        // Act / Assert
-        assert_eq!(derived.max_event_chars(), 2000);
-        assert_eq!(set.max_event_chars(), 77);
     }
 
     #[test]
@@ -407,38 +214,13 @@ mod tests {
         // Arrange: (toml line, whether the load must succeed)
         let rows = [
             ("max_events_per_run = 0", false),
-            ("batch_events = 0", false),
-            ("ctx_tokens = 0", false),
-            ("request_timeout_secs = 0", false),
-            ("start_timeout_secs = 0", false),
-            ("run_deadline_secs = 0", false),
             ("max_competing_per_key = 0", false),
-            ("max_batch_failures = 0", false),
             ("max_event_chars = 0", false),
             ("max_events_per_run = 1", true),
-            ("batch_events = 1", true),
-            ("ctx_tokens = 1", true),
-            ("request_timeout_secs = 1", true),
-            ("start_timeout_secs = 1", true),
-            ("run_deadline_secs = 1", true),
-            ("run_deadline_secs = 86400", true),
-            ("run_deadline_secs = 86401", false),
-            ("run_deadline_secs = 18446744073709551615", false),
             ("max_competing_per_key = 1", true),
-            ("max_batch_failures = 1", true),
             ("max_event_chars = 1", true),
-            ("port = 65536", false),
-            ("port = 65535", true),
-            ("min_confidence = -0.1", false),
-            ("min_confidence = 1.1", false),
-            ("min_confidence = nan", false),
-            ("min_confidence = 0.0", true),
-            ("min_confidence = 1.0", true),
-            ("llm_trust_factor = 0.0", true),
-            ("llm_trust_factor = 1.0", true),
-            ("llm_trust_factor = 1.5", false),
-            ("llm_trust_factor = nan", false),
             ("default_trust = -0.5", false),
+            ("default_trust = nan", false),
             ("default_trust = 1.0", true),
         ];
 
@@ -468,52 +250,6 @@ mod tests {
 
             // Assert
             assert_eq!(result.is_ok(), accepted, "{line}: {result:?}");
-        }
-    }
-
-    #[test]
-    fn only_loopback_hosts_are_accepted() {
-        // Arrange
-        let rows = [
-            ("127.0.0.1", true),
-            ("127.0.0.2", true),
-            ("::1", true),
-            ("0.0.0.0", false),
-            ("10.0.0.1", false),
-            ("localhost", false),
-            ("", false),
-        ];
-
-        for (host, accepted) in rows {
-            // Act
-            let result = load(&format!("[extraction]\nhost = \"{host}\"\n"));
-
-            // Assert
-            assert_eq!(result.is_ok(), accepted, "host {host:?}: {result:?}");
-        }
-    }
-
-    #[test]
-    fn extra_args_may_not_override_what_the_guard_sets() {
-        // Arrange
-        let rows: [(&str, bool); 9] = [
-            (r#"["--host", "0.0.0.0"]"#, false),
-            (r#"["--port=1"]"#, false),
-            (r#"["--api-key", "x"]"#, false),
-            (r#"["--api-key-file", "x"]"#, false),
-            (r#"["--alias", "x"]"#, false),
-            (r#"["-a", "x"]"#, false),
-            (r#"["--threads", "4"]"#, true),
-            (r#"["-t", "4"]"#, true),
-            (r#"[]"#, true),
-        ];
-
-        for (args, accepted) in rows {
-            // Act
-            let result = load(&format!("[extraction]\nextra_args = {args}\n"));
-
-            // Assert
-            assert_eq!(result.is_ok(), accepted, "{args}: {result:?}");
         }
     }
 
@@ -568,18 +304,6 @@ mod tests {
 
         // Assert
         assert!(message.contains("cardnality"), "{message}");
-    }
-
-    #[test]
-    fn a_huge_context_saturates_the_derived_event_bound() {
-        // Arrange
-        let config = loaded_extraction("[extraction]\nctx_tokens = 9223372036854775807\n");
-
-        // Act
-        let bound = config.max_event_chars();
-
-        // Assert
-        assert_eq!(bound, usize::MAX / 2);
     }
 
     #[test]
@@ -652,19 +376,5 @@ mod tests {
         // Assert
         assert_eq!(spec.cardinality, Cardinality::Many);
         assert_eq!(spec.match_mode, MatchMode::Exact);
-    }
-
-    #[test]
-    fn declared_predicates_are_the_built_ins_plus_configured_names_sorted() {
-        // Arrange
-        let config = loaded_extraction("[extraction.predicates.speaks]\ncardinality = \"many\"\n");
-
-        // Act
-        let names = declared_predicates(&config);
-
-        // Assert
-        assert_eq!(names.len(), BUILT_IN_PREDICATES.len() + 1);
-        assert!(names.contains(&"speaks".to_string()) && names.contains(&"works_at".to_string()));
-        assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

@@ -16,9 +16,7 @@ use crate::config::MetricsConfig;
 use crate::log_startup::test_support::{embedder, DIMS};
 use crate::metrics::alerts::state_path_for;
 use crate::metrics::recorder::Metrics;
-use crate::metrics::sink::{
-    Labels, MemorySink, MetricId, MetricsSink, ModelCatalog, Provider, Sample,
-};
+use crate::metrics::sink::{Labels, MemorySink, MetricId, MetricsSink, Sample};
 
 const HOUR: i64 = 3_600_000;
 const MIN_SAMPLES: usize = 3;
@@ -26,7 +24,6 @@ const DEADLINE_DAYS: u32 = 30;
 const RUN_TIME: Duration = Duration::from_millis(1);
 const ROLLBACK_CEILING: f64 = 1.0;
 const BACKLOG_CEILING: f64 = 100.0;
-const CALLS_PER_HOUR: f64 = 10.0;
 const DELTA_PCT: f64 = 20.0;
 
 struct Staged {
@@ -45,7 +42,6 @@ async fn staged() -> Staged {
         min_samples: 1,
         rollback_ceiling: ROLLBACK_CEILING,
         extraction_backlog_ceiling: BACKLOG_CEILING,
-        model_calls_per_hour: CALLS_PER_HOUR,
         delta_pct: DELTA_PCT,
         ..MetricsConfig::default()
     };
@@ -99,16 +95,11 @@ impl Staged {
 async fn a_staged_failure_raises_every_kind_of_alert_in_the_tool_and_a_healthy_run_clears_them() {
     // Arrange
     let staged = staged().await;
-    let local = Labels::Model {
-        provider: Provider::Local,
-        model: ModelCatalog::default().intern("local-model").unwrap(),
-    };
     let healthy = || {
         vec![
             sample(MetricId::ProbeRecallAt10, 1.0, Labels::None),
             sample(MetricId::DeletionBacklogAgeDays, 1.0, Labels::None),
             sample(MetricId::RulesExtractionBacklog, 5.0, Labels::None),
-            sample(MetricId::ModelCalls, 0.0, local),
         ]
     };
     staged.run(0, RunOutcome::Committed, healthy()).await;
@@ -126,7 +117,6 @@ async fn a_staged_failure_raises_every_kind_of_alert_in_the_tool_and_a_healthy_r
             BACKLOG_CEILING,
             Labels::None,
         ),
-        sample(MetricId::ModelCalls, 50.0, local),
     ];
 
     // Act
@@ -157,7 +147,6 @@ async fn a_staged_failure_raises_every_kind_of_alert_in_the_tool_and_a_healthy_r
         MetricId::ProbeRecallAt10,
         MetricId::DeletionBacklogAgeDays,
         MetricId::RulesExtractionBacklog,
-        MetricId::ModelCalls,
         MetricId::RollbackCount,
     ] {
         assert!(alerted.contains(&metric), "{metric} not in {alerted:?}");

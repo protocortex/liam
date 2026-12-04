@@ -9,7 +9,6 @@ use liam_store::{Clock, Millis};
 use serde::{Deserialize, Serialize};
 
 use super::alerts::Alert;
-pub use crate::config::{Provider, TokenUsage};
 use crate::degraded::Degraded;
 
 /// A tool whose replies the daemon times and counts.
@@ -100,10 +99,6 @@ pub enum MetricId {
     BloomFalsePositiveRate,
     Ece,
     RulesExtractionBacklog,
-    ModelExtractionBacklog,
-    ModelCalls,
-    ModelCostMicroDollars,
-    CacheHitRate,
     DeletionBacklogCount,
     DeletionBacklogAgeDays,
     DegradedReplies,
@@ -119,7 +114,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 27] = [
         Self::ProbeRecallAt10,
         Self::ArmLatencyP50Ms,
         Self::ArmLatencyP95Ms,
@@ -136,10 +131,6 @@ impl MetricId {
         Self::BloomFalsePositiveRate,
         Self::Ece,
         Self::RulesExtractionBacklog,
-        Self::ModelExtractionBacklog,
-        Self::ModelCalls,
-        Self::ModelCostMicroDollars,
-        Self::CacheHitRate,
         Self::DeletionBacklogCount,
         Self::DeletionBacklogAgeDays,
         Self::DegradedReplies,
@@ -176,10 +167,6 @@ impl MetricId {
             Self::BloomFalsePositiveRate => "bloom_false_positive_rate",
             Self::Ece => "ece",
             Self::RulesExtractionBacklog => "rules_extraction_backlog",
-            Self::ModelExtractionBacklog => "model_extraction_backlog",
-            Self::ModelCalls => "model_calls",
-            Self::ModelCostMicroDollars => "model_cost_micro_dollars",
-            Self::CacheHitRate => "cache_hit_rate",
             Self::DeletionBacklogCount => "deletion_backlog_count",
             Self::DeletionBacklogAgeDays => "deletion_backlog_age_days",
             Self::DegradedReplies => "degraded_replies",
@@ -214,71 +201,12 @@ pub enum RetrievalArm {
     ColdProbe,
 }
 
-/// A model id from the pinned set, held as an index into a [`ModelCatalog`], so
-/// a label stays `Copy` and cannot carry free text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ModelId(u16);
-
-/// The model ids a run has seen, each interned once.
-#[derive(Debug, Default)]
-pub struct ModelCatalog {
-    names: Vec<String>,
-}
-
-const MAX_MODEL_NAME_CHARS: usize = 64;
-const MAX_MODELS: usize = 64;
-
-impl ModelCatalog {
-    /// The id of `name`, added when new.
-    ///
-    /// # Errors
-    ///
-    /// Fails for a name that is empty, long, or has a character outside
-    /// letters, digits and `.-_:/`, and when the catalog is full.
-    pub fn intern(&mut self, name: &str) -> Result<ModelId, String> {
-        let valid = !name.is_empty()
-            && name.chars().count() <= MAX_MODEL_NAME_CHARS
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || ".-_:/".contains(c));
-        if !valid {
-            return Err(format!(
-                "a model id is 1 to {MAX_MODEL_NAME_CHARS} letters, digits or .-_:/, got {name:?}"
-            ));
-        }
-        if let Some(index) = self.names.iter().position(|known| known == name) {
-            return Ok(ModelId(index as u16));
-        }
-        if self.names.len() >= MAX_MODELS {
-            return Err(format!("the catalog already holds {MAX_MODELS} model ids"));
-        }
-        self.names.push(name.to_owned());
-        Ok(ModelId((self.names.len() - 1) as u16))
-    }
-
-    #[cfg(test)]
-    pub fn name(&self, id: ModelId) -> Option<&str> {
-        self.names.get(usize::from(id.0)).map(String::as_str)
-    }
-}
-
-/// What a model call used, as an adapter reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Usage {
-    pub provider: Provider,
-    pub model: ModelId,
-    pub tokens: TokenUsage,
-    /// Billed at the provider's batch rates.
-    pub batch: bool,
-}
-
 /// The only dimensions a sample may carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Labels {
     None,
     Tier(TierLabel),
     Arm(RetrievalArm),
-    Model { provider: Provider, model: ModelId },
     Degraded { tool: Tool, reason: Degraded },
 }
 

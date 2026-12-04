@@ -7,8 +7,7 @@ name: Model tests
 # when a filter matches nothing. scripts/check-ignored-tests-wired.sh, run by
 # ci.yml, fails when an ignored test is named in no workflow.
 #
-# The two soak tests run in log-soak.yml, and the llama-server pin check also
-# runs in release.yml.
+# The two soak tests run in log-soak.yml.
 #
 # Triggers: nightly, by hand, and on a pull request that touches model or eval
 # code.
@@ -27,10 +26,6 @@ on:
       - 'crates/daemon/src/recall_bench/**'
       - 'crates/daemon/src/retrieval_eval.rs'
       - 'crates/daemon/src/retrieval_eval/**'
-      - 'crates/daemon/src/fetch.rs'
-      - 'crates/daemon/src/fetch/**'
-      - 'crates/daemon/src/extraction/r10/**'
-      - 'crates/daemon/src/hosted/r10.rs'
       - 'scripts/check-ignored-tests-wired.sh'
       - 'ci/**'
       - '.github/workflows/model-tests.yml'
@@ -443,89 +438,3 @@ jobs:
             retrieval_eval::scale_probe::scale_probe \
             --nocapture 2>&1 | tee probe.log
           grep -q ' 1 passed' probe.log
-
-  # Linux: both checks only download into a temporary directory and compare the
-  # hash with the pin, so the 2.7 GB model is not cached. The server archive is
-  # the macOS build, and downloading it works on any host.
-  fetch-pins:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ env.CACHE_SAVE_IF }}
-      - name: Pinned download checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo test --release -p liam-daemon --lib -- --ignored --exact \
-            fetch::tests::real_server_asset_matches_its_pin \
-            fetch::tests::real_model_asset_matches_its_pin \
-            --nocapture 2>&1 | tee pins.log
-          grep -q ' 2 passed' pins.log
-
-  # GitHub does not allow `secrets` in a job `if`, so this job copies the
-  # answer to an output the next job can test. The key is only used on a
-  # nightly or manual run, never on a pull request, whose code could read it.
-  # With no key, or on a pull request, the run is skipped and this notice says
-  # why, instead of passing without running anything.
-  r10-live-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      has_key: ${{ steps.key.outputs.has_key }}
-    steps:
-      - id: key
-        shell: bash
-        env:
-          PROVIDER_KEY: ${{ secrets.LIAM_R10_ANTHROPIC_KEY }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT_NAME" != schedule ] && [ "$EVENT_NAME" != workflow_dispatch ]; then
-            echo "has_key=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=r10_live skipped::The live provider test runs only on a nightly or manual run, so pull request code never sees the key."
-          elif [ -n "$PROVIDER_KEY" ]; then
-            echo "has_key=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_key=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=r10_live skipped::The LIAM_R10_ANTHROPIC_KEY secret is empty, so the live provider test did not run."
-          fi
-
-  # Linux: HTTPS calls to the provider only. Advisory: the test prints how the
-  # live score compares with the recorded one and does not fail on the score.
-  r10-live:
-    needs: r10-live-gate
-    if: needs.r10-live-gate.outputs.has_key == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      LIAM_R10_PROVIDER: anthropic
-      # A model with a recorded row in r10_recorded.json, so the run compares.
-      LIAM_R10_MODEL: claude-sonnet-4-5-20250929
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ env.CACHE_SAVE_IF }}
-      - name: Live provider test
-        shell: bash
-        env:
-          PROVIDER_KEY: ${{ secrets.LIAM_R10_ANTHROPIC_KEY }}
-        run: |
-          set -euo pipefail
-          # The key loader refuses a file other users can read.
-          key_file="$RUNNER_TEMP/r10-key"
-          (umask 077 && printf '%s' "$PROVIDER_KEY" > "$key_file")
-          export LIAM_R10_KEY_FILE="$key_file"
-          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
-            hosted::r10::r10_live \
-            --nocapture 2>&1 | tee live.log
-          grep -q ' 1 passed' live.log

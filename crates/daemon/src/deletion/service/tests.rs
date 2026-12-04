@@ -1020,14 +1020,15 @@ async fn a_delete_notices_the_provider_copy_of_a_synchronous_send_and_then_drops
     let env = Env::new().await;
     let ledger = SendLedger::new(send_ledger_path_for(&env.database()));
     let alice_events = env.subjects.target.event_ids.clone();
-    ledger
-        .append(&SendRow {
+    crate::deletion::send_ledger::tests::plant(
+        &ledger,
+        &SendRow {
             provider: "anthropic".to_owned(),
             cache_key: "k-alice".to_owned(),
             source_event_ids: alice_events,
             sent_at: START,
-        })
-        .unwrap();
+        },
+    );
     let service = env.service();
 
     // Act

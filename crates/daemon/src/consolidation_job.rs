@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use liam_daemon::config::{Config, Provider};
+use liam_daemon::config::Config;
 use liam_daemon::consolidation::hooks::{
     ConsolidationHookSet, ExtractionHook, SummaryHook, TierHook,
 };
@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use liam_log::crypto::KeyRegistry;
 
-use crate::extraction::setup::{self as extraction_setup, sweep_stale_sidecar, DaemonFiles};
+use crate::extraction::setup::{self as extraction_setup, warn_leftover_pidfile, DaemonFiles};
 use crate::mcp::MemoryServer;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
@@ -81,18 +81,17 @@ pub struct JobSetup<'a> {
     pub metrics: Option<Arc<Metrics>>,
 }
 
-/// Model calls the hooks may have in flight at once. The extraction server and the
-/// tier step's embeddings take turns on one permit.
+/// Model calls the hooks may have in flight at once.
 const MODEL_CALL_PERMITS: usize = 1;
 
 /// The hook parts a run calls: extraction, summaries and tiering, each when the config
-/// turns it on. A model server an earlier daemon left behind is cleared first,
-/// whether extraction is on or off, when the server's path is configured.
+/// turns it on. A pidfile an older daemon left behind is warned about first,
+/// whether extraction is on or off.
 fn hooks_for(setup: &JobSetup<'_>) -> anyhow::Result<ConsolidationHookSet> {
-    sweep_stale_sidecar(&setup.config.extraction, setup.database_path);
+    warn_leftover_pidfile(setup.database_path);
     let permits = Arc::new(Semaphore::new(MODEL_CALL_PERMITS));
     Ok(ConsolidationHookSet {
-        extraction: extraction_hook(setup, &permits)?,
+        extraction: extraction_hook(setup)?,
         summary: summary_hook(setup),
         tiering: tiering_hook(setup, &permits),
     })
@@ -114,26 +113,16 @@ fn tiering_hook(setup: &JobSetup<'_>, permits: &Arc<Semaphore>) -> Option<Arc<dy
     })
 }
 
-fn extraction_hook(
-    setup: &JobSetup<'_>,
-    permits: &Arc<Semaphore>,
-) -> anyhow::Result<Option<Arc<dyn ExtractionHook>>> {
+fn extraction_hook(setup: &JobSetup<'_>) -> anyhow::Result<Option<Arc<dyn ExtractionHook>>> {
     let config = &setup.config.extraction;
     if !config.enabled {
         return Ok(None);
     }
     let files = DaemonFiles {
-        database_path: setup.database_path,
         log_dir: setup.log_dir,
         keys: setup.keys.clone(),
-        permits: permits.clone(),
-        stopping: setup.shutdown.token(),
     };
-    let hooks = match config.provider {
-        Provider::Local => extraction_setup::build(config, files)?,
-        hosted => anyhow::bail!("extraction provider {} is not available", hosted.name()),
-    };
-    Ok(Some(Arc::new(hooks)))
+    Ok(Some(Arc::new(extraction_setup::build(config, files)?)))
 }
 
 fn summary_hook(setup: &JobSetup<'_>) -> Option<Arc<dyn SummaryHook>> {

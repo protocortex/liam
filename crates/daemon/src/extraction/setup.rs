@@ -8,140 +8,61 @@ use std::sync::Arc;
 use anyhow::Context;
 use liam_daemon::event_log;
 use liam_log::crypto::KeyRegistry;
-use tokio::sync::Semaphore;
-use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::warn;
 
-use super::batch_flow::{BatchApi, BatchFlow};
-use super::cache::{cache_path, CacheStore};
-use super::extractor::ExtractorProvider;
-use super::gate::ProviderGate;
 use super::hooks::ExtractionHooks;
-use super::identity::{GgufFile, IdentitySource};
-use super::provider::{pidfile_path, SidecarProvider, SystemStarter};
-use super::sidecar::stale::Pidfile;
-use super::sidecar::SidecarGuard;
 use crate::config::ExtractionConfig;
-use crate::deletion::batch_store::{batch_store_path_for, BatchStore};
-use crate::deletion::send_ledger::{send_ledger_path_for, SendLedger};
-use crate::system_ram::{FreeRam, SystemRam};
-use liam_store::SystemClock;
+
+/// Appended to the database path to name the pidfile an older daemon wrote for
+/// its model server.
+const LEFTOVER_PIDFILE_SUFFIX: &str = ".sidecar.pid";
 
 /// What the daemon knows that the configuration does not say.
 pub struct DaemonFiles<'a> {
-    pub database_path: &'a Path,
     pub log_dir: &'a Path,
     /// The key registry of a sealed log.
     pub keys: Option<Arc<KeyRegistry>>,
-    /// The daemon's model-call permits, shared with the other model users.
-    pub permits: Arc<Semaphore>,
-    pub stopping: CancellationToken,
 }
 
-/// The warning for a pidfile an earlier daemon left behind. The recorded
-/// process is never signalled: its pid may have been reused by another program.
-fn leftover_pidfile_warning(pidfile: &Path) -> Option<String> {
-    if !pidfile.exists() {
-        return None;
-    }
-    let pid = Pidfile::recorded_pid(pidfile).map_or_else(
-        || "an unreadable pid".to_string(),
-        |pid| format!("pid {pid}"),
-    );
-    Some(format!(
-        "extraction: a model server may be left running. The pidfile {} holds {pid}. \
-         Stop any leftover `llama-server` process by hand, then delete the pidfile",
-        pidfile.display()
-    ))
+fn leftover_pidfile(database_path: &Path) -> PathBuf {
+    let mut name = database_path.as_os_str().to_owned();
+    name.push(LEFTOVER_PIDFILE_SUFFIX);
+    PathBuf::from(name)
 }
 
-/// Warns about a model server an earlier daemon left behind, then sweeps. A
-/// killed daemon cannot stop its child, so this runs once at startup, whether
+/// The warning for a pidfile an older daemon left behind, or `None` when there
+/// is none. The recorded process is never signalled: its pid may have been
+/// reused by another program.
+fn leftover_pidfile_warning(database_path: &Path) -> Option<String> {
+    let pidfile = leftover_pidfile(database_path);
+    pidfile.exists().then(|| {
+        format!(
+            "extraction: the pidfile {} was left by an older version that ran a model server. \
+             Stop any leftover `llama-server` process by hand, then delete the pidfile",
+            pidfile.display()
+        )
+    })
+}
+
+/// Warns once at startup about a pidfile an older daemon left behind, whether
 /// or not extraction is on.
-pub fn sweep_stale_sidecar(config: &ExtractionConfig, database_path: &Path) {
-    let pidfile = pidfile_path(database_path);
-    if config.llama_server_path.is_none() {
-        if let Some(warning) = leftover_pidfile_warning(&pidfile) {
-            warn!("{warning}");
-        }
+pub fn warn_leftover_pidfile(database_path: &Path) {
+    if let Some(warning) = leftover_pidfile_warning(database_path) {
+        warn!("{warning}");
     }
-    let outcome = SidecarGuard::sweep_stale(config, &pidfile);
-    debug!(
-        ?outcome,
-        "extraction: swept for a model server left by an earlier daemon"
-    );
 }
 
-/// What answers the model half of extraction, local or hosted.
-pub struct Backend {
-    pub provider: Arc<dyn ExtractorProvider>,
-    pub identity: Arc<dyn IdentitySource>,
-    pub free_ram: Arc<dyn FreeRam + Sync>,
-    /// Set for a hosted backend.
-    pub gate: Option<Arc<ProviderGate>>,
-    /// Set for a hosted backend that answers in batches.
-    pub batch: Option<Arc<dyn BatchApi>>,
-}
-
-/// The extraction part for `config`, over the local model. The model file is
-/// not read here: the first model pass hashes it, so a start with extraction
-/// on stays quick.
+/// The extraction part for `config`.
 ///
 /// # Errors
 ///
-/// Fails when the response cache or the event log cannot be opened.
+/// Fails when the event log cannot be opened.
 pub fn build(config: &ExtractionConfig, files: DaemonFiles<'_>) -> anyhow::Result<ExtractionHooks> {
-    let identity: Arc<dyn IdentitySource> = Arc::new(GgufFile::new(
-        config.model_gguf.as_deref().map(PathBuf::from),
-    ));
-    let starter = SystemStarter {
-        pidfile: pidfile_path(files.database_path),
-    };
-    let backend = Backend {
-        provider: Arc::new(SidecarProvider::new(Arc::new(starter), identity.clone())),
-        identity,
-        free_ram: Arc::new(SystemRam),
-        gate: None,
-        batch: None,
-    };
-    build_with(config, files, backend)
-}
-
-/// The extraction part for `config`, answered by `backend`.
-///
-/// # Errors
-///
-/// Fails when the response cache or the event log cannot be opened.
-pub fn build_with(
-    config: &ExtractionConfig,
-    files: DaemonFiles<'_>,
-    backend: Backend,
-) -> anyhow::Result<ExtractionHooks> {
-    let cache = CacheStore::open(cache_path(files.database_path))
-        .context("could not open the extraction response cache")?;
     let reader = event_log::log_reader(files.log_dir, files.keys.as_ref())
         .context("could not open the event log for extraction")?;
-    let cache = Arc::new(cache);
-    let batch = backend.batch.map(|api| {
-        Arc::new(BatchFlow::new(
-            api,
-            BatchStore::new(batch_store_path_for(files.database_path)),
-            SendLedger::new(send_ledger_path_for(files.database_path)),
-            Arc::clone(&cache),
-            Arc::new(SystemClock),
-        ))
-    });
     Ok(ExtractionHooks {
         config: config.clone(),
         reader,
-        provider: backend.provider,
-        identity: backend.identity,
-        cache,
-        permits: files.permits,
-        free_ram: backend.free_ram,
-        gate: backend.gate,
-        batch,
-        stopping: files.stopping,
     })
 }
 
@@ -150,119 +71,34 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::extraction::identity::hash_file_for;
-
-    fn built(config: &ExtractionConfig, dir: &TempDir) -> ExtractionHooks {
-        let files = DaemonFiles {
-            database_path: &dir.path().join("liam.db"),
-            log_dir: dir.path(),
-            keys: None,
-            permits: Arc::new(Semaphore::new(1)),
-            stopping: CancellationToken::new(),
-        };
-        build(config, files).unwrap()
-    }
-
-    fn config_with_model(path: &Path) -> ExtractionConfig {
-        ExtractionConfig {
-            model_gguf: Some(path.to_string_lossy().into_owned()),
-            ..ExtractionConfig::default()
-        }
-    }
-
-    #[tokio::test]
-    async fn the_hooks_name_the_configured_model_file_when_asked() {
-        // Arrange
-        let dir = TempDir::new().unwrap();
-        let model = dir.path().join("model.gguf");
-        std::fs::write(&model, b"weights").unwrap();
-        let hooks = built(&config_with_model(&model), &dir);
-
-        // Act
-        let identity = hooks.identity.identity().await.unwrap();
-
-        // Assert
-        assert_eq!(identity.model_id, "model.gguf");
-    }
-
-    #[tokio::test]
-    async fn an_unreadable_model_fails_when_asked_not_when_built() {
-        // Arrange
-        let dir = TempDir::new().unwrap();
-        let config = config_with_model(&dir.path().join("absent.gguf"));
-
-        // Act
-        let hooks = built(&config, &dir);
-
-        // Assert
-        assert!(hooks.identity.identity().await.is_err());
-    }
 
     #[test]
-    fn building_the_hooks_does_not_read_the_model() {
-        // Arrange
-        let dir = TempDir::new().unwrap();
-        let model = dir.path().join("model.gguf");
-        std::fs::write(&model, b"weights").unwrap();
-
-        // Act
-        built(&config_with_model(&model), &dir);
-
-        // Assert
-        assert!(!hash_file_for(&model).exists());
-    }
-
-    #[test]
-    fn a_leftover_pidfile_is_cleared_only_when_the_server_path_is_known() {
+    fn a_leftover_pidfile_warning_names_the_pidfile_and_says_to_stop_the_server_by_hand() {
         // Arrange
         let dir = TempDir::new().unwrap();
         let database = dir.path().join("liam.db");
-        let pidfile = pidfile_path(&database);
-        let unset = ExtractionConfig::default();
-        let set = ExtractionConfig {
-            llama_server_path: Some("/nonexistent/llama-server".into()),
-            ..ExtractionConfig::default()
-        };
-        std::fs::write(&pidfile, "not a record").unwrap();
-
-        // Act
-        sweep_stale_sidecar(&unset, &database);
-        let kept = pidfile.exists();
-        sweep_stale_sidecar(&set, &database);
-
-        // Assert
-        assert!(kept);
-        assert!(!pidfile.exists());
-    }
-
-    #[test]
-    fn the_leftover_pidfile_warning_names_the_pidfile_and_its_pid_and_no_config_key() {
-        // Arrange
-        let dir = TempDir::new().unwrap();
-        let pidfile = pidfile_path(&dir.path().join("liam.db"));
+        let pidfile = leftover_pidfile(&database);
         std::fs::write(&pidfile, "4242 100 8080\n").unwrap();
 
         // Act
-        let warning = leftover_pidfile_warning(&pidfile).unwrap();
+        let warning = leftover_pidfile_warning(&database).unwrap();
 
         // Assert
         assert!(
             warning.contains(&pidfile.display().to_string()),
             "{warning}"
         );
-        assert!(warning.contains("pid 4242"), "{warning}");
         assert!(warning.contains("by hand"), "{warning}");
-        assert!(!warning.contains("llama_server_path"), "{warning}");
+        assert!(pidfile.exists(), "the warning must not delete the pidfile");
     }
 
     #[test]
     fn no_pidfile_gives_no_leftover_warning() {
         // Arrange
         let dir = TempDir::new().unwrap();
-        let pidfile = pidfile_path(&dir.path().join("liam.db"));
 
         // Act
-        let warning = leftover_pidfile_warning(&pidfile);
+        let warning = leftover_pidfile_warning(&dir.path().join("liam.db"));
 
         // Assert
         assert_eq!(warning, None);
@@ -349,11 +185,8 @@ mod tests {
         let (registry, _events, _writer) =
             sealed_log(&dir, true, crate::config::LogConfig::default().wal());
         let files = DaemonFiles {
-            database_path: &dir.path().join("liam.db"),
             log_dir: dir.path(),
             keys: Some(registry),
-            permits: Arc::new(Semaphore::new(1)),
-            stopping: CancellationToken::new(),
         };
         let hooks = build(&ExtractionConfig::default(), files).unwrap();
 
@@ -394,11 +227,8 @@ mod tests {
         .unwrap()
         .unwrap();
         let files = DaemonFiles {
-            database_path: &dir.path().join("liam.db"),
             log_dir: dir.path(),
             keys: Some(lost),
-            permits: Arc::new(Semaphore::new(1)),
-            stopping: CancellationToken::new(),
         };
         let hooks = build(&ExtractionConfig::default(), files).unwrap();
 
@@ -453,11 +283,8 @@ mod tests {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
         let files = DaemonFiles {
-            database_path: &dir.path().join("liam.db"),
             log_dir: dir.path(),
             keys: Some(registry),
-            permits: Arc::new(Semaphore::new(1)),
-            stopping: CancellationToken::new(),
         };
         let hooks = build(&ExtractionConfig::default(), files).unwrap();
 

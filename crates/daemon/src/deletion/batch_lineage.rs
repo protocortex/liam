@@ -21,9 +21,6 @@ const SEND_ROW: &str = "send_row";
 /// Whether the provider still holds the batch's requests once it was cancelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderCopies {
-    /// The provider's delete endpoint removed them.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Deleted,
     /// The provider has no delete endpoint, so its copy ages out under its own
     /// retention terms.
     Kept,
@@ -117,7 +114,6 @@ impl LineageStore for BatchLineage {
             .map(|entry| (entry.provider.clone(), entry.batch_id.clone()))
             .collect();
         let mut kept_by: BTreeSet<String> = BTreeSet::new();
-        let mut covered_keys: HashSet<String> = HashSet::new();
         for (provider, batch_id) in &hit_batches {
             let copies = self
                 .canceller
@@ -125,24 +121,13 @@ impl LineageStore for BatchLineage {
                 .await
                 .map_err(|e| failed(BATCH_STORE, e))?;
             match copies {
-                ProviderCopies::Deleted => covered_keys.extend(
-                    entries
-                        .iter()
-                        .filter(|entry| &entry.batch_id == batch_id)
-                        .map(|entry| entry.cache_key.clone()),
-                ),
                 ProviderCopies::Kept => {
                     kept_by.insert(provider.clone());
                 }
             }
         }
         let sent_rows: Vec<_> = rows.iter().filter(|row| row.cites(&events)).collect();
-        kept_by.extend(
-            sent_rows
-                .iter()
-                .filter(|row| !covered_keys.contains(&row.cache_key))
-                .map(|row| row.provider.clone()),
-        );
+        kept_by.extend(sent_rows.iter().map(|row| row.provider.clone()));
         let notices: Vec<String> = kept_by.iter().map(|p| notice_for(p)).collect();
         if !notices.is_empty() {
             self.jobs
@@ -211,7 +196,7 @@ mod tests {
     use crate::deletion::batch_store::tests::entry;
     use crate::deletion::batch_store::BatchEntry;
     use crate::deletion::job::{DeleteJob, JobStore};
-    use crate::deletion::send_ledger::tests::row;
+    use crate::deletion::send_ledger::tests::{plant, row};
     use crate::deletion::target::DeleteTarget;
 
     const JOB: &str = "job-1";
@@ -296,7 +281,7 @@ mod tests {
     #[tokio::test]
     async fn a_batch_holding_a_deleted_request_is_cancelled_and_the_survivor_is_sent_again() {
         // Arrange
-        let canceller = Scripted::new(ProviderCopies::Deleted);
+        let canceller = Scripted::new(ProviderCopies::Kept);
         let fixture = fixture(canceller.clone());
         let deleted = entry("k-alice", "batch-1", &["e-alice"]);
         let survivor = entry("k-bob", "batch-1", &["e-bob"]);
@@ -329,48 +314,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_provider_with_a_delete_endpoint_leaves_no_notice_and_one_without_leaves_one() {
-        for (answer, expected) in [(ProviderCopies::Deleted, 0), (ProviderCopies::Kept, 1)] {
-            // Arrange
-            let canceller = Scripted::new(answer);
-            let fixture = fixture(canceller.clone());
-            fixture
-                .batches
-                .replace(vec![
-                    entry("k1", "batch-1", &["e-alice"]),
-                    entry("k2", "batch-1", &["e-alice"]),
-                ])
-                .unwrap();
-            for key in ["k1", "k2"] {
-                fixture
-                    .ledger
-                    .append(&row(key, "anthropic", &["e-alice"]))
-                    .unwrap();
-            }
-
-            // Act
-            fixture.lineage.purge(&target(&["e-alice"])).await.unwrap();
-
-            // Assert
-            assert_eq!(canceller.calls().len(), 1, "{answer:?}");
-            assert_eq!(notices(&fixture).len(), expected, "{answer:?}");
-            assert!(fixture.ledger.load().unwrap().is_empty(), "{answer:?}");
+    async fn a_provider_without_a_delete_endpoint_leaves_one_notice_for_the_batch() {
+        // Arrange
+        let canceller = Scripted::new(ProviderCopies::Kept);
+        let fixture = fixture(canceller.clone());
+        fixture
+            .batches
+            .replace(vec![
+                entry("k1", "batch-1", &["e-alice"]),
+                entry("k2", "batch-1", &["e-alice"]),
+            ])
+            .unwrap();
+        for key in ["k1", "k2"] {
+            plant(&fixture.ledger, &row(key, "anthropic", &["e-alice"]));
         }
+
+        // Act
+        fixture.lineage.purge(&target(&["e-alice"])).await.unwrap();
+
+        // Assert
+        assert_eq!(canceller.calls().len(), 1);
+        assert_eq!(notices(&fixture).len(), 1);
+        assert!(fixture.ledger.load().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn a_synchronous_send_is_named_by_the_ledger_and_noticed_before_its_row_goes() {
         // Arrange
-        let canceller = Scripted::new(ProviderCopies::Deleted);
+        let canceller = Scripted::new(ProviderCopies::Kept);
         let fixture = fixture(canceller.clone());
-        fixture
-            .ledger
-            .append(&row("k1", "openai", &["e-alice"]))
-            .unwrap();
-        fixture
-            .ledger
-            .append(&row("k2", "openai", &["e-bob"]))
-            .unwrap();
+        plant(&fixture.ledger, &row("k1", "openai", &["e-alice"]));
+        plant(&fixture.ledger, &row("k2", "openai", &["e-bob"]));
         let asked = target(&["e-alice"]);
 
         // Act
@@ -396,7 +370,7 @@ mod tests {
     #[tokio::test]
     async fn a_purge_with_nothing_to_remove_changes_no_file() {
         // Arrange
-        let fixture = fixture(Scripted::new(ProviderCopies::Deleted));
+        let fixture = fixture(Scripted::new(ProviderCopies::Kept));
 
         // Act
         let report = fixture.lineage.purge(&target(&["e-alice"])).await.unwrap();
@@ -423,10 +397,7 @@ mod tests {
             .batches
             .replace(vec![entry("k1", "batch-1", &["e-alice"])])
             .unwrap();
-        fixture
-            .ledger
-            .append(&row("k1", "anthropic", &["e-alice"]))
-            .unwrap();
+        plant(&fixture.ledger, &row("k1", "anthropic", &["e-alice"]));
 
         // Act
         let error = fixture

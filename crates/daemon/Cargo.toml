@@ -38,11 +38,8 @@ toml = "1"
 # other crates; its matcher runs in linear time, so no input can stall it.
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-# The prompt fingerprint that ties a prompt change to a version bump.
+# Hashes the tiering planner's inputs.
 sha2 = { version = "0.11.0", default-features = false }
-# NFC composition so an accent typed as a combining mark still grounds.
-# MIT OR Apache-2.0, maintained under the unicode-rs organization.
-unicode-normalization = "0.1"
 # The run's seeded generator. ChaCha8 is portable across platforms and
 # releases, so a seed reproduces the same stream anywhere.
 rand_chacha = "0.9"
@@ -73,18 +70,14 @@ clap = { version = "4", features = ["derive"] }
 # tracker can only WAIT for tasks, and the drain has to abort the ones still
 # running when the deadline passes.
 tokio-util = { version = "0.7", default-features = false }
-# SIGTERM for the sidecar's graceful stop; std can only send SIGKILL. Already
-# in the tree through tokio and others, so this is a new direct edge only.
+# Raises SIGTERM in the shutdown tests and reads the process's resource usage
+# in the embedder benchmark. Already in the tree through tokio and others, so
+# this is a new direct edge only.
 libc = "0.2"
 
-# Reads free system RAM and a process's memory for the extraction sidecar and
-# the metrics. MIT/Apache-2.0, actively maintained.
+# Reads free system RAM and the daemon's own memory for the metrics.
+# MIT/Apache-2.0, actively maintained.
 sysinfo = "0.37"
-
-# The only HTTPS client of the daemon, used by the hosted adapters. MIT OR
-# Apache-2.0. It is linked in every build; whether anything is sent is decided
-# at runtime by the privacy gate and the host allowlist.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # launchd socket activation. macOS-only BY TARGET, not by cargo feature:

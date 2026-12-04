@@ -300,7 +300,7 @@ mod tests {
         original.save(&path).unwrap();
         let mut saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        saved["llm_model_fingerprint"] = "Qwen/Qwen2.5-1.5B-Instruct-GGUF/model.gguf".into();
+        saved["llm_model_fingerprint"] = "Qwen/Qwen2.5-1.5B-Instruct/model.bin".into();
         std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
 
         // Act

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every `[extraction]` key must be documented in the shipped `liam.toml` and in
-//! the extraction page, and the notices must name the server the extraction fetches.
+//! the extraction page.
 
 use super::ExtractionConfig;
 use crate::config::docs::{EXTRACTION_PAGE, PAGE_TITLE_MARK};
@@ -95,19 +95,4 @@ fn every_extraction_key_is_in_the_extraction_page() {
             "{EXTRACTION_PAGE} does not document extraction.{key}"
         );
     }
-}
-
-#[test]
-fn the_notices_name_llama_server() {
-    // Arrange
-    let notices = read("THIRD-PARTY-NOTICES.md");
-
-    // Act
-    let named = notices.contains("llama-server");
-
-    // Assert
-    assert!(
-        named,
-        "THIRD-PARTY-NOTICES.md does not mention llama-server"
-    );
 }

@@ -14,7 +14,7 @@ async fn with_the_store_slot_empty_only_the_readings_that_need_no_store_are_take
     let dir = tempfile::tempdir().unwrap();
     let started = started_with_nodes(dir.path()).await;
     let mut sources = sources(dir.path(), started.store);
-    sources.extraction = Some(Arc::new(CachedExtraction));
+    sources.extraction = Some(Arc::new(StagedExtraction));
     drop(sources.store.exclusive().await.take());
 
     // Act
@@ -24,12 +24,10 @@ async fn with_the_store_slot_empty_only_the_readings_that_need_no_store_are_take
     let taken = metrics_of(&samples);
     assert!(taken.contains(&MetricId::LogBytes));
     assert!(taken.contains(&MetricId::PeakRssBytes));
-    assert!(taken.contains(&MetricId::CacheHitRate));
     for needs_the_store in [
         MetricId::TierBytes,
         MetricId::BloomFalsePositiveRate,
         MetricId::RulesExtractionBacklog,
-        MetricId::ModelExtractionBacklog,
     ] {
         assert!(!taken.contains(&needs_the_store), "{needs_the_store:?}");
     }
@@ -77,12 +75,12 @@ async fn a_delete_job_file_that_cannot_be_read_costs_only_the_deletion_readings(
 }
 
 #[tokio::test]
-async fn a_log_that_cannot_be_counted_leaves_out_the_backlog_readings() {
+async fn a_log_that_cannot_be_counted_leaves_out_the_backlog_reading() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let started = started_with_nodes(dir.path()).await;
     let mut sources = sources(dir.path(), started.store);
-    sources.extraction = Some(Arc::new(CachedExtraction));
+    sources.extraction = Some(Arc::new(StagedExtraction));
     sources.log_dir = dir.path().join("no-such-log-dir");
 
     // Act
@@ -91,6 +89,4 @@ async fn a_log_that_cannot_be_counted_leaves_out_the_backlog_readings() {
     // Assert
     let taken = metrics_of(&samples);
     assert!(!taken.contains(&MetricId::RulesExtractionBacklog));
-    assert!(!taken.contains(&MetricId::ModelExtractionBacklog));
-    assert!(taken.contains(&MetricId::CacheHitRate));
 }

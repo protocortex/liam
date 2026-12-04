@@ -6,8 +6,9 @@ use serde::Deserialize;
 #[cfg(test)]
 use serde::Serialize;
 
-use super::extraction::MAX_RUN_DEADLINE_SECS;
-
+/// A typo of a few extra zeros would stall a run or overflow the arithmetic on
+/// the duration it turns into.
+const MAX_RUN_DEADLINE_SECS: u64 = 86_400;
 const DEFAULT_HITS_WEIGHT: f64 = 0.4;
 const DEFAULT_RECENCY_WEIGHT: f64 = 0.3;
 const DEFAULT_FEEDBACK_WEIGHT: f64 = 0.2;
