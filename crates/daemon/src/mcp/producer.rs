@@ -3,7 +3,7 @@
 //! canonical producer id recorded on every node it writes.
 //!
 //! Kept PURE and free of any `rmcp` type on purpose. The MCP `initialize`
-//! handshake (wired up in WU-8) is what actually reads a client's name off
+//! handshake in the accept loop is what actually reads a client's name off
 //! the wire; by the time that name reaches this module it is already a plain
 //! `Option<&str>`, so resolution itself needs no transport, no I/O, and no
 //! async, and is testable with nothing more than a config value.
@@ -28,11 +28,9 @@ use crate::config::ProducersConfig;
 /// warning here on a fallback is naturally once-per-connection already and no
 /// separate throttle is added.
 ///
-/// Deliberately carries no `#[allow(dead_code)]`, unlike
-/// `transport::socket::accept_loop`, which still waits on WU-9's mode
-/// dispatch: this is genuinely reachable from the bin target now, so leaving
-/// the lint armed means CI catches it if a later refactor ever unwires
-/// producer resolution from the accept loop.
+/// Deliberately carries no `#[allow(dead_code)]`: this is reachable from the
+/// bin target, so leaving the lint armed means CI catches it if a later
+/// refactor ever unwires producer resolution from the accept loop.
 pub fn resolve(client_name: Option<&str>, config: &ProducersConfig) -> String {
     let Some(name) = client_name else {
         tracing::warn!(

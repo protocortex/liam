@@ -53,8 +53,7 @@ const MAX_SOCKET_PATH_BYTES: usize = SUN_PATH_CAPACITY - 1;
 /// started with zero permits never issues one, so the loop's very first
 /// permit acquire, which happens before it ever calls `accept()`, would
 /// wait forever: a configured `max_connections` of 0 is floored to this
-/// instead of taken literally, the same guard `MemoryServer::new` applies
-/// to `max_concurrent_generations`.
+/// instead of taken literally.
 const MIN_MAX_CONNECTIONS: usize = 1;
 
 /// Ensures a parent directory exists, decides what to do about whatever is
@@ -195,12 +194,11 @@ fn floor_max_connections(max_connections: usize) -> usize {
 /// unlinks an owned socket on the way out.
 ///
 /// `max_connections` bounds how many sessions may be open at once: without
-/// it an unbounded accept loop can exhaust file descriptors, and each
-/// session that ends up generating holds its own KV cache (measured around
-/// 110MB), so this is a real resource bound, not a nicety. The permit is
-/// acquired before `accept()` runs, so once the cap is reached further
-/// clients queue in the kernel's own backlog instead of piling up as
-/// accepted-but-unserved connections inside this process.
+/// it an unbounded accept loop can exhaust file descriptors, so this is a
+/// real resource bound, not a nicety. The permit is acquired before
+/// `accept()` runs, so once the cap is reached further clients queue in the
+/// kernel's own backlog instead of piling up as accepted-but-unserved
+/// connections inside this process.
 ///
 /// `producers` is the `[producers]` table each connection's `initialize`
 /// handshake gets resolved against (see `handle_connection`); an `Arc`
@@ -306,7 +304,7 @@ pub async fn accept_loop(
 /// `accept_loop` spawns this per connection specifically so one session's
 /// failure stays inside its own task and never reaches another.
 ///
-/// This is where WU-8's wiring lives: `serve` does not return a
+/// This is where producer wiring lives: `serve` does not return a
 /// `RunningService` until the MCP `initialize` handshake is complete (rmcp
 /// 3.9.0's `serve_server_with_ct_inner` sends the initialize response
 /// before constructing it), so the connecting client's declared name is
@@ -410,7 +408,7 @@ mod tests {
         )
     }
 
-    /// Same shape as `test_server`, but FILE-backed at `db_path`. WU-8's
+    /// Same shape as `test_server`, but FILE-backed at `db_path`. The
     /// acceptance tests need this, not `:memory:`: they assert `producer`
     /// through a second, independent connection to the same database (see
     /// `node_producers` below), and each `:memory:` connection is its own
@@ -734,7 +732,7 @@ mod tests {
         })
     }
 
-    /// Declares a fixed name at `initialize` and nothing else. WU-8's whole
+    /// Declares a fixed name at `initialize` and nothing else. The whole
     /// point is that the daemon attributes writes to WHICHEVER client made
     /// them, so the acceptance test needs two clients that are genuinely
     /// distinguishable at the MCP protocol level, not just two connections.

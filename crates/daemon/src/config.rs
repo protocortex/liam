@@ -100,7 +100,7 @@ pub struct Config {
     /// ignored, see `removed_ask_sufficiency_check_warning`.
     #[doc(hidden)]
     pub ask_sufficiency_check: Option<toml::Value>,
-    /// Unix socket path for the multi-client listener (WU-6). `~` is not
+    /// Unix socket path for the multi-client listener. `~` is not
     /// meaningful to the socket API, so resolve it with `expand_tilde`
     /// before binding rather than passing this literally.
     pub socket_path: String,
@@ -110,15 +110,13 @@ pub struct Config {
     /// configured here.
     pub read_pool_size: usize,
     /// Ceiling on concurrent Unix-socket connections `transport::socket`'s
-    /// accept loop holds open at once (WU-6). Without a cap, an unbounded
-    /// accept loop can exhaust file descriptors, and each session that ends
-    /// up generating holds its own KV cache (measured around 110MB), so
-    /// this is a real resource bound, not a nicety. `0` is floored to 1 by
-    /// the accept loop rather than silently wedging it: see
-    /// `transport::socket::floor_max_connections`.
+    /// accept loop holds open at once. Without a cap, an unbounded accept
+    /// loop can exhaust file descriptors, so this is a real resource bound,
+    /// not a nicety. `0` is floored to 1 by the accept loop rather than
+    /// silently wedging it: see `transport::socket::floor_max_connections`.
     pub max_connections: usize,
     /// MCP client name to canonical producer id, plus the fallback id for a
-    /// client this map does not name (WU-7).
+    /// client this map does not name.
     pub producers: ProducersConfig,
     /// The event log every write goes through before it reaches the database.
     pub log: LogConfig,
@@ -200,8 +198,8 @@ pub struct ProducersConfig {
     /// `nodes.producer` uses for a database predating producer tracking, so
     /// an unrecognised client looks the same as a pre-existing row.
     pub unknown_id: String,
-    /// MCP client name to canonical producer id (WU-7 resolves each
-    /// connection through this). Kept as its own field rather than flattened
+    /// MCP client name to canonical producer id (each connection is
+    /// resolved through this). Kept as its own field rather than flattened
     /// into `ProducersConfig` itself: a free-form map of arbitrary keys
     /// cannot carry `deny_unknown_fields`, since every key is unknown by
     /// design, so nesting it under a named key is what lets this struct, and

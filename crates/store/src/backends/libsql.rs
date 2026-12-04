@@ -34,8 +34,7 @@ use read_hooks::ReadEvent;
 use read_hooks::ReadHooks;
 
 /// Milliseconds a connection waits on `SQLITE_BUSY` before giving up.
-/// Config plumbing for this arrives in WU-5; until then a named constant is
-/// correct, not a parameter nobody can set yet.
+/// No config key sets this, so it is a named constant.
 const BUSY_TIMEOUT_MS: i64 = 5000;
 
 /// The size the write-ahead log is trimmed to after a checkpoint resets it, so
@@ -312,7 +311,7 @@ fn is_busy_error(error: &libsql::Error) -> bool {
 /// file state. SQLite resets these to their defaults on every new
 /// connection, unlike `journal_mode`, which is persisted in the database
 /// file itself, so this cannot be a one-time call at `open`: every
-/// connection this backend hands out, including the read pool WU-2 adds,
+/// connection this backend hands out, including the read pool,
 /// must go through this helper.
 async fn configure_connection(conn: &Connection) -> Result<()> {
     conn.query(&format!("PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"), ())

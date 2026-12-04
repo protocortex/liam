@@ -4,8 +4,8 @@
 //! `socket` owns the listener, the path handling around it, and the accept
 //! loop. `activation` decides where that listener comes from at startup.
 //! `shutdown` owns the ordered stop: signals, cancellation, drain, unlink.
-//! The stdio proxy is a later Work Unit (WU-9), so its file does not exist
-//! yet and this module does not declare it.
+//! `proxy` is the stdio proxy that shuttles a stdio client's stdin and stdout to a
+//! running daemon's socket.
 
 pub mod activation;
 pub mod proxy;

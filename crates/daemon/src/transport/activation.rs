@@ -310,7 +310,7 @@ mod tests {
         let source = resolve(&path).await.expect("resolve must succeed");
 
         // Then it bound its own socket rather than claiming an activated
-        // one, and it behaves exactly as WU-6's bind did.
+        // one, the same as a plain bind.
         assert!(
             matches!(source, ListenerSource::Bound { .. }),
             "with no supervisor the source must be Bound"

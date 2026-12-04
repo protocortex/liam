@@ -3,7 +3,7 @@
 
 use super::*;
 
-// ---- WU-7: the fingerprint seam ----
+// ---- the fingerprint seam ----
 
 #[tokio::test]
 async fn the_fingerprint_of_a_store_with_no_edges_is_zero_and_not_an_error() {
