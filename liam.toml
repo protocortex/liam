@@ -104,12 +104,16 @@ cold_max_hamming_ratio         = 0.35    # share of signature bits that may diff
 cold_arm_weight                = 0.5     # factor on the cold probe's contribution to a fused score
 run_deadline_secs              = 600     # bounds the tier step of one run
 
-# Seals new log events so a subject can be deleted by destroying its keys.
-# Unset keeps a plaintext log. See docs/operations/deleting-a-subject.md before
-# turning it on: the data keys are wrapped by this master key, and losing the
-# master key or the key registry loses all log content.
+# The log is always encrypted, so a subject can be deleted by destroying its
+# keys. This section only chooses where the master key lives; it is made on the
+# first start and never replaced. Losing the master key or the key registry
+# loses all log content: run `liam key export` and see docs/operations/backup.md.
+# Unset uses the macOS login keychain on macOS and a key file elsewhere. A log
+# that holds plaintext from an earlier version stays plaintext until a source is
+# named here. Then only new events are sealed, and `liamd encrypt-log` seals
+# the rest.
 [encryption]
-# master_key = "file"           # "keychain" (macOS login keychain) or "file"
+# master_key = "keychain"       # "keychain" (macOS login keychain) or "file"
 # key_file   = "~/.liam/master.key"   # for master_key = "file"; owner-readable only
 
 # How `liamd delete` treats the data it destroys.

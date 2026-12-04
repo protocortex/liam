@@ -815,17 +815,16 @@ async fn a_plain_row_of_the_subject_refuses_the_job_and_destroys_nothing() {
     // Arrange
     let dir = TempDir::new().unwrap();
     let config = crate::log_startup::test_support::config_in(dir.path());
-    let started = crate::log_startup::open_store_with_log(
-        &config,
-        &database_in(dir.path()),
-        &log_dir_in(dir.path()),
-        crate::log_startup::test_support::embedder(),
-        &crate::shutdown::Shutdown::default(),
-    )
-    .await
-    .unwrap();
+    let plain_store = liam_daemon::store_open::open_database(&config, &database_in(dir.path()))
+        .await
+        .unwrap()
+        .with_log(crate::log_startup::test_support::standalone_log(
+            &log_dir_in(dir.path()),
+        ))
+        .await
+        .unwrap();
     let note = NewNode::now("fact", "plain", "plain secret").with_subject("alice");
-    started.store.insert(note).await.unwrap();
+    plain_store.insert(note).await.unwrap();
     let encryption = crate::config::EncryptionConfig {
         master_key: Some(crate::config::MasterKeySource::File),
         key_file: Some(dir.path().join("master.key").to_str().unwrap().to_owned()),
@@ -833,7 +832,7 @@ async fn a_plain_row_of_the_subject_refuses_the_job_and_destroys_nothing() {
     let keys = event_log::open_key_registry(&log_dir_in(dir.path()), &encryption)
         .unwrap()
         .unwrap();
-    let store = Arc::new(started.store);
+    let store = Arc::new(plain_store);
     let lock = StoreLock::acquire(&database_in(dir.path())).unwrap();
     let parts = StoreParts {
         store,

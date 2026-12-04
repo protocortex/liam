@@ -7,7 +7,8 @@ name: Model tests
 # when a filter matches nothing. scripts/check-ignored-tests-wired.sh, run by
 # ci.yml, fails when an ignored test is named in no workflow.
 #
-# The two soak tests run in log-soak.yml.
+# The two soak tests run in log-soak.yml. The keychain job below runs only by
+# hand, because it writes to the runner's real login keychain.
 #
 # Triggers: nightly, by hand, and on a pull request that touches model or eval
 # code.
@@ -462,3 +463,26 @@ jobs:
             retrieval_eval::scale_probe::scale_probe \
             --nocapture 2>&1 | tee probe.log
           grep -q ' 1 passed' probe.log
+
+  # macOS: the one test that uses the real login keychain. Opt-in, so no
+  # nightly or pull request run touches it.
+  keychain:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: System keychain test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p liam-log --lib -- --ignored --exact \
+            crypto::master::tests::the_system_keychain_stores_and_removes_an_item \
+            --nocapture 2>&1 | tee keychain.log
+          grep -q ' 1 passed' keychain.log

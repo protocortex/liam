@@ -5,7 +5,9 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::deletion::test_support::sealed_subjects;
-use crate::log_startup::test_support::database_in;
+use crate::log_startup::test_support::{database_in, standalone_log};
+use liam_daemon::store_open::open_database;
+use liam_store::NewNode;
 
 const SUBJECT: &str = "alice";
 const DEADLINE_DAYS: u32 = 30;
@@ -163,7 +165,7 @@ async fn resuming_a_job_that_does_not_exist_is_an_error_naming_it() {
 }
 
 #[tokio::test]
-async fn a_delete_without_a_key_registry_asks_for_encryption_first() {
+async fn a_delete_on_a_plaintext_log_asks_for_encryption_first() {
     // Arrange
     let dir = TempDir::new().unwrap();
     let config = Config {
@@ -171,6 +173,17 @@ async fn a_delete_without_a_key_registry_asks_for_encryption_first() {
         embedding_dims: 8,
         ..Config::default()
     };
+    let store = open_database(&config, &database_in(dir.path()))
+        .await
+        .unwrap()
+        .with_log(standalone_log(&dir.path().join("liam.log")))
+        .await
+        .unwrap();
+    store
+        .insert(NewNode::now("fact", "label", "written in plaintext"))
+        .await
+        .unwrap();
+    drop(store);
     let mut out = Vec::new();
 
     // Act
@@ -178,5 +191,5 @@ async fn a_delete_without_a_key_registry_asks_for_encryption_first() {
 
     // Assert
     let error = format!("{:#}", result.expect_err("no keys"));
-    assert!(error.contains("configure [encryption] first"), "{error}");
+    assert!(error.contains("encrypt it first"), "{error}");
 }

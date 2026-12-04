@@ -68,8 +68,8 @@ pub async fn run(
         .map_err(|source| anyhow::Error::new(StoreHeld).context(format!("{source:#}")))?;
     let (store, keys) = open_store_for_delete(config, &database_path, &log_dir).await?;
     let keys = keys.context(
-        "the log has no key registry, so nothing in it can be deleted by key; \
-         configure [encryption] first",
+        "the log is plaintext, so nothing in it can be deleted by key; \
+         encrypt it first with `liamd encrypt-log`",
     )?;
     let parts = StoreParts {
         reader: event_log::log_reader(&log_dir, Some(&keys))?,

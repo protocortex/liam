@@ -21,12 +21,7 @@ pub async fn encrypt_log(
     database_path: &Path,
     log_dir: &Path,
 ) -> anyhow::Result<MigrateReport> {
-    anyhow::ensure!(
-        config.encryption.enabled(),
-        "encrypt-log needs [encryption] master_key in the configuration"
-    );
-    let registry = event_log::open_key_registry(log_dir, &config.encryption)?
-        .context("the key registry could not be opened")?;
+    let registry = event_log::open_key_registry_for_sealing(log_dir, &config.encryption)?;
     let lineage_nodes = lineage_nodes(config, database_path).await?;
     let sealed_dir = log_dir.to_path_buf();
     let sealer = Sealer::new(Arc::clone(&registry));

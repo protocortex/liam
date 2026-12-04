@@ -8,6 +8,8 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Added
 
+- `liam key export PATH` writes a recovery copy of the master key to a new file that only its owner can read.
+  It refuses to replace a file and never makes a key. See [Backing up the key](docs/operations/backup.md).
 - An embedder-only multilingual retrieval check in eight languages, with a gate on English, Portuguese
   and Spanish. It runs as an ignored test. See [Evaluating retrieval](docs/development/evaluating-retrieval.md#multilingual-embedder-check).
 - `recall_timeout_secs` (default `10`) bounds how long `recall` and `ask` spend retrieving. Past it they reply
@@ -23,6 +25,13 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** the event log is encrypted by default. The first start makes the master key (in the macOS
+  login keychain, or in `~/.liam/master.key` where there is no keychain) and never replaces it. There is no
+  setting that turns encryption off, and an unset `[encryption]` section now means the platform default
+  instead of a plaintext log. A log that already holds plaintext from an earlier version is not touched: it
+  stays plaintext, with one warning at start, so it still opens. A locked keychain stops the start at once
+  with the fix named and no retry. `liamd encrypt-log` no longer needs `[encryption]`. Back the key up with
+  `liam key export`. See [Backing up the key](docs/operations/backup.md).
 - **Breaking:** the local generation model is removed, and with it llama.cpp from the daemon. LIAM now holds one
   model, the arctic embedder. The model was Qwen2.5 1.5B on llama.cpp, and its last jobs were local summaries and
   counting tokens for `clusters`. The daemon is smaller and builds without the vendored C++ code, with no Metal or
