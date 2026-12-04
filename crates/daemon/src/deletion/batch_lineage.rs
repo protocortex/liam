@@ -22,6 +22,7 @@ const SEND_ROW: &str = "send_row";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderCopies {
     /// The provider's delete endpoint removed them.
+    #[cfg_attr(not(test), allow(dead_code))]
     Deleted,
     /// The provider has no delete endpoint, so its copy ages out under its own
     /// retention terms.
@@ -44,16 +45,6 @@ pub struct NoProviderDelete;
 impl BatchCanceller for NoProviderDelete {
     async fn cancel(&self, _provider: &str, _batch_id: &str) -> anyhow::Result<ProviderCopies> {
         Ok(ProviderCopies::Kept)
-    }
-}
-
-/// The canceller a delete under `config` uses: the hosted providers when
-/// `[hosted]` is on, otherwise none.
-pub(super) fn canceller_for(config: &crate::config::Config) -> Arc<dyn BatchCanceller> {
-    if config.hosted.enabled {
-        crate::hosted::canceller(config)
-    } else {
-        Arc::new(NoProviderDelete)
     }
 }
 

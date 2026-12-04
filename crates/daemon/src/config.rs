@@ -20,10 +20,9 @@ mod docs;
 mod embedder;
 mod encryption;
 mod extraction;
-mod hosted;
 mod metrics;
-mod pins;
 mod pricing;
+mod privacy;
 mod summary;
 mod tiering;
 
@@ -38,10 +37,9 @@ pub use extraction::{
     declared_predicates, resolve_vocabulary, ExtractionConfig, PredicateOverride,
     MAX_RUN_DEADLINE_SECS,
 };
-pub use hosted::{HostedConfig, PricesConfig, PrivacyConfig};
 pub use metrics::{MetricsConfig, SinkKind};
-pub use pins::{ModelPin, PinError};
 pub use pricing::{Price, Provider, TokenUsage};
+pub use privacy::PrivacyConfig;
 pub use summary::{
     SummaryConfig, DEFAULT_MAX_BASIS_IDS_RENDERED, DEFAULT_MIN_SUMMARY_SIMILARITY,
     MAX_SUMMARY_DEPTH,
@@ -160,10 +158,6 @@ pub struct Config {
     /// ignored, see `removed_reranker_warning`.
     #[doc(hidden)]
     pub reranker: Option<toml::Value>,
-    /// Internal stand-in for the hosted client until it is deleted. Never read
-    /// from a file: the `[hosted]` section is a removed key.
-    #[serde(skip)]
-    pub hosted: HostedConfig,
     /// The config path `load` looked for and did not find, so the values are
     /// the built-in defaults. Never read from a file.
     #[serde(skip)]
@@ -256,7 +250,6 @@ impl Default for Config {
             archive: ArchiveConfig::default(),
             metrics: MetricsConfig::default(),
             reranker: None,
-            hosted: HostedConfig::default(),
             missing_file: None,
         }
     }

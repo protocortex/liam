@@ -19,7 +19,7 @@ use liam_log::crypto::KeyRegistry;
 use liam_log::reader::LogReader;
 use liam_store::{Clock, DefaultGraph, DeletionRecord, LineageHits, LineageTarget};
 
-use super::batch_lineage::{canceller_for, BatchCanceller};
+use super::batch_lineage::{BatchCanceller, NoProviderDelete};
 use super::job::{job_file_path_for, DeadlineAlert, DeleteJob, Failure, JobState, JobStore};
 use super::memory::NodeState;
 use super::registry::LineageRegistry;
@@ -197,7 +197,7 @@ impl DeleteService {
             database_path,
             parts,
             states,
-            canceller_for(config),
+            Arc::new(NoProviderDelete),
             lock,
         )
     }

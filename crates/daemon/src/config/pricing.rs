@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Who answers a model call and what its tokens cost. These sit with the
-//! config because `[extraction]`, `[summary]` and `[hosted.prices]` name them.
+//! config because `[extraction]` and `[summary]` name them.
 
 use serde::Deserialize;
 #[cfg(test)]
 use serde::Serialize;
 
-/// Who answered a model call. The names are the ones `[hosted.models]` uses.
+/// Who answered a model call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 pub enum Provider {
@@ -22,14 +22,14 @@ pub enum Provider {
 }
 
 impl Provider {
-    /// The provider named `name` in `[hosted.models]`, or `local`.
+    /// The provider with this name, if any.
     pub fn from_name(name: &str) -> Option<Self> {
         [Self::Local, Self::Anthropic, Self::OpenAi, Self::Gemini]
             .into_iter()
             .find(|provider| provider.name() == name)
     }
 
-    /// The provider's name in `[hosted.models]`, or `local`.
+    /// The provider's name.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Local => "local",

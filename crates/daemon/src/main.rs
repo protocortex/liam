@@ -10,18 +10,25 @@ mod consolidation_job;
 mod degraded;
 mod deletion;
 mod entity_page;
+// Dead until the remaining hosted-only callers are removed.
+#[allow(dead_code)]
 mod extraction;
-mod hosted;
 mod log_startup;
 mod mcp;
+// Dead until the remaining hosted-only callers are removed.
+#[allow(dead_code)]
 mod metrics;
 mod page_retry;
+// Dead until the remaining hosted-only callers are removed.
+#[allow(dead_code)]
 mod prompt;
 /// Recall latency and nDCG@10 benchmark; test-only, see the module docs to run it.
 #[cfg(test)]
 mod recall_bench;
 mod render;
 mod shutdown;
+// Dead until the remaining hosted-only callers are removed.
+#[allow(dead_code)]
 mod summary;
 mod sync;
 #[cfg(test)]
