@@ -48,7 +48,7 @@ impl Scratch {
             dir.path().join("liam.toml"),
             format!(
                 "embedding_dims = 8\ndatabase_path = \"{0}/liam.db\"\n\
-                 socket_path = \"{0}/{SOCKET_NAME}\"\nlog_filter = \"info\"\n{extra}",
+                 socket_path = \"{0}/{SOCKET_NAME}\"\nlog_filter = \"info\"\nlog_file = \"\"\n{extra}",
                 dir.path().display()
             ),
         )

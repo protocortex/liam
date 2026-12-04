@@ -117,7 +117,7 @@ fn main() -> anyhow::Result<()> {
 /// store or model setup on purpose: it must not take the per-process store
 /// lock the daemon it forwards to already holds.
 async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
-    telemetry::init(&config.log_filter);
+    init_logging(&mode, &config);
 
     if mode == cli::Mode::Proxy {
         let socket_path = resolve_config_path("socket_path", &config.socket_path)?;
@@ -137,6 +137,34 @@ async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
     }
 
     serve_with_store(mode, config).await
+}
+
+/// The log goes to `log_file`, which sits beside the database by default. When
+/// that is empty or cannot be opened the daemon logs to stderr instead, so a bad
+/// state directory never stops it starting.
+fn init_logging(mode: &cli::Mode, config: &Config) {
+    // The proxy is a short-lived process beside the daemon, and a second writer
+    // would corrupt the rotation, so it keeps logging to stderr.
+    let log_path = (*mode != cli::Mode::Proxy)
+        .then(|| resolve_config_path("database_path", &config.database_path).ok())
+        .flatten()
+        .and_then(|database| liam_daemon::models::resolve_log_file(config, &database).ok())
+        .flatten();
+    let Some(log_path) = log_path else {
+        return telemetry::init(&config.log_filter);
+    };
+    // The log is not on the terminal, so say where it is.
+    eprintln!("liamd: logging to {}", log_path.display());
+    let opened = telemetry::init_rotating(
+        &config.log_filter,
+        log_path,
+        config.log_max_bytes,
+        config.log_keep_files,
+    );
+    if let Err(error) = opened {
+        telemetry::init(&config.log_filter);
+        tracing::warn!(%error, "the log file could not be opened, logging to stderr");
+    }
 }
 
 /// A command that opens the store may leave files wider than their owner,

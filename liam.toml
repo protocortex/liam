@@ -10,7 +10,10 @@
 #                  and [gc] are all ignored.
 
 database_path  = "liam.db"
-log_filter     = "info,liam=debug"   # RUST_LOG overrides when set
+log_filter     = "info"   # RUST_LOG overrides when set
+log_max_bytes  = 10485760         # the log file rotates before a write past this size
+log_keep_files = 5                # log files kept, the live one included
+log_file       = "liamd.log"      # relative to the database's directory; "" logs to stderr
 embedding_dims = 384              # MRL truncation length; fixed at DB creation
 ask_timeout_secs = 30             # one batch of entity-page builds stops past this; the name predates removing ask
 recall_timeout_secs = 10          # recall replies with a timeout if retrieval runs past this
