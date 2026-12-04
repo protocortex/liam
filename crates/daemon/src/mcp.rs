@@ -730,26 +730,42 @@ impl MemoryServer {
             .unwrap_or_else(|| DEFAULT_PRODUCER.to_string())
     }
 
-    // `pub(crate)` so the tool-eval grounding harness (see `tool_eval.rs`) drives
-    // the same code path an MCP client hits, rather than a re-implementation of it.
-    #[tool(description = "Record a durable decision or fact into long-term memory.")]
+    #[tool(
+        name = "remember",
+        description = "Record a durable decision or fact into long-term memory."
+    )]
+    async fn remember_tool(
+        &self,
+        Parameters(args): Parameters<RememberArgs>,
+    ) -> rmcp::model::CallToolResult {
+        self.remember_with(args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above. `pub(crate)` so
+    // the tool-eval grounding harness (see `tool_eval.rs`) drives the same code
+    // path an MCP client hits.
+    #[cfg(test)]
     pub(crate) async fn remember(&self, Parameters(args): Parameters<RememberArgs>) -> String {
+        self.remember_with(args).await.text().to_string()
+    }
+
+    async fn remember_with(&self, args: RememberArgs) -> ToolReply {
         // Cheap checks first, before the embed call pays for a rejected
         // request: the `relate` handler establishes this convention.
         if let Some(problem) = confidence_problem(args.confidence) {
-            return format!("remember failed: {problem}");
+            return ToolReply::failed(format!("remember failed: {problem}"));
         }
         if let Some(problem) = attributes_problem(&args.attributes) {
-            return format!("remember failed: {problem}");
+            return ToolReply::failed(format!("remember failed: {problem}"));
         }
         if let Some(problem) = content_problem(&args.content) {
-            return format!("remember failed: {problem}");
+            return ToolReply::failed(format!("remember failed: {problem}"));
         }
 
         let Some(episode) = args.episode else {
             let embedding = match self.embedder.embed(&args.content, TextKind::Document).await {
                 Ok(v) => v,
-                Err(e) => return format!("embed failed: {e}"),
+                Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
             };
             let node = NewNode::now(args.kind, args.label, args.content)
                 .with_embedding(embedding)
@@ -769,8 +785,8 @@ impl MemoryServer {
                 on_store!(self, |store| store.insert(node))
             };
             return match write {
-                Ok(id) => format!("remembered {}", id.as_str()),
-                Err(e) => format!("remember failed: {e}"),
+                Ok(id) => ToolReply::ok(format!("remembered {}", id.as_str())),
+                Err(e) => ToolReply::failed(format!("remember failed: {e}")),
             };
         };
 
@@ -781,9 +797,9 @@ impl MemoryServer {
         // `ingest_episode`'s transaction open indefinitely.
         let total = 1 + episode.facts.len() + episode.entities.len() + episode.edges.len();
         if total > MAX_EPISODE_ITEMS {
-            return format!(
+            return ToolReply::failed(format!(
                 "remember failed: episode has {total} items, over the {MAX_EPISODE_ITEMS} max"
-            );
+            ));
         }
 
         // Every fact's confidence/attributes, and every edge's kind and
@@ -793,7 +809,7 @@ impl MemoryServer {
         let entity_count = episode.entities.len();
         let problems = validate_episode(&episode, fact_count, entity_count);
         if !problems.is_empty() {
-            return format!("remember failed: {}", problems.join("; "));
+            return ToolReply::failed(format!("remember failed: {}", problems.join("; ")));
         }
 
         // Every from/to is now known syntactically valid: either "fact:N" in
@@ -804,7 +820,10 @@ impl MemoryServer {
         {
             Ok(refs) => refs,
             Err(resolve_problems) => {
-                return format!("remember failed: {}", resolve_problems.join("; "));
+                return ToolReply::failed(format!(
+                    "remember failed: {}",
+                    resolve_problems.join("; ")
+                ));
             }
         };
 
@@ -814,7 +833,7 @@ impl MemoryServer {
         // 1+fact_count..1+fact_count+entity_count is episode.entities.
         let embedding = match self.embedder.embed(&args.content, TextKind::Document).await {
             Ok(v) => v,
-            Err(e) => return format!("embed failed: {e}"),
+            Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
         };
         let mut nodes = Vec::with_capacity(1 + fact_count + entity_count);
         // Cloned once and reused below: an episode's facts and entities
@@ -839,7 +858,7 @@ impl MemoryServer {
         for fact in episode.facts {
             let embedding = match self.embedder.embed(&fact.content, TextKind::Document).await {
                 Ok(v) => v,
-                Err(e) => return format!("embed failed: {e}"),
+                Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
             };
             let node = NewNode::now(fact.kind, fact.label, fact.content)
                 .with_embedding(embedding)
@@ -950,9 +969,9 @@ impl MemoryServer {
                     }
                 }
 
-                lines.join("\n")
+                ToolReply::ok(lines.join("\n"))
             }
-            Err(e) => format!("remember failed: {e}"),
+            Err(e) => ToolReply::failed(format!("remember failed: {e}")),
         }
     }
 

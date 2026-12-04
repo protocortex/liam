@@ -164,3 +164,66 @@ async fn the_feedback_tool_says_when_tiering_is_off() {
         "feedback failed: tiering is not enabled, so verdicts are not kept"
     );
 }
+
+/// Makes every node insert fail the way a full disk does.
+async fn fail_node_inserts_like_a_full_disk(db_path: &str) {
+    use liam_store::{Backend, DefaultBackend};
+
+    let raw = DefaultBackend::open(db_path, 1)
+        .await
+        .expect("open a second connection to the same file");
+    raw.execute_batch(
+        "CREATE TRIGGER full_disk BEFORE INSERT ON nodes \
+         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+    )
+    .await
+    .expect("install the failing trigger");
+}
+
+fn plain_remember_args() -> RememberArgs {
+    RememberArgs {
+        kind: "fact".to_string(),
+        label: "label".to_string(),
+        content: "content".to_string(),
+        scope: None,
+        subject: None,
+        attributes: None,
+        valid_from: None,
+        confidence: None,
+        episode: None,
+    }
+}
+
+#[tokio::test]
+async fn remember_sets_is_error_when_the_store_write_fails() {
+    // Arrange
+    let db_path = temp_db_path();
+    let db_path_str = db_path.to_str().expect("temp path is valid utf-8");
+    let store = DefaultGraph::open(db_path_str, GraphConfig::new(DIMS))
+        .await
+        .expect("open file-backed store");
+    let server = MemoryServer::new(Arc::new(store), Arc::new(MockEmbedder::new(DIMS)), 30);
+    fail_node_inserts_like_a_full_disk(db_path_str).await;
+
+    // Act
+    let result = server
+        .remember_tool(Parameters(plain_remember_args()))
+        .await;
+
+    // Assert
+    assert_eq!(result.is_error, Some(true));
+}
+
+#[tokio::test]
+async fn remember_leaves_is_error_false_when_the_write_succeeds() {
+    // Arrange
+    let server = server_over(Arc::new(MockEmbedder::new(DIMS))).await;
+
+    // Act
+    let result = server
+        .remember_tool(Parameters(plain_remember_args()))
+        .await;
+
+    // Assert
+    assert_eq!(result.is_error, Some(false));
+}
