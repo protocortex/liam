@@ -125,6 +125,27 @@ pub fn load(path: &Path) -> anyhow::Result<TierHistory> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_history_that_cannot_be_read_or_saved_is_an_error_naming_the_path() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let a_directory_not_a_file = dir.path().to_path_buf();
+        let under_a_missing_directory = dir.path().join("absent").join("history.json");
+
+        // Act
+        let unreadable = load(&a_directory_not_a_file);
+        let unsaved = save(&under_a_missing_directory, &TierHistory::default());
+
+        // Assert
+        let read_error = format!("{:#}", unreadable.unwrap_err());
+        assert!(read_error.contains("could not be read"), "{read_error}");
+        let save_error = format!("{:#}", unsaved.unwrap_err());
+        assert!(
+            save_error.contains("could not save the tier history"),
+            "{save_error}"
+        );
+    }
+
     const COOLDOWN_RUNS: u32 = 3;
 
     fn keys(names: &[&str]) -> Vec<String> {

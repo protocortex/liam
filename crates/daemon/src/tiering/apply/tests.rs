@@ -352,6 +352,31 @@ async fn a_run_already_past_its_deadline_moves_nothing() {
 }
 
 #[tokio::test]
+async fn a_run_already_past_its_deadline_promotes_nothing() {
+    // Arrange
+    let fixture = fixture().await;
+    let (_, lineage) = add(&fixture.store, "a", 0b01).await;
+    demoted(&fixture.store, &lineage).await;
+    let embedder = CountingEmbedder::new(ScriptedEmbedder::new(
+        DIMS,
+        &[(&text_of("a"), signed(0b01, DIMS))],
+    ));
+    let deadline = Instant::now();
+
+    // Act
+    let report = apply_moves(
+        &plan(vec![planned(&lineage, Tier::Hot)], vec![]),
+        &deps(&fixture, &embedder, deadline),
+    )
+    .await;
+
+    // Assert
+    assert!(report.deadline_hit);
+    assert_eq!(report.promoted, 0);
+    assert_eq!(fixture.store.tier_of(&lineage).await.unwrap(), Tier::Cold);
+}
+
+#[tokio::test]
 async fn low_memory_stops_the_promotions_before_the_first_embedding() {
     // Arrange
     let fixture = fixture().await;

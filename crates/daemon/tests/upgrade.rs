@@ -513,6 +513,43 @@ async fn an_empty_store_has_nothing_to_upgrade() {
 }
 
 #[tokio::test]
+async fn a_config_that_cannot_be_read_stops_the_upgrade_and_names_the_file() {
+    // Arrange: the config path is a directory, which reads as an I/O error
+    let rig = Rig::new(0, KEYCHAIN_SOURCE).await;
+    std::fs::remove_file(&rig.store.config_path).unwrap();
+    std::fs::create_dir(&rig.store.config_path).unwrap();
+
+    // Act
+    let error = rig.upgrade().await.unwrap_err();
+
+    // Assert
+    let message = format!("{error:#}");
+    assert!(message.contains("reading"), "{message}");
+    assert!(
+        message.contains(&rig.store.config_path.display().to_string()),
+        "{message}"
+    );
+    assert!(noted(&rig.events).is_empty());
+}
+
+#[tokio::test]
+async fn a_config_that_is_not_toml_stops_the_upgrade_before_any_change() {
+    // Arrange
+    let rig = Rig::new(0, KEYCHAIN_SOURCE).await;
+    std::fs::write(&rig.store.config_path, "this = is = not toml").unwrap();
+
+    // Act
+    let error = rig.upgrade().await.unwrap_err();
+
+    // Assert
+    assert!(
+        format!("{error:#}").contains("is not valid TOML"),
+        "{error:#}"
+    );
+    assert!(noted(&rig.events).is_empty());
+}
+
+#[tokio::test]
 async fn an_empty_store_with_an_old_config_only_has_its_config_migrated() {
     // Arrange
     let rig = Rig::with_nodes(0).await;

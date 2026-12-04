@@ -830,3 +830,42 @@ async fn require_open(tx: &mut dyn BackendTx, id: &str) -> Result<()> {
         false => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VECTOR: [f32; 3] = [0.5, -1.0, 2.0];
+
+    #[test]
+    fn a_vector_round_trips_through_its_bytes() {
+        // Arrange
+        let bytes = encode_vector(&VECTOR);
+
+        // Act
+        let decoded = decode_vector(&bytes, VECTOR.len()).unwrap();
+
+        // Assert
+        assert_eq!(decoded, VECTOR);
+    }
+
+    #[test]
+    fn bytes_of_the_wrong_width_are_a_dimension_error_not_a_vector() {
+        // Arrange
+        let bytes = encode_vector(&VECTOR);
+        let mut ragged = bytes.clone();
+        ragged.push(0);
+
+        // Act
+        let too_few = decode_vector(&bytes, VECTOR.len() + 1);
+        let ragged_tail = decode_vector(&ragged, VECTOR.len());
+
+        // Assert
+        for result in [too_few, ragged_tail] {
+            assert!(
+                matches!(result, Err(Error::Dimension { expected, got }) if expected >= got),
+                "{result:?}"
+            );
+        }
+    }
+}
