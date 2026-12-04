@@ -1,8 +1,13 @@
-# Expected `passed` counts for the ignored eval tests, read by the macOS arm64
-# job in .github/workflows/model-tests.yml. A count that differs fails the job,
-# because `cargo test` exits 0 when a filter matches fewer tests than named.
-# Update a value in the same change that adds or removes a named test.
+# Expected `passed` counts for the ignored eval tests, read by the arctic jobs
+# in .github/workflows/model-tests.yml through ci/check-count.sh. A count that
+# differs fails the job, because `cargo test` exits 0 when a filter matches
+# fewer tests than named. Update a value in the same change that adds or
+# removes a named test.
 
 [expected_passed.macos_arm64]
+arctic_lib = 5
+arctic_bin = 5
+
+[expected_passed.linux_x86_64]
 arctic_lib = 5
 arctic_bin = 5
