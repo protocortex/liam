@@ -11,3 +11,7 @@ arctic_bin = 5
 [expected_passed.linux_x86_64]
 arctic_lib = 5
 arctic_bin = 5
+
+[expected_passed.linux_arm64]
+arctic_lib = 5
+arctic_bin = 5
