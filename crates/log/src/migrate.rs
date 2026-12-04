@@ -177,6 +177,20 @@ pub fn seal_log(
     Ok(report)
 }
 
+/// Whether any record of the log in `dir` is sealed. It reads the files as
+/// they are, so it needs no key.
+pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
+    for partition in partitions(dir)? {
+        let sealed = read_events(&partition)?
+            .iter()
+            .any(|event| matches!(event.payload, crate::event::LogPayload::Sealed(_)));
+        if sealed {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn partitions(dir: &Path) -> Result<Vec<Partition>, MigrateError> {
     let mut by_sequence = std::collections::BTreeMap::new();
     for (sequence, path) in segment_paths(dir)? {

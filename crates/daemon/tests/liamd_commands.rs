@@ -48,7 +48,8 @@ impl Scratch {
             dir.path().join("liam.toml"),
             format!(
                 "embedding_dims = 8\ndatabase_path = \"{0}/liam.db\"\n\
-                 socket_path = \"{0}/{SOCKET_NAME}\"\nlog_filter = \"info\"\nlog_file = \"\"\n{extra}",
+                 socket_path = \"{0}/{SOCKET_NAME}\"\nlog_filter = \"info\"\nlog_file = \"\"\n\
+                 [encryption]\nmaster_key = \"file\"\nkey_file = \"{0}/master.key\"\n{extra}",
                 dir.path().display()
             ),
         )
@@ -271,24 +272,6 @@ fn delete_status_with_no_jobs_says_so_and_exits_zero() {
     // Assert
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout).trim(), "no delete jobs");
-}
-
-#[test]
-fn encrypt_log_without_a_master_key_is_refused() {
-    // Arrange
-    let scratch = Scratch::new();
-
-    // Act
-    let output = scratch.run(&["encrypt-log"]);
-
-    // Assert
-    assert_eq!(output.status.code(), Some(FAILURE_EXIT));
-    assert!(
-        text(&output.stderr)
-            .contains("encrypt-log needs [encryption] master_key in the configuration"),
-        "{}",
-        text(&output.stderr)
-    );
 }
 
 #[test]
@@ -529,16 +512,26 @@ fn a_client_behind_the_proxy_can_list_the_daemons_tools() {
 fn a_config_file_that_does_not_exist_is_said_to_mean_mock_models() {
     // Arrange
     let scratch = Scratch::new();
+    // Built-in defaults would seal the log under the real keychain, so the log
+    // directory holds a stray file: the start is refused before any key is
+    // read, and no run of this test can open the real keychain.
+    let log_dir = scratch.path().join(".liam").join("liam.log");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(log_dir.join("stray"), b"not a log").unwrap();
 
     // Act
     let output = scratch.run_command(scratch.liamd_with_config("absent.toml", &[]));
 
     // Assert
     let stderr = text(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("not an event log"), "{stderr}");
+    let logged = std::fs::read_to_string(scratch.path().join(".liam").join("liamd.log"))
+        .expect("the default log file");
+    assert!(logged.contains("no config file at"), "{logged}");
     assert!(
-        stderr.contains("no config file at")
-            && stderr.contains("so the built-in defaults are used with mock models"),
-        "{stderr}"
+        logged.contains("so the built-in defaults are used with mock models"),
+        "{logged}"
     );
 }
 

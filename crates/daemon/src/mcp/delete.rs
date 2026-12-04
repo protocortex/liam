@@ -13,8 +13,8 @@ use crate::deletion::{DeleteError, DeleteTarget, ScanError};
 
 const NOTHING_MATCHES: &str = "nothing in memory matches the target";
 const NEEDS_ONE_TARGET: &str = "give either a subject or an event_id, not both and not neither";
-const NO_PREVIEW: &str = "the log has no key registry, so nothing in it can be deleted by key; \
-                          configure [encryption] first";
+const NO_PREVIEW: &str = "the log is plaintext, so nothing in it can be deleted by key; \
+                          encrypt it first with `liamd encrypt-log`";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DeleteArgs {

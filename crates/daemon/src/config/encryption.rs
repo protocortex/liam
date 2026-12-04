@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `[encryption]` section: which master key wraps the log's data keys.
-//! Unset keeps a plaintext log.
+//! Every log is encrypted. The section only chooses where the key lives.
 
 use serde::Deserialize;
 #[cfg(test)]
@@ -21,17 +21,28 @@ pub enum MasterKeySource {
 #[cfg_attr(test, derive(Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EncryptionConfig {
-    /// Setting this turns on sealing for new log events. Unset keeps the log
-    /// in plaintext, as before.
+    /// Where the master key lives. Unset uses the macOS login keychain on
+    /// macOS and a key file elsewhere. A log that predates encryption and
+    /// holds plaintext stays plaintext until this is set, and then only new
+    /// events are sealed: `liamd encrypt-log` seals the rest.
     pub master_key: Option<MasterKeySource>,
-    /// The key file for `master_key = "file"`. Kept off by the keychain.
+    /// The key file for `master_key = "file"`. Unset uses `~/.liam/master.key`
+    /// where the default source is a file. Not allowed with the keychain.
     pub key_file: Option<String>,
 }
 
+impl MasterKeySource {
+    /// The login keychain where macOS has one, else a key file.
+    #[cfg(target_os = "macos")]
+    pub const PLATFORM_DEFAULT: Self = Self::Keychain;
+    #[cfg(not(target_os = "macos"))]
+    pub const PLATFORM_DEFAULT: Self = Self::File;
+}
+
 impl EncryptionConfig {
-    /// Whether new log events are sealed.
-    pub fn enabled(&self) -> bool {
-        self.master_key.is_some()
+    /// The source in use: the one chosen, else the platform default.
+    pub fn source(&self) -> MasterKeySource {
+        self.master_key.unwrap_or(MasterKeySource::PLATFORM_DEFAULT)
     }
 
     /// Expands `~` in `key_file` once, so every reader sees the same path.
@@ -87,13 +98,16 @@ mod tests {
     }
 
     #[test]
-    fn a_config_without_the_section_keeps_the_log_plaintext() {
+    fn a_config_without_the_section_uses_the_platform_default_source() {
         // Act
         let config = load("[gc]\n").unwrap();
 
         // Assert
         assert_eq!(config.encryption, EncryptionConfig::default());
-        assert!(!config.encryption.enabled());
+        assert_eq!(
+            config.encryption.source(),
+            MasterKeySource::PLATFORM_DEFAULT
+        );
     }
 
     #[test]
@@ -108,7 +122,7 @@ mod tests {
             keychain.encryption.master_key,
             Some(MasterKeySource::Keychain)
         );
-        assert!(keychain.encryption.enabled());
+        assert_eq!(keychain.encryption.source(), MasterKeySource::Keychain);
         assert_eq!(file.encryption.master_key, Some(MasterKeySource::File));
         assert_eq!(file.encryption.key_file.as_deref(), Some("/keys/master"));
     }

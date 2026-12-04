@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use async_trait::async_trait;
 use clap::{Args, Parser, Subcommand};
+use liam_log::crypto::KeychainItems;
 use liam_log::wal::{WalConfig, MANIFEST_NAME, PARQUET_EXTENSION, SEGMENT_EXTENSION};
 use liam_log::LogWriter;
 use liam_store::{
@@ -78,6 +79,30 @@ enum Command {
     /// Print the on-disk size of the database, the log's WAL segments, its
     /// compacted segments and the archive. Works while a daemon runs.
     Stats(StatsArgs),
+    /// Manage the master key that encrypts the log.
+    Key(KeyArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct KeyArgs {
+    #[command(subcommand)]
+    command: KeyCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum KeyCommand {
+    /// Write a recovery copy of the master key to a new file, readable by its
+    /// owner only. Without the key the encrypted log cannot be read, so keep
+    /// the copy somewhere safe and apart from the store. Refuses to replace an
+    /// existing file and never makes a key.
+    Export(KeyExportArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct KeyExportArgs {
+    /// The file to write. It must not exist.
+    #[arg(value_name = "PATH")]
+    path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -195,6 +220,14 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Stats(args) => stats(&args, &config, &mut std::io::stdout()),
+        Command::Key(KeyArgs {
+            command: KeyCommand::Export(args),
+        }) => key_export(
+            &args,
+            &config,
+            &event_log::system_keychain(),
+            &mut std::io::stdout(),
+        ),
         Command::Eval(EvalArgs {
             command: EvalCommand::Retrieval(args),
         }) => {
@@ -225,6 +258,25 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Runs `liam key export`: writes the recovery copy and says where it is and
+/// that the key is the only way back into the log.
+fn key_export(
+    args: &KeyExportArgs,
+    config: &Config,
+    keychain: &Arc<dyn KeychainItems>,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let dest = expand_home("path", &args.path)?;
+    tracing::debug!("key export: writing the recovery copy");
+    event_log::export_master_key(&config.encryption, keychain, &dest)?;
+    writeln!(out, "wrote the recovery key to {}", dest.display())?;
+    writeln!(
+        out,
+        "keep it safe and apart from the store: without it the encrypted log cannot be read"
+    )?;
+    Ok(())
 }
 
 const SQLITE_WAL_SUFFIX: &str = "-wal";
@@ -791,6 +843,55 @@ mod tests {
             parse(&["liam", "fetch-models"]).command,
             Command::FetchModels
         );
+    }
+
+    #[test]
+    fn key_export_takes_one_path() {
+        assert_eq!(
+            parse(&["liam", "key", "export", "/tmp/recovery.key"]).command,
+            Command::Key(KeyArgs {
+                command: KeyCommand::Export(KeyExportArgs {
+                    path: PathBuf::from("/tmp/recovery.key")
+                })
+            })
+        );
+    }
+
+    #[test]
+    fn key_export_writes_an_owner_only_copy_and_says_where() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("master.key");
+        liam_log::crypto::FileMaster::generate(&key_file).unwrap();
+        let mut config = Config::default();
+        config.encryption.master_key = Some(liam_daemon::config::MasterKeySource::File);
+        config.encryption.key_file = Some(key_file.to_str().unwrap().to_owned());
+        let keychain: Arc<dyn KeychainItems> =
+            Arc::new(liam_log::crypto::MemoryKeychain::default());
+        let recovery = dir.path().join("recovery.key");
+        let args = KeyExportArgs {
+            path: recovery.clone(),
+        };
+        let mut out = Vec::new();
+
+        // Act
+        key_export(&args, &config, &keychain, &mut out).unwrap();
+        let again = key_export(&args, &config, &keychain, &mut Vec::new());
+
+        // Assert
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            std::fs::read(&key_file).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&recovery).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(recovery.to_str().unwrap()), "{text}");
+        assert!(again.is_err(), "an existing file must not be replaced");
     }
 
     fn retrieval_args(cli: Cli) -> RetrievalArgs {

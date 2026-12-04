@@ -300,3 +300,17 @@ async fn a_duplicate_pointer_keeps_its_target_and_loses_its_header_hash() {
     assert_eq!(events[1].1.payload, duplicate.payload);
     assert!(matches!(events[0].1.payload, LogPayload::Sealed(_)));
 }
+
+#[tokio::test]
+async fn a_log_is_said_to_hold_sealed_records_only_once_one_is_sealed() {
+    // Arrange
+    let fixture = plaintext_log().await;
+    let before = holds_sealed_records(fixture.dir.path()).unwrap();
+
+    // Act
+    run(&fixture, &NoFault).unwrap();
+
+    // Assert
+    assert!(!before);
+    assert!(holds_sealed_records(fixture.dir.path()).unwrap());
+}

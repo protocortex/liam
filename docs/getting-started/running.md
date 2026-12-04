@@ -55,7 +55,7 @@ already listening, and replaces the socket only when it is stale.
 ## Where LIAM keeps its files
 
 The state lives under `~/.liam`: the database, the event log, the socket and the
-model cache. Memory is stored in plain text unless `[encryption]` is on, so
+model cache. The event log is encrypted, but the database is not, so
 `liamd` and the `liam` command set the process umask to 077 as their first step,
 and create their directories as owner-only (0700) and their files as owner-only
 (0600) whatever the umask was. That includes the database, which the store
