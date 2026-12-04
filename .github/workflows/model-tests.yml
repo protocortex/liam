@@ -20,6 +20,8 @@ on:
     paths:
       - 'crates/model/**'
       - 'crates/daemon/src/models.rs'
+      - 'crates/store/src/graph/rebuild.rs'
+      - 'crates/store/src/graph/tests/rebuild_time.rs'
       - 'crates/daemon/src/tool_eval.rs'
       - 'crates/daemon/src/recall_bench.rs'
       - 'crates/daemon/src/recall_bench/**'
@@ -151,6 +153,28 @@ jobs:
             ci/check-rss.sh linux_x86_64 100000 "rss-100k-$run.log"
           done
 
+      - name: Rebuild time
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'eval-measure rebuild_1k_secs 5.0' > "$RUNNER_TEMP/fake-time.log"
+          if ci/check-ceiling.sh linux_x86_64 rebuild_1k_secs "$RUNNER_TEMP/fake-time.log" 1.0; then
+            echo "the ceiling check accepted a value above its ceiling" >&2
+            exit 1
+          fi
+
+          # Replays a log of 1k, 10k and 100k nodes. The three tests run one at
+          # a time so they do not compete for the disk.
+          cargo test --release -p liam-store --lib -- --ignored --exact \
+            graph::tests::rebuild_time::rebuild_time_1k \
+            graph::tests::rebuild_time::rebuild_time_10k \
+            graph::tests::rebuild_time::rebuild_time_100k \
+            --nocapture --test-threads=1 2>&1 | tee rebuild.log
+          ci/check-count.sh linux_x86_64 rebuild_time rebuild.log
+          for name in rebuild_1k_secs rebuild_10k_secs rebuild_100k_secs; do
+            ci/check-ceiling.sh linux_x86_64 "$name" rebuild.log
+          done
+
   # macOS arm64: the arctic embedder group again, to catch an Apple Silicon
   # only break. Expected counts come from ci/eval-ceilings.toml, checked by
   # ci/check-count.sh like the other arctic legs. macOS minutes cost about ten
@@ -250,6 +274,28 @@ jobs:
             ci/check-rss.sh macos_arm64 100000 "rss-100k-$run.log"
           done
 
+      - name: Rebuild time
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'eval-measure rebuild_1k_secs 5.0' > "$RUNNER_TEMP/fake-time.log"
+          if ci/check-ceiling.sh macos_arm64 rebuild_1k_secs "$RUNNER_TEMP/fake-time.log" 1.0; then
+            echo "the ceiling check accepted a value above its ceiling" >&2
+            exit 1
+          fi
+
+          # Replays a log of 1k, 10k and 100k nodes. The three tests run one at
+          # a time so they do not compete for the disk.
+          cargo test --release -p liam-store --lib -- --ignored --exact \
+            graph::tests::rebuild_time::rebuild_time_1k \
+            graph::tests::rebuild_time::rebuild_time_10k \
+            graph::tests::rebuild_time::rebuild_time_100k \
+            --nocapture --test-threads=1 2>&1 | tee rebuild.log
+          ci/check-count.sh macos_arm64 rebuild_time rebuild.log
+          for name in rebuild_1k_secs rebuild_10k_secs rebuild_100k_secs; do
+            ci/check-ceiling.sh macos_arm64 "$name" rebuild.log
+          done
+
   # Linux arm64: the arctic embedder group again, to catch an aarch64 only
   # break such as a dependency that does not build or link there. Expected
   # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
@@ -347,6 +393,28 @@ jobs:
               retrieval_eval::rss_eval::rss_at_100k \
               --nocapture 2>&1 | tee "rss-100k-$run.log"
             ci/check-rss.sh linux_arm64 100000 "rss-100k-$run.log"
+          done
+
+      - name: Rebuild time
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'eval-measure rebuild_1k_secs 5.0' > "$RUNNER_TEMP/fake-time.log"
+          if ci/check-ceiling.sh linux_arm64 rebuild_1k_secs "$RUNNER_TEMP/fake-time.log" 1.0; then
+            echo "the ceiling check accepted a value above its ceiling" >&2
+            exit 1
+          fi
+
+          # Replays a log of 1k, 10k and 100k nodes. The three tests run one at
+          # a time so they do not compete for the disk.
+          cargo test --release -p liam-store --lib -- --ignored --exact \
+            graph::tests::rebuild_time::rebuild_time_1k \
+            graph::tests::rebuild_time::rebuild_time_10k \
+            graph::tests::rebuild_time::rebuild_time_100k \
+            --nocapture --test-threads=1 2>&1 | tee rebuild.log
+          ci/check-count.sh linux_arm64 rebuild_time rebuild.log
+          for name in rebuild_1k_secs rebuild_10k_secs rebuild_100k_secs; do
+            ci/check-ceiling.sh linux_arm64 "$name" rebuild.log
           done
 
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
