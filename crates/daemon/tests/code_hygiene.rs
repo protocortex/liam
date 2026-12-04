@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 //! Source hygiene checks over the whole `crates/` tree: no comment cites a
 //! plan work unit, none describes the removed generation model, and every
 //! workspace dependency is inherited by at least one crate.
