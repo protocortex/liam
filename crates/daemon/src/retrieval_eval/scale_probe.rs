@@ -40,10 +40,10 @@ const BYTES_PER_F32: usize = 4;
 const MS_PER_SEC: f64 = 1_000.0;
 
 /// Seed of the vector generator, so every run probes the same vectors.
-const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+pub(super) const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// xorshift64: enough randomness for a spread of unit vectors, no dependency.
-struct VectorSource(u64);
+pub(super) struct VectorSource(u64);
 
 impl VectorSource {
     fn next_u64(&mut self) -> u64 {
@@ -53,7 +53,7 @@ impl VectorSource {
         self.0
     }
 
-    fn unit_vector(&mut self, dims: usize) -> Vec<f32> {
+    pub(super) fn unit_vector(&mut self, dims: usize) -> Vec<f32> {
         let mut vector: Vec<f32> = (0..dims)
             .map(|_| (self.next_u64() as f64 / u64::MAX as f64 - 0.5) as f32)
             .collect();
@@ -86,7 +86,7 @@ async fn checkpoint(database: &Path) {
         .expect("checkpoint");
 }
 
-async fn filled_store(
+pub(super) async fn filled_store(
     database: &Path,
     dims: usize,
     size: usize,

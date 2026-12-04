@@ -125,6 +125,8 @@ mod golden_set;
 #[cfg(test)]
 mod multilingual;
 #[cfg(test)]
+mod rss_eval;
+#[cfg(test)]
 mod scale_probe;
 pub use embedder_bench::{run_embedder_bench, BenchReport};
 use golden_set::{CORPUS, QUESTIONS};

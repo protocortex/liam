@@ -112,6 +112,45 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh linux_x86_64 arctic_bin bin.log
 
+      - name: RSS check self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'rss_eval size=2000 idle_bytes=100 peak_bytes=200' > "$RUNNER_TEMP/rss.log"
+          ci/check-rss.sh linux_x86_64 2000 "$RUNNER_TEMP/rss.log" 100 200
+          if ci/check-rss.sh linux_x86_64 2000 "$RUNNER_TEMP/rss.log" 99 200; then
+            echo "the RSS check accepted an idle value above its ceiling" >&2
+            exit 1
+          fi
+          if ci/check-rss.sh linux_x86_64 2000 "$RUNNER_TEMP/rss.log" 100 199; then
+            echo "the RSS check accepted a peak value above its ceiling" >&2
+            exit 1
+          fi
+      # Peak RSS is a process high-water mark, so each of the three runs is its
+      # own process. The ceiling is the highest of three runs plus 10 percent.
+      - name: RSS at 2k
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+              retrieval_eval::rss_eval::rss_at_2k \
+              --nocapture 2>&1 | tee "rss-2k-$run.log"
+            ci/check-rss.sh linux_x86_64 2000 "rss-2k-$run.log"
+          done
+      # The 100k case takes minutes, so a pull request skips it.
+      - name: RSS at 100k
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+              retrieval_eval::rss_eval::rss_at_100k \
+              --nocapture 2>&1 | tee "rss-100k-$run.log"
+            ci/check-rss.sh linux_x86_64 100000 "rss-100k-$run.log"
+          done
+
   # macOS arm64: the arctic embedder group again, to catch an Apple Silicon
   # only break. Expected counts come from ci/eval-ceilings.toml, checked by
   # ci/check-count.sh like the other arctic legs. macOS minutes cost about ten
@@ -172,6 +211,45 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh macos_arm64 arctic_bin bin.log
 
+      - name: RSS check self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'rss_eval size=2000 idle_bytes=100 peak_bytes=200' > "$RUNNER_TEMP/rss.log"
+          ci/check-rss.sh macos_arm64 2000 "$RUNNER_TEMP/rss.log" 100 200
+          if ci/check-rss.sh macos_arm64 2000 "$RUNNER_TEMP/rss.log" 99 200; then
+            echo "the RSS check accepted an idle value above its ceiling" >&2
+            exit 1
+          fi
+          if ci/check-rss.sh macos_arm64 2000 "$RUNNER_TEMP/rss.log" 100 199; then
+            echo "the RSS check accepted a peak value above its ceiling" >&2
+            exit 1
+          fi
+      # Peak RSS is a process high-water mark, so each of the three runs is its
+      # own process. The ceiling is the highest of three runs plus 10 percent.
+      - name: RSS at 2k
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+              retrieval_eval::rss_eval::rss_at_2k \
+              --nocapture 2>&1 | tee "rss-2k-$run.log"
+            ci/check-rss.sh macos_arm64 2000 "rss-2k-$run.log"
+          done
+      # The 100k case takes minutes, so a pull request skips it.
+      - name: RSS at 100k
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+              retrieval_eval::rss_eval::rss_at_100k \
+              --nocapture 2>&1 | tee "rss-100k-$run.log"
+            ci/check-rss.sh macos_arm64 100000 "rss-100k-$run.log"
+          done
+
   # Linux arm64: the arctic embedder group again, to catch an aarch64 only
   # break such as a dependency that does not build or link there. Expected
   # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
@@ -231,6 +309,45 @@ jobs:
             tool_eval::embedder_ranking_regression::recall_dog_k8 \
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh linux_arm64 arctic_bin bin.log
+
+      - name: RSS check self-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'rss_eval size=2000 idle_bytes=100 peak_bytes=200' > "$RUNNER_TEMP/rss.log"
+          ci/check-rss.sh linux_arm64 2000 "$RUNNER_TEMP/rss.log" 100 200
+          if ci/check-rss.sh linux_arm64 2000 "$RUNNER_TEMP/rss.log" 99 200; then
+            echo "the RSS check accepted an idle value above its ceiling" >&2
+            exit 1
+          fi
+          if ci/check-rss.sh linux_arm64 2000 "$RUNNER_TEMP/rss.log" 100 199; then
+            echo "the RSS check accepted a peak value above its ceiling" >&2
+            exit 1
+          fi
+      # Peak RSS is a process high-water mark, so each of the three runs is its
+      # own process. The ceiling is the highest of three runs plus 10 percent.
+      - name: RSS at 2k
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+              retrieval_eval::rss_eval::rss_at_2k \
+              --nocapture 2>&1 | tee "rss-2k-$run.log"
+            ci/check-rss.sh linux_arm64 2000 "rss-2k-$run.log"
+          done
+      # The 100k case takes minutes, so a pull request skips it.
+      - name: RSS at 100k
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for run in 1 2 3; do
+            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+              retrieval_eval::rss_eval::rss_at_100k \
+              --nocapture 2>&1 | tee "rss-100k-$run.log"
+            ci/check-rss.sh linux_arm64 100000 "rss-100k-$run.log"
+          done
 
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:
