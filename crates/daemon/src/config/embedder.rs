@@ -76,6 +76,10 @@ mod tests {
         "sentence-transformers/all-MiniLM-L6-v2",
     ];
 
+    const CEILINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/eval-ceilings.toml");
+    const CONFIG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/config");
+    const SAMPLE_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../liam.toml");
+
     fn load(toml: &str) -> anyhow::Result<Config> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("liam.toml");
@@ -168,5 +172,61 @@ mod tests {
         // Assert
         assert_eq!(loaded.embedder.removed_device_warning(), None);
         assert_eq!(Config::default().embedder.removed_device_warning(), None);
+    }
+
+    #[test]
+    fn the_hash_in_the_ceilings_file_matches_the_pinned_model_file() {
+        // Arrange
+        let ceilings: toml::Table =
+            toml::from_str(&std::fs::read_to_string(CEILINGS_PATH).unwrap()).unwrap();
+
+        // Act
+        let recorded = ceilings["model"]["arctic_sha256"].as_str().unwrap();
+
+        // Assert
+        assert_eq!(recorded, liam_model::ARCTIC_EMBED_M_V2.onnx.sha256);
+    }
+
+    #[test]
+    fn no_embedder_enable_flag_exists_in_the_config_code_or_the_sample_config() {
+        // Arrange
+        let mut files: Vec<_> = std::fs::read_dir(CONFIG_DIR)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.push(std::path::PathBuf::from(SAMPLE_CONFIG));
+        files.push(std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/config.rs"
+        )));
+
+        // Built from parts so this test's own source never matches.
+        let needles = [
+            ["embedder", "_enabled"].concat(),
+            ["enable", "_embedder"].concat(),
+        ];
+
+        // Act
+        let hits: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext == "rs" || ext == "toml")
+            })
+            .flat_map(|path| {
+                let text = std::fs::read_to_string(path).unwrap();
+                text.lines()
+                    .filter(|line| {
+                        let line = line.to_lowercase();
+                        needles.iter().any(|needle| line.contains(needle.as_str()))
+                            || (line.trim_start().starts_with("enabled") && line.contains("embed"))
+                    })
+                    .map(|line| format!("{}: {line}", path.display()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        // Assert
+        assert!(hits.is_empty(), "{hits:?}");
     }
 }

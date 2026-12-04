@@ -31,8 +31,11 @@
 
 pub mod config;
 pub mod consolidation;
+pub mod doctor;
 pub mod embedder_fingerprint;
+pub mod encrypt_log;
 pub mod event_log;
+pub mod health;
 pub mod models;
 pub mod recall;
 pub mod retrieval_eval;
@@ -41,3 +44,4 @@ pub mod store_open;
 pub mod storelock;
 pub mod system_ram;
 pub mod telemetry;
+pub mod upgrade;

@@ -35,14 +35,13 @@ unknown key fails loudly.
 | `consolidation.dedup_similarity_threshold` | `0.95` | Cosine similarity at or above which two nodes are linked as near-duplicates. Above `0` and at most `1`. |
 | `consolidation.probe_count` | `20` | Most probes drawn from the store to gate a run. From `1` to `1000`. |
 | `consolidation.snapshot_dir` | `<database stem>.snapshots` beside the database | Where runs keep their snapshots. `~` is expanded, and a relative path is taken from the database's directory. Must not be empty. |
-| `encryption.master_key` | unset | Seals new log events when set: `keychain` (the macOS login keychain) or `file`. Unset keeps a plaintext log. |
-| `encryption.key_file` | unset | The master key file for `master_key = "file"`. `~` is expanded. Only its owner may read it. |
+| `encryption.master_key` | unset | Where the master key lives: `keychain` (the macOS login keychain) or `file`. Unset means `keychain` on macOS and `file` elsewhere. The log is always encrypted, and there is no setting that turns it off. A plaintext log from v0.1 is not opened: run `liam upgrade` (see [Upgrading from v0.1](../operations/upgrading.md)). |
+| `encryption.key_file` | unset | The master key file for `master_key = "file"`. Unset uses `~/.liam/master.key` where `file` is the default. `~` is expanded. Only its owner may read it. Not allowed with `keychain`. |
 | `deletion.deadline_days` | `30` | Days a delete job has before it is reported as overdue. At least `1`. |
 | `deletion.secure_delete` | `true` | Zero the database pages a delete frees. |
 | `admin.producers` | empty | Producers that may call the `delete` and `consolidate` tools. Empty refuses everyone. |
-| `archive.enabled` | `false` | Move old closed log partitions to `archive.dir`. |
 | `archive.after_days` | `90` | Archive a closed partition once its newest event is this many days old. At least `1`. |
-| `archive.dir` | unset | Where archived partitions go. Required when `archive.enabled` is true, and must exist. |
+| `archive.dir` | `archive` | Where archived partitions go. Created on the first run. A relative path is taken from the database directory. |
 | `archive.zstd_level` | `3` | The zstd level of an archived copy, from `1` to `22`. |
 | `metrics.enabled` | `true` | Keep metrics and raise alerts. `false` exposes no readings. |
 | `metrics.sink` | `memory` | `memory`, or `log` to also log each active alert at error level. |
@@ -81,3 +80,8 @@ These tuning keys of the old model extractor were removed too, but an old line f
 The store runs in WAL mode, so libSQL keeps `liam.db-wal` and `liam.db-shm` next
 to the database. Anything that copies or backs up the store by path needs all
 three: the `.db` file alone can be missing recently committed data.
+
+Tiering (`tiering.enabled`) is the one feature that is off by default. It lowers
+multilingual recall: with half the memories demoted, the mean multilingual
+nDCG@10 falls to about 0.75 from a baseline of 0.95. See [Tiering](../concepts/tiering.md)
+for every `tiering.*` key.

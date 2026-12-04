@@ -186,7 +186,7 @@ pub(crate) mod test_support {
     use liam_log::dedup::{BloomConfig, HashBloom};
     use liam_log::event::{LogEvent, LogPayload, NodeRow, CURRENT_SCHEMA_VERSION};
     use liam_log::hash::node_row_hash;
-    use liam_log::reader::{LogReader, LogStream, ReaderError, SequentialScanReader};
+    use liam_log::reader::{LogReader, LogStream, ReaderError};
     use liam_log::wal::{SystemClock, WalConfig, WalError, WalWriter};
     use liam_log::{LogOffset, LogWriter};
     use liam_store::{EventLog, GraphConfig, PoisonHook, SharedLog, FOREVER};
@@ -216,7 +216,16 @@ pub(crate) mod test_support {
             ..Config::default()
         };
         config.log.dir = Some(log_dir_in(dir).to_str().unwrap().to_string());
+        config.encryption = test_encryption(dir);
         config
+    }
+
+    /// A key file inside `dir`, so no test reaches the real keychain.
+    pub(crate) fn test_encryption(dir: &Path) -> crate::config::EncryptionConfig {
+        crate::config::EncryptionConfig {
+            master_key: Some(crate::config::MasterKeySource::File),
+            key_file: Some(dir.join("master.key").to_str().unwrap().to_string()),
+        }
     }
 
     pub(crate) fn log_dir_in(dir: &Path) -> PathBuf {
@@ -236,6 +245,16 @@ pub(crate) mod test_support {
     pub(crate) fn standalone_log(log_dir: &Path) -> SharedLog {
         let writer = event_log::open_writer(log_dir, WAL).expect("open the wal");
         event_log::shared_log(writer, log_dir, BloomConfig::default(), None, None)
+            .expect("open the log")
+    }
+
+    /// `standalone_log` with the log sealed under the key file `config_in` names,
+    /// the way the daemon writes it.
+    pub(crate) fn sealed_standalone_log(log_dir: &Path) -> SharedLog {
+        let writer = event_log::open_writer(log_dir, WAL).expect("open the wal");
+        let encryption = test_encryption(log_dir.parent().expect("a parent directory"));
+        let keys = event_log::open_key_registry(log_dir, &encryption).expect("open the registry");
+        event_log::shared_log(writer, log_dir, BloomConfig::default(), None, keys)
             .expect("open the log")
     }
 
@@ -387,6 +406,13 @@ pub(crate) mod test_support {
             schema_version: CURRENT_SCHEMA_VERSION,
             payload: LogPayload::NodeWrite(row),
         };
+        // Sealed once the log has a registry, as the daemon writes it.
+        let event = match logged_keys(log_dir) {
+            Some(keys) => liam_log::envelope::Sealer::new(keys)
+                .seal(&event, &liam_log::envelope::KeyHints::default())
+                .expect("seal the event"),
+            None => event,
+        };
         let mut writer = event_log::open_writer(log_dir, wal).expect("open the wal");
         writer.append(&event).expect("append the event");
     }
@@ -396,7 +422,33 @@ pub(crate) mod test_support {
         if !log_dir.exists() {
             return Vec::new();
         }
-        let reader = SequentialScanReader::local(log_dir).expect("open the reader");
+        scan_events(log_dir, logged_keys(log_dir).as_ref()).await
+    }
+
+    /// The registry of the log in `log_dir`, when it has one. The key file sits
+    /// beside the log dir, as `config_in` puts it.
+    pub(crate) fn logged_keys(log_dir: &Path) -> Option<Arc<liam_log::crypto::KeyRegistry>> {
+        log_dir
+            .join(liam_log::crypto::REGISTRY_FILE)
+            .is_file()
+            .then(|| {
+                let encryption = test_encryption(log_dir.parent().expect("a parent directory"));
+                event_log::open_key_registry(log_dir, &encryption)
+                    .expect("open the key registry")
+                    .expect("a registry")
+            })
+    }
+
+    /// Every event as the log file holds it, sealed records included.
+    pub(crate) async fn raw_logged_events(log_dir: &Path) -> Vec<LogEvent> {
+        scan_events(log_dir, None).await
+    }
+
+    async fn scan_events(
+        log_dir: &Path,
+        keys: Option<&Arc<liam_log::crypto::KeyRegistry>>,
+    ) -> Vec<LogEvent> {
+        let reader = event_log::log_reader(log_dir, keys).expect("open the reader");
         let mut stream = reader.scan(None);
         let mut events = Vec::new();
         while let Some(record) = stream.next().await {
@@ -553,28 +605,9 @@ mod tests {
         let second = started(&config, dir.path()).await.expect("restart");
 
         // Assert
-        let events = logged_events(&log_dir_in(dir.path())).await;
+        let events = raw_logged_events(&log_dir_in(dir.path())).await;
         assert!(matches!(events[0].payload, LogPayload::Sealed(_)));
         assert!(has_node(&second.store, id.as_str()).await);
-    }
-
-    #[tokio::test]
-    async fn a_log_with_a_key_registry_does_not_start_without_encryption_configured() {
-        // Arrange
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = config_in(dir.path());
-        config.encryption = crate::config::EncryptionConfig {
-            master_key: Some(crate::config::MasterKeySource::File),
-            key_file: Some(dir.path().join("master.key").to_str().unwrap().to_owned()),
-        };
-        drop(started(&config, dir.path()).await.expect("start"));
-
-        // Act
-        let result = started(&config_in(dir.path()), dir.path()).await;
-
-        // Assert
-        let error = result.err().expect("must refuse").to_string();
-        assert!(error.contains("master_key"), "{error}");
     }
 
     #[tokio::test]
@@ -616,6 +649,8 @@ mod tests {
         // never announced them to a compactor
         let dir = tempfile::tempdir().unwrap();
         let log_dir = log_dir_in(dir.path());
+        std::fs::create_dir_all(&log_dir).unwrap();
+        event_log::open_key_registry(&log_dir, &test_encryption(dir.path())).unwrap();
         append_unapplied_node_in(&log_dir, SEGMENT_PER_EVENT, "node-a", "alpha");
         append_unapplied_node_in(&log_dir, SEGMENT_PER_EVENT, "node-b", "beta");
         assert_eq!(
@@ -726,7 +761,7 @@ mod tests {
             let store = open_database(&config_in(dir.path()), &database_in(dir.path()))
                 .await
                 .unwrap()
-                .with_log(standalone_log(&log_dir))
+                .with_log(sealed_standalone_log(&log_dir))
                 .await
                 .unwrap();
             store

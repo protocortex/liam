@@ -10,7 +10,6 @@ mod exit_criteria;
 mod files;
 pub(crate) mod job;
 mod memory;
-mod migrate;
 mod preview;
 mod registry;
 mod scan;
@@ -25,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use liam_daemon::event_log;
+use liam_daemon::{encrypt_log, event_log};
 use liam_log::crypto::KeyRegistry;
 use liam_store::{DefaultGraph, SystemClock};
 
@@ -51,7 +50,13 @@ pub async fn encrypt_log(config: &Config) -> anyhow::Result<()> {
     let log_dir = resolve_log_dir(config, &database_path)?;
     let _lock = storelock::StoreLock::acquire(&database_path)
         .context("encrypt-log needs the store to itself: stop liamd, then rerun")?;
-    let report = migrate::encrypt_log(config, &database_path, &log_dir).await?;
+    let report = encrypt_log::encrypt_log(
+        config,
+        &database_path,
+        &log_dir,
+        &event_log::system_keychain(),
+    )
+    .await?;
     tracing::info!(
         partitions = report.partitions_rewritten,
         events = report.events_sealed,
@@ -128,7 +133,9 @@ mod tests {
 
     use super::*;
     use crate::config::{EncryptionConfig, MasterKeySource};
-    use crate::log_startup::test_support::{config_in, database_in, embedder, log_dir_in};
+    use crate::log_startup::test_support::{
+        config_in, database_in, embedder, log_dir_in, standalone_log,
+    };
     use crate::log_startup::{open_store_with_log, StartedStore};
     use crate::shutdown::Shutdown;
 
@@ -156,7 +163,12 @@ mod tests {
     /// A store written without encryption: two subjects, one note with none,
     /// and a feedback verdict that names the first subject's lineage.
     async fn plaintext_store(dir: &Path) -> Vec<NodeId> {
-        let started = start(&config_in(dir), dir).await;
+        let store = liam_daemon::store_open::open_database(&config_in(dir), &database_in(dir))
+            .await
+            .unwrap()
+            .with_log(standalone_log(&log_dir_in(dir)))
+            .await
+            .unwrap();
         let mut ids = Vec::new();
         for (label, subject) in [
             ("one", Some("alice")),
@@ -167,16 +179,10 @@ mod tests {
             if let Some(subject) = subject {
                 note = note.with_subject(subject);
             }
-            ids.push(started.store.insert(note).await.expect("insert"));
+            ids.push(store.insert(note).await.expect("insert"));
         }
-        let lineage = started
-            .store
-            .lineage_of(&ids[0])
-            .await
-            .unwrap()
-            .expect("a lineage");
-        started
-            .store
+        let lineage = store.lineage_of(&ids[0]).await.unwrap().expect("a lineage");
+        store
             .put_feedback_logged(&lineage, "client", true)
             .await
             .expect("feedback");
@@ -287,20 +293,6 @@ mod tests {
 
         // Assert
         assert_eq!(raw_events(dir.path()).await, sealed);
-    }
-
-    #[tokio::test]
-    async fn the_command_refuses_without_encryption_configured() {
-        // Arrange
-        let dir = tempfile::tempdir().unwrap();
-        plaintext_store(dir.path()).await;
-
-        // Act
-        let result = encrypt_log(&config_in(dir.path())).await;
-
-        // Assert
-        let error = format!("{:#}", result.expect_err("must refuse"));
-        assert!(error.contains("master_key"), "{error}");
     }
 
     #[tokio::test]
