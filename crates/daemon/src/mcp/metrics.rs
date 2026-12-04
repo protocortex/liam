@@ -7,6 +7,7 @@ use std::fmt::Write;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::reply::ToolReply;
 use super::MemoryServer;
 use crate::metrics::alerts::{Alert, Rule};
 use crate::metrics::sink::{Labels, MetricId, Reading, Snapshot};
@@ -24,9 +25,9 @@ pub struct MetricsArgs {
     pub limit: Option<usize>,
 }
 
-pub(super) async fn read(server: &MemoryServer, args: MetricsArgs) -> String {
+pub(super) async fn read(server: &MemoryServer, args: MetricsArgs) -> ToolReply {
     let Some(metrics) = &server.metrics else {
-        return format!("metrics failed: {NOT_ENABLED}");
+        return ToolReply::failed(format!("metrics failed: {NOT_ENABLED}"));
     };
     let filter = match args.metric.as_deref().map(|name| {
         MetricId::from_name(name).ok_or_else(|| {
@@ -38,11 +39,11 @@ pub(super) async fn read(server: &MemoryServer, args: MetricsArgs) -> String {
         })
     }) {
         Some(Ok(metric)) => Some(metric),
-        Some(Err(message)) => return message,
+        Some(Err(message)) => return ToolReply::failed(message),
         None => None,
     };
     let limit = args.limit.unwrap_or(MAX_LIMIT).min(MAX_LIMIT);
-    render(&metrics.snapshot().await, filter, limit)
+    ToolReply::ok(render(&metrics.snapshot().await, filter, limit))
 }
 
 fn render(snapshot: &Snapshot, filter: Option<MetricId>, limit: usize) -> String {
