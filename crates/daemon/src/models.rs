@@ -384,6 +384,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_archive_dir_resolves_a_relative_path_from_the_database() {
+        for (configured, expected) in [
+            ("archive", "/data/archive"),
+            ("/var/archive", "/var/archive"),
+        ] {
+            let dir = resolve_archive_dir(configured, Path::new("/data/work.db"));
+
+            assert_eq!(dir, PathBuf::from(expected), "configured {configured}");
+        }
+    }
+
     // ---- the log directory ----
 
     fn config_with_log_dir(log_dir: Option<&str>) -> Config {

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The disk sizing guide must keep the measured write rate it is built on.
+//! The disk sizing guide must keep the write rate it tells operators to plan for.
 
-const MEASURED_RATE: &str = "about 1 GB per 270,000 writes";
+const PLANNING_RATE: &str = "about 1 GB per 270,000 writes";
 
 #[test]
-fn disk_and_retention_doc_states_the_measured_write_rate() {
+fn disk_and_retention_doc_states_the_planning_write_rate() {
     // Arrange
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -15,5 +15,5 @@ fn disk_and_retention_doc_states_the_measured_write_rate() {
     let doc = std::fs::read_to_string(path).expect("the disk guide exists");
 
     // Assert
-    assert!(doc.contains(MEASURED_RATE), "missing: {MEASURED_RATE}");
+    assert!(doc.contains(PLANNING_RATE), "missing: {PLANNING_RATE}");
 }

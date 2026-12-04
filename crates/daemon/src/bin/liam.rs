@@ -1219,10 +1219,35 @@ mod tests {
         let database = blocker.join("liam.db");
 
         // Act
-        let result = stats(&stats_args(&database), &Config::default(), &mut Vec::new());
+        let error = stats(&stats_args(&database), &Config::default(), &mut Vec::new()).unwrap_err();
 
         // Assert
-        assert!(result.is_err());
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&database.display().to_string()),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn stats_fails_when_a_directory_cannot_be_listed() {
+        // Arrange: the archive dir is a regular file, so listing it fails
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let not_a_dir = dir.path().join("archive");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let mut config = Config::default();
+        config.archive.dir = Some(not_a_dir.to_str().unwrap().into());
+
+        // Act
+        let error = stats(&stats_args(&database), &config, &mut Vec::new()).unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&not_a_dir.display().to_string()),
+            "{message}"
+        );
     }
 
     #[test]

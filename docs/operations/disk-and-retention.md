@@ -11,9 +11,11 @@ Run `liam stats` to see how much disk a store uses. It prints four lines, each i
 
 A missing file or directory counts as zero, so the command succeeds on a store that has not written anything yet. It reads file sizes only, so it works while a daemon runs.
 
+`log` and `archive` count only the files directly in their directory. The `log_bytes` and `archive_bytes` metrics sum whole directories, including subdirectories and the partition manifest, so they can read higher.
+
 ## Growth
 
-The measured rate is about 1 GB per 270,000 writes. Use it to size the disk for a workload: 2.7 million writes need roughly 10 GB before archiving.
+Plan for about 1 GB per 270,000 writes. No recorded benchmark backs this figure, so check it against `liam stats` on your own workload. At that rate, 2.7 million writes need roughly 10 GB before archiving.
 
 ## Retention
 

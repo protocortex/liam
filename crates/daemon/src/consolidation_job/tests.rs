@@ -1092,3 +1092,33 @@ async fn consolidate_is_busy_while_an_archive_run_is_in_progress() {
     assert!(refused.contains("already in progress"), "{refused}");
     assert!(archived.is_ok(), "{archived:?}");
 }
+
+#[test]
+fn an_archive_run_takes_a_relative_dir_from_the_database_directory() {
+    // Arrange
+    let mut config = Config::default();
+    config.archive.enabled = true;
+    config.archive.dir = Some("archive".to_owned());
+    let database = Path::new("/data/liam.db");
+    let log_dir = Path::new("/data/liam.log");
+
+    // Act
+    let run = ArchiveRun::from_config(&config, database, log_dir).expect("archiving is on");
+
+    // Assert
+    assert_eq!(run.dir, PathBuf::from("/data/archive"));
+}
+
+#[test]
+fn an_archive_run_is_none_while_archiving_is_off() {
+    // Arrange
+    let mut config = Config::default();
+    config.archive.enabled = false;
+    config.archive.dir = Some("archive".to_owned());
+
+    // Act
+    let run = ArchiveRun::from_config(&config, Path::new("/data/liam.db"), Path::new("/l"));
+
+    // Assert
+    assert!(run.is_none());
+}
