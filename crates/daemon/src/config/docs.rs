@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The shipped `liam.toml` and the configuration page name every key of the sections that
-//! guard deletion, archive, metrics and hosted calls, so a key added in code
+//! guard deletion, archive and metrics, so a key added in code
 //! cannot ship undocumented.
 
 use serde_json::Value;
@@ -39,7 +39,7 @@ fn qualified(section: &str, key: &str) -> String {
 }
 
 /// The root keys and every table of the default `Config` as JSON, each table
-/// nested in one a section of its own (`hosted.privacy`). A key whose default is
+/// nested in one a section of its own (`producers.clients`). A key whose default is
 /// `None` stays visible as `null`.
 fn sections() -> Vec<(String, Value)> {
     fn with_tables(name: &str, value: Value, found: &mut Vec<(String, Value)>) {
@@ -265,49 +265,6 @@ fn the_notices_name_each_dependency_the_core_changes_added() {
 
     // Assert
     assert!(missing.is_empty(), "the notices must name {missing:?}");
-}
-
-#[test]
-fn the_hosted_tables_and_keys_are_all_named() {
-    // Arrange
-    let names: Vec<String> = sections().into_iter().map(|(name, _)| name).collect();
-
-    // Assert
-    for table in [
-        "hosted",
-        "hosted.privacy",
-        "hosted.models",
-        "hosted.prices",
-        "hosted.prices.models",
-        "hosted.key_files",
-    ] {
-        assert!(
-            names.iter().any(|name| name == table),
-            "{table} in {names:?}"
-        );
-    }
-}
-
-#[test]
-fn a_hosted_key_missing_from_either_file_fails_the_check() {
-    // Arrange
-    let toml: String = read_root("liam.toml")
-        .lines()
-        .filter(|line| !assigns(line, "allowed_hosts"))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    let page: String = read_root(CONFIGURATION_PAGE)
-        .lines()
-        .filter(|line| !line.starts_with("| `hosted.privacy.allowed_scopes` |"))
-        .map(|line| format!("{line}\n"))
-        .collect();
-
-    // Act
-    let (from_toml, from_page) = (missing_from_toml(&toml), missing_from_page(&page));
-
-    // Assert
-    assert_eq!(from_toml, vec!["hosted.allowed_hosts".to_string()]);
-    assert_eq!(from_page, vec!["hosted.privacy.allowed_scopes".to_string()]);
 }
 
 #[test]

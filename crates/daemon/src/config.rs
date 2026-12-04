@@ -71,10 +71,19 @@ const REMOVED_LLM_WARNING: &str =
      your liam.toml. You may also delete the old model file from the models directory, \
      which LIAM no longer reads";
 
-const REMOVED_LOCAL_SUMMARY_WARNING: &str =
-    "summary.provider = \"local\" no longer works because the local generation model was \
-     removed, so summaries are off. To write summaries, set summary.provider to a hosted \
-     provider, add a [hosted] section and turn metrics.enabled on";
+const SUMMARY_NOT_WRITTEN_WARNING: &str =
+    "summary.enabled is set, but this build has no summary writer yet: no summaries are written";
+
+/// Keys of the removed hosted and local models. A file that still sets one
+/// stops the load, because ignoring it would silently run a different setup.
+const REMOVED_MODEL_KEYS: [&[&str]; 6] = [
+    &["hosted"],
+    &["extraction", "provider"],
+    &["extraction", "llm_enabled"],
+    &["extraction", "llama_server_path"],
+    &["extraction", "model_gguf"],
+    &["summary", "provider"],
+];
 
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -151,7 +160,9 @@ pub struct Config {
     /// ignored, see `removed_reranker_warning`.
     #[doc(hidden)]
     pub reranker: Option<toml::Value>,
-    /// Calls to hosted model providers. Off by default.
+    /// Internal stand-in for the hosted client until it is deleted. Never read
+    /// from a file: the `[hosted]` section is a removed key.
+    #[serde(skip)]
     pub hosted: HostedConfig,
     /// The config path `load` looked for and did not find, so the values are
     /// the built-in defaults. Never read from a file.
@@ -472,15 +483,9 @@ impl Config {
         // crate's stability contract, so a string match would silently stop
         // catching this the next time the `toml` dependency is upgraded.
         let value: toml::Value = toml::from_str(&text)?;
+        reject_removed_model_keys(&value)?;
         let mut config: Self = toml::from_str(&text)?;
-        let named_local = value
-            .get("summary")
-            .and_then(|summary| summary.get("provider"))
-            .and_then(toml::Value::as_str)
-            == Some(Provider::Local.name());
-        config.summary.drop_removed_local_provider(named_local);
         config.embedder.validate()?;
-        config.extraction.expand_paths(home)?;
         config.encryption.expand_paths(home)?;
         config.archive.expand_paths(home)?;
         config.log.validate()?;
@@ -503,19 +508,6 @@ impl Config {
         config.admin.validate()?;
         config.archive.validate()?;
         config.metrics.validate()?;
-        config.hosted.validate()?;
-        config
-            .hosted
-            .check_provider("extraction.provider", config.extraction.provider)?;
-        config
-            .hosted
-            .check_provider("summary.provider", config.summary.provider)?;
-        anyhow::ensure!(
-            config.metrics.enabled
-                || (config.extraction.provider == Provider::Local
-                    && config.summary.provider == Provider::Local),
-            "a hosted provider needs metrics.enabled = true, so its calls and cost are counted"
-        );
         Ok(config)
     }
 
@@ -558,14 +550,6 @@ impl Config {
         .collect()
     }
 
-    /// The warning to log at start when the config asked for summaries from the
-    /// removed local model.
-    pub fn removed_local_summary_warning(&self) -> Option<&'static str> {
-        self.summary
-            .local_provider_removed
-            .then_some(REMOVED_LOCAL_SUMMARY_WARNING)
-    }
-
     /// Every warning to log at start for a removed key the config still sets,
     /// one per key, in a fixed order.
     pub fn removed_key_warnings(&self) -> Vec<&'static str> {
@@ -574,12 +558,16 @@ impl Config {
             self.embedder.removed_device_warning(),
             self.removed_ask_sufficiency_check_warning(),
             self.removed_llm_warning(),
-            self.removed_local_summary_warning(),
         ]
         .into_iter()
         .flatten()
         .chain(self.removed_gc_page_warnings())
         .collect()
+    }
+
+    /// The warning to log at start when summaries are on but no writer exists.
+    pub fn summary_not_written_warning(&self) -> Option<&'static str> {
+        self.summary.enabled.then_some(SUMMARY_NOT_WRITTEN_WARNING)
     }
 
     /// The warning to log at start when no config file was found, so the
@@ -603,6 +591,30 @@ impl Config {
     pub fn gc_interval(&self) -> Duration {
         Duration::from_secs(self.gc.interval_hours.saturating_mul(SECS_PER_HOUR))
     }
+}
+
+/// Fails when the file sets any removed hosted or local model key, naming all
+/// of them in the order of `REMOVED_MODEL_KEYS`.
+fn reject_removed_model_keys(value: &toml::Value) -> anyhow::Result<()> {
+    let set: Vec<String> = REMOVED_MODEL_KEYS
+        .iter()
+        .filter(|path| {
+            path.iter()
+                .try_fold(value, |table, key| table.get(key))
+                .is_some()
+        })
+        .map(|path| path.join("."))
+        .collect();
+    anyhow::ensure!(
+        set.is_empty(),
+        "{} removed: arctic is the only model and extraction uses rules only. \
+         Delete from your liam.toml",
+        set.iter()
+            .map(|key| format!("{key} was"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(())
 }
 
 /// The warning for a removed key that is still set. Its value is never read:
@@ -834,42 +846,6 @@ mod tests {
         assert_eq!(Config::default().removed_reranker_warning(), None);
     }
 
-    #[test]
-    fn extraction_file_paths_are_expanded_once_at_load() {
-        // Arrange
-        let text = "[extraction]\nenabled = true\nllama_server_path = \"~/bin/llama-server\"\n\
-                    model_gguf = \"~/models/m.gguf\"\n";
-
-        // Act
-        let config = load_text(text, "/home/alice").unwrap();
-
-        // Assert
-        let extraction = config.extraction;
-        assert_eq!(
-            extraction.llama_server_path.as_deref(),
-            Some("/home/alice/bin/llama-server")
-        );
-        assert_eq!(
-            extraction.model_gguf.as_deref(),
-            Some("/home/alice/models/m.gguf")
-        );
-    }
-
-    #[test]
-    fn a_tilde_extraction_path_without_home_is_an_error_naming_the_key() {
-        // Arrange
-        let text = "[extraction]\nmodel_gguf = \"~/m.gguf\"\n";
-
-        // Act
-        let error = load_text(text, "").unwrap_err();
-
-        // Assert
-        assert!(
-            error.to_string().contains("extraction.model_gguf"),
-            "{error}"
-        );
-    }
-
     /// Writes `contents` to a fresh, uniquely-named temp file so tests exercise
     /// the real `Config::load` file-reading path without touching the repo's
     /// `liam.toml`. The counter plus pid keeps filenames unique across the
@@ -974,7 +950,6 @@ mod tests {
         let text = "ask_sufficiency_check = true\n[reranker]\nmodel = \"x\"\n\
                     [embedder]\ndevice = \"cpu\"\n\
                     [llm]\nwarmup = true\n\
-                    [summary]\nprovider = \"local\"\n\
                     [gc]\nfull_synthesis_mention_threshold = 1\nfull_synthesis_max_new_tokens = 2\n";
 
         // Act
@@ -988,7 +963,6 @@ mod tests {
             "embedder.device was removed",
             "ask_sufficiency_check was removed",
             "the local generation model was removed",
-            "summary.provider = \"local\"",
             "gc.full_synthesis_mention_threshold was removed",
             "gc.full_synthesis_max_new_tokens was removed",
         ]
@@ -1000,64 +974,6 @@ mod tests {
                 "{warning} should start with {lead}"
             );
         }
-    }
-
-    #[test]
-    fn a_summary_provider_of_local_loads_with_summaries_off_and_one_warning() {
-        for enabled in ["true", "false"] {
-            // Arrange
-            let text = format!("[summary]\nenabled = {enabled}\nprovider = \"local\"\n");
-
-            // Act
-            let config = load_text(&text, "/home/alice").unwrap();
-
-            // Assert
-            assert!(!config.summary.enabled);
-            let warning = config.removed_local_summary_warning().unwrap();
-            assert!(warning.contains("summaries are off"), "{warning}");
-            assert!(warning.contains("hosted"), "{warning}");
-            assert_eq!(config.removed_key_warnings(), vec![warning]);
-        }
-    }
-
-    #[test]
-    fn summaries_turned_on_with_the_old_default_provider_load_off_with_one_warning() {
-        // Arrange: a file that relied on the default provider, which was local.
-        let config = load_text("[summary]\nenabled = true\n", "/home/alice").unwrap();
-
-        // Assert
-        assert!(!config.summary.enabled);
-        assert!(config.removed_local_summary_warning().is_some());
-    }
-
-    #[test]
-    fn the_default_summary_config_is_off_and_gives_no_warning() {
-        // Arrange
-        let config = load_text("", "/home/alice").unwrap();
-
-        // Assert
-        assert!(!config.summary.enabled);
-        assert_eq!(config.removed_local_summary_warning(), None);
-    }
-
-    #[test]
-    fn a_hosted_summary_provider_keeps_summaries_on_and_gives_no_warning() {
-        // Arrange
-        let text = "[summary]\nenabled = true\nprovider = \"anthropic\"\n\
-                    [metrics]\nenabled = true\n\
-                    [hosted]\nenabled = true\nallowed_hosts = [\"api.anthropic.com\"]\n[hosted.models]\nanthropic = \"claude-sonnet-4-5-20250929\"\n\
-                    [hosted.prices]\nversion = \"v\"\n[hosted.prices.models.claude-sonnet-4-5-20250929]\n\
-                    input_micro_per_mtok = 1\noutput_micro_per_mtok = 1\n\
-                    cached_input_micro_per_mtok = 1\nbatch_input_micro_per_mtok = 1\n\
-                    batch_output_micro_per_mtok = 1\n";
-
-        // Act
-        let config = load_text(text, "/home/alice").unwrap();
-
-        // Assert
-        assert!(config.summary.enabled);
-        assert_eq!(config.summary.provider, Provider::Anthropic);
-        assert_eq!(config.removed_local_summary_warning(), None);
     }
 
     #[test]
@@ -1537,5 +1453,81 @@ mod tests {
             bloom.expected_items(),
             BloomConfig::default().expected_items()
         );
+    }
+
+    #[test]
+    fn a_config_with_no_hosted_or_local_model_keys_loads() {
+        // Arrange
+        let text = "[extraction]\nenabled = true\n";
+
+        // Act
+        let config = load_text(text, "/home/alice");
+
+        // Assert
+        assert!(config.is_ok(), "{:?}", config.err());
+    }
+
+    #[test]
+    fn every_removed_model_key_set_at_once_is_named_in_one_error() {
+        // Arrange
+        let text = "[hosted]\nenabled = false\n[extraction]\nprovider = \"local\"\n\
+                    model_gguf = \"m.gguf\"\n";
+
+        // Act
+        let error = load_text(text, "/home/alice").unwrap_err().to_string();
+
+        // Assert
+        for key in ["hosted", "extraction.provider", "extraction.model_gguf"] {
+            assert!(error.contains(&format!("{key} was")), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn summaries_enabled_yield_the_not_written_warning() {
+        // Arrange
+        let config = load_text("[summary]\nenabled = true\n", "/home/alice").unwrap();
+
+        // Act
+        let warning = config.summary_not_written_warning();
+
+        // Assert
+        assert!(warning.unwrap().contains("no summary writer"));
+        assert_eq!(Config::default().summary_not_written_warning(), None);
+    }
+
+    #[test]
+    fn each_removed_model_key_stops_the_load_and_is_named_in_the_error() {
+        let cases = [
+            ("[hosted]\nenabled = false\n", "hosted"),
+            (
+                "[extraction]\nprovider = \"local\"\n",
+                "extraction.provider",
+            ),
+            (
+                "[extraction]\nllm_enabled = false\n",
+                "extraction.llm_enabled",
+            ),
+            (
+                "[extraction]\nllama_server_path = \"/bin/llama-server\"\n",
+                "extraction.llama_server_path",
+            ),
+            (
+                "[extraction]\nmodel_gguf = \"m.gguf\"\n",
+                "extraction.model_gguf",
+            ),
+            ("[summary]\nprovider = \"local\"\n", "summary.provider"),
+        ];
+        for (text, key) in cases {
+            // Arrange: each case sets only its own removed key.
+
+            // Act
+            let error = load_text(text, "/home/alice").unwrap_err().to_string();
+
+            // Assert
+            assert!(
+                error.contains(&format!("{key} was removed")),
+                "{key}: {error}"
+            );
+        }
     }
 }

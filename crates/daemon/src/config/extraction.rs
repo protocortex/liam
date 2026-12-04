@@ -52,14 +52,18 @@ const RESERVED_SHORT_ALIAS: &str = "-a";
 pub struct ExtractionConfig {
     /// When false the whole extraction hook is a no-op.
     pub enabled: bool,
-    /// Who answers the model half: the local model, or a hosted provider
-    /// (which also needs `[hosted]`).
+    // The skipped fields are internal stand-ins for the model pass until its
+    // code is deleted. They are never read from a file: each is a removed key.
+    #[serde(skip)]
     pub provider: Provider,
-    /// False runs the rules extractor only.
+    /// Always false from a file, so extraction runs the rules only.
+    #[serde(skip)]
     pub llm_enabled: bool,
+    #[serde(skip)]
     pub llama_server_path: Option<String>,
     /// Appended to the server command line, for example thread limits.
     pub extra_args: Vec<String>,
+    #[serde(skip)]
     pub model_gguf: Option<String>,
     /// Loopback addresses only: the sidecar must not be reachable off-host.
     pub host: String,
@@ -108,7 +112,7 @@ impl Default for ExtractionConfig {
         Self {
             enabled: false,
             provider: Provider::Local,
-            llm_enabled: true,
+            llm_enabled: false,
             llama_server_path: None,
             extra_args: Vec::new(),
             model_gguf: None,
@@ -140,7 +144,6 @@ impl ExtractionConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         self.validate_host()?;
         self.validate_extra_args()?;
-        self.validate_model_files()?;
         // A zero here makes extraction a silent no-op or an instant timeout.
         for (key, value) in [
             ("ctx_tokens", self.ctx_tokens as u64),
@@ -175,41 +178,6 @@ impl ExtractionConfig {
         }
         for (source, score) in &self.trust {
             ensure_unit_interval(&format!("extraction.trust.{source}"), *score)?;
-        }
-        Ok(())
-    }
-
-    /// Expands `~` in the two file paths here, once, so every reader (the
-    /// sidecar start, the stale sweep, the model hash, `liam fetch-models`)
-    /// sees the same absolute path.
-    pub(super) fn expand_paths(&mut self, home: &str) -> anyhow::Result<()> {
-        for (key, value) in [
-            ("extraction.llama_server_path", &mut self.llama_server_path),
-            ("extraction.model_gguf", &mut self.model_gguf),
-        ] {
-            if let Some(text) = value.as_deref() {
-                *value = Some(crate::models::resolve_path_with_home(key, text, home)?);
-            }
-        }
-        Ok(())
-    }
-
-    /// The model pass cannot start without the model and the server that runs
-    /// it, so an incomplete setup fails at load, not on every run.
-    fn validate_model_files(&self) -> anyhow::Result<()> {
-        if !(self.enabled && self.llm_enabled) {
-            return Ok(());
-        }
-        for (key, value) in [
-            ("model_gguf", &self.model_gguf),
-            ("llama_server_path", &self.llama_server_path),
-        ] {
-            anyhow::ensure!(
-                value.is_some(),
-                "extraction.{key} must be set while extraction.enabled and \
-                 extraction.llm_enabled are on; set extraction.llm_enabled = false to run \
-                 the rules alone"
-            );
         }
         Ok(())
     }
@@ -378,43 +346,6 @@ mod tests {
     }
 
     #[test]
-    fn the_model_pass_needs_the_model_and_its_server() {
-        // Arrange: (toml, whether the load must succeed)
-        let files = "model_gguf = \"m.gguf\"\nllama_server_path = \"/bin/llama-server\"\n";
-        let rows = [
-            ("enabled = true\n".to_owned(), false),
-            (
-                "enabled = true\nmodel_gguf = \"m.gguf\"\n".to_owned(),
-                false,
-            ),
-            (
-                "enabled = true\nllama_server_path = \"/bin/llama-server\"\n".to_owned(),
-                false,
-            ),
-            (format!("enabled = true\n{files}"), true),
-            ("enabled = true\nllm_enabled = false\n".to_owned(), true),
-            ("enabled = false\n".to_owned(), true),
-        ];
-
-        for (body, accepted) in rows {
-            // Act
-            let result = load(&format!("[extraction]\n{body}"));
-
-            // Assert
-            assert_eq!(result.is_ok(), accepted, "{body:?}: {result:?}");
-        }
-    }
-
-    #[test]
-    fn the_missing_file_setting_is_named() {
-        // Arrange / Act
-        let message = error_of("[extraction]\nenabled = true\n");
-
-        // Assert
-        assert!(message.contains("extraction.model_gguf"), "{message}");
-    }
-
-    #[test]
     fn an_unknown_key_under_extraction_fails_loudly() {
         // Arrange
         let toml = "[extraction]\nbogus = 1\n";
@@ -434,7 +365,7 @@ mod tests {
         // Assert
         assert_eq!(config, ExtractionConfig::default());
         assert!(!config.enabled);
-        assert!(config.llm_enabled);
+        assert!(!config.llm_enabled);
         assert_eq!(config.llama_server_path, None);
         assert!(config.extra_args.is_empty());
         assert_eq!(config.model_gguf, None);

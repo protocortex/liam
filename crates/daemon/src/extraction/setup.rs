@@ -19,6 +19,7 @@ use super::gate::ProviderGate;
 use super::hooks::ExtractionHooks;
 use super::identity::{GgufFile, IdentitySource};
 use super::provider::{pidfile_path, SidecarProvider, SystemStarter};
+use super::sidecar::stale::Pidfile;
 use super::sidecar::{FreeRam, SidecarGuard, SystemRam};
 use crate::config::ExtractionConfig;
 use crate::deletion::batch_store::{batch_store_path_for, BatchStore};
@@ -36,14 +37,32 @@ pub struct DaemonFiles<'a> {
     pub stopping: CancellationToken,
 }
 
-/// Clears a model server an earlier daemon left behind. A killed daemon cannot
-/// stop its child, so this runs once at startup, whether or not extraction is
-/// on. Without `llama_server_path` there is no executable to check a process
-/// against, so a pidfile is left alone.
+/// The warning for a pidfile an earlier daemon left behind. The recorded
+/// process is never signalled: its pid may have been reused by another program.
+fn leftover_pidfile_warning(pidfile: &Path) -> Option<String> {
+    if !pidfile.exists() {
+        return None;
+    }
+    let pid = Pidfile::recorded_pid(pidfile).map_or_else(
+        || "an unreadable pid".to_string(),
+        |pid| format!("pid {pid}"),
+    );
+    Some(format!(
+        "extraction: a model server may be left running. The pidfile {} holds {pid}. \
+         Stop any leftover `llama-server` process by hand, then delete the pidfile",
+        pidfile.display()
+    ))
+}
+
+/// Warns about a model server an earlier daemon left behind, then sweeps. A
+/// killed daemon cannot stop its child, so this runs once at startup, whether
+/// or not extraction is on.
 pub fn sweep_stale_sidecar(config: &ExtractionConfig, database_path: &Path) {
     let pidfile = pidfile_path(database_path);
-    if config.llama_server_path.is_none() && pidfile.exists() {
-        warn!("extraction: a model server may be left running, but extraction.llama_server_path is not set to find it");
+    if config.llama_server_path.is_none() {
+        if let Some(warning) = leftover_pidfile_warning(&pidfile) {
+            warn!("{warning}");
+        }
     }
     let outcome = SidecarGuard::sweep_stale(config, &pidfile);
     debug!(
@@ -213,6 +232,39 @@ mod tests {
         // Assert
         assert!(kept);
         assert!(!pidfile.exists());
+    }
+
+    #[test]
+    fn the_leftover_pidfile_warning_names_the_pidfile_and_its_pid_and_no_config_key() {
+        // Arrange
+        let dir = TempDir::new().unwrap();
+        let pidfile = pidfile_path(&dir.path().join("liam.db"));
+        std::fs::write(&pidfile, "4242 100 8080\n").unwrap();
+
+        // Act
+        let warning = leftover_pidfile_warning(&pidfile).unwrap();
+
+        // Assert
+        assert!(
+            warning.contains(&pidfile.display().to_string()),
+            "{warning}"
+        );
+        assert!(warning.contains("pid 4242"), "{warning}");
+        assert!(warning.contains("by hand"), "{warning}");
+        assert!(!warning.contains("llama_server_path"), "{warning}");
+    }
+
+    #[test]
+    fn no_pidfile_gives_no_leftover_warning() {
+        // Arrange
+        let dir = TempDir::new().unwrap();
+        let pidfile = pidfile_path(&dir.path().join("liam.db"));
+
+        // Act
+        let warning = leftover_pidfile_warning(&pidfile);
+
+        // Assert
+        assert_eq!(warning, None);
     }
 
     /// Writes the two sealed events and hands back the still-open writer, so a

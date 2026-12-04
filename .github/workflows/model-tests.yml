@@ -217,52 +217,6 @@ jobs:
             --nocapture 2>&1 | tee pins.log
           grep -q ' 2 passed' pins.log
 
-  # macOS: `liam fetch-models` and the pinned llama-server archive support
-  # macOS on Apple Silicon only, and the extraction test starts that server.
-  # macOS minutes cost about ten times Linux, so only this group runs here.
-  # Files: the 2.7 GB extraction model and a 17 MB server.
-  extraction:
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          save-if: ${{ env.CACHE_SAVE_IF }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/home/.liam/models/extraction.gguf
-            ${{ runner.temp }}/home/.liam/bin
-          key: extraction-files-${{ hashFiles('crates/daemon/src/fetch.rs') }}
-      - name: Extraction test
-        shell: bash
-        run: |
-          set -euo pipefail
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
-          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          export HOME="$RUNNER_TEMP/home"
-          mkdir -p "$HOME"
-
-          # Extraction only: the mock embedder loads no weights, so the fetch
-          # downloads the pinned server and model and nothing else.
-          cat > "$RUNNER_TEMP/fetch.toml" <<'TOML'
-          [extraction]
-          enabled = true
-          llm_enabled = true
-          model_gguf = "~/.liam/models/extraction.gguf"
-          TOML
-          cargo run --release -p liam-daemon --bin liam -- \
-            --config "$RUNNER_TEMP/fetch.toml" fetch-models
-
-          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
-            extraction::r10::real::the_real_model_meets_the_committed_gate \
-            --nocapture 2>&1 | tee bin.log
-          grep -q ' 1 passed' bin.log
-
   # GitHub does not allow `secrets` in a job `if`, so this job copies the
   # answer to an output the next job can test. The key is only used on a
   # nightly or manual run, never on a pull request, whose code could read it.

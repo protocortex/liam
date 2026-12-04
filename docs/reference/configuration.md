@@ -51,20 +51,6 @@ unknown key fails loudly.
 | `metrics.rollback_ceiling` | `1.0` | Rollbacks at which an alert is raised. |
 | `metrics.extraction_backlog_ceiling` | `10000.0` | Events past an extraction cursor at which an alert is raised. |
 | `metrics.model_calls_per_hour` | `1000.0` | Model calls an hour at which an alert is raised. |
-| `hosted.enabled` | `false` | Allow calls to hosted model providers. |
-| `hosted.allowed_hosts` | empty | The only hosts a request may go to, each lowercase with no scheme, port or path. Required when `hosted.enabled` is true. |
-| `hosted.request_timeout_secs` | `60` | How long one request may take, answer included. At least `1`. |
-| `hosted.max_response_bytes` | `4194304` | The most bytes of a response that are read. A larger one is an error. At least `1`. |
-| `hosted.privacy` | empty | The gate every item passes before it goes into a hosted prompt. See [Hosted providers](../concepts/hosted-providers.md). |
-| `hosted.privacy.allowed_scopes` | empty | Scopes whose items may be sent. A scope covers its descendants, and `""` is the unscoped group. Empty sends nothing. |
-| `hosted.privacy.local_only_sources` | empty | Producers whose items are never sent, in any scope. |
-| `hosted.privacy.provider_regions` | empty | The region each provider processes requests in, as you declare it. |
-| `hosted.privacy.attested_regions` | empty | For a scope and its descendants, the regions it may be sent to. |
-| `hosted.models` | empty | The dated model id each provider is pinned to. An alias is refused. |
-| `hosted.prices` | empty | What each pinned model costs. |
-| `hosted.prices.version` | empty | Names the price table, so a recorded cost can be tied to its rates. |
-| `hosted.prices.models` | empty | Rates by pinned model id, in millionths of a dollar per million tokens: input, output, cached input, batch input and batch output. |
-| `hosted.key_files` | empty | A provider's key file, an absolute path only its owner can read. Without one the key is read from the Keychain item `liam-<provider>` (macOS). |
 | `producers.unknown_id` | `unknown` | Producer recorded for a client not in the table below. |
 | `producers.clients` | empty | Maps a client's declared MCP name to a producer id. Matching ignores case. |
 
@@ -81,7 +67,7 @@ The reranker was removed. A `[reranker]` section from an older `liam.toml` is ig
 
 The local generation model was removed, and with it the whole `[llm]` section. An old `[llm]` section, whatever keys it holds, is ignored, and the daemon logs one warning at start. You can delete it. The old model, in the folder `models--Qwen--Qwen2.5-1.5B-Instruct-GGUF` of `~/.liam/models`, stays there. LIAM no longer reads it, and you may delete it. `ask_timeout_secs` stays, because entity pages still use it.
 
-`summary.provider = "local"` no longer works, because the local model that wrote the summaries is gone. An old config that says so, or that turns `summary.enabled` on and leaves the provider at its old default, still loads: summaries are off, and the daemon logs one warning at start. To write summaries, set `summary.provider` to a hosted provider, as [Summaries](../concepts/summaries.md) describes.
+These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names it: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled`, `extraction.llama_server_path`, `extraction.model_gguf` and `summary.provider`. Delete the key. Extraction runs the rules only.
 
 `embedder.device` was removed, because the embedder always runs on the CPU. An old `device` line under `[embedder]` is ignored, and the daemon logs one warning at start. You can delete it.
 

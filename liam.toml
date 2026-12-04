@@ -48,11 +48,10 @@ probe_count                = 20     # most probes drawn from the store to gate a
 # snapshot_dir             = "~/.liam/liam.snapshots"   # default: <database stem>.snapshots beside the database
 
 # Summaries of clusters of recorded nodes, built level by level by the
-# consolidation job. Off until enabled, and only a hosted provider writes them:
-# `provider = "local"` was the removed in-process model and keeps summaries off.
+# consolidation job. Summaries are not written yet in this build: setting
+# enabled only logs a startup warning.
 [summary]
 enabled                 = false   # false makes the whole hook a no-op
-# provider              = "anthropic"   # who writes summaries: a hosted provider (needs [hosted] and [metrics])
 knn                     = 8       # nearest neighbours considered for each item
 min_similarity          = 0.5     # least cosine similarity at which two items are linked
 time_window_hours       = 720     # items further apart than this are not linked
@@ -144,49 +143,6 @@ rollback_ceiling           = 1.0       # rollbacks at which an alert is raised
 extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at which an alert is raised
 model_calls_per_hour       = 1000.0    # model calls an hour at which an alert is raised
 
-# Calls to hosted model providers (Anthropic, OpenAI, Gemini), for extraction
-# and summaries. Off, and nothing leaves the machine, until every part below is
-# set. Read
-# docs/concepts/hosted-providers.md before turning it on.
-[hosted]
-enabled              = false     # false makes no hosted call
-allowed_hosts        = []        # the only hosts a request may go to, for example ["api.anthropic.com"]
-request_timeout_secs = 60        # how long one request may take, answer included
-max_response_bytes   = 4194304   # the most bytes of a response that are read
-
-# What may be sent. While it is empty, every item is kept at home.
-[hosted.privacy]
-allowed_scopes     = []   # scopes whose items may be sent; `work` covers `work/liam`; "" is the unscoped group
-local_only_sources = []   # producers whose items are never sent, in any scope
-
-# The region each provider processes requests in, as you declare it.
-[hosted.privacy.provider_regions]
-# anthropic = "us"
-
-# For a scope and its descendants, the regions it may be sent to.
-[hosted.privacy.attested_regions]
-# work = ["us", "eu"]
-
-# The dated model id each provider is pinned to. An alias such as
-# `claude-sonnet-4-5` is refused: it can move to another model without notice.
-[hosted.models]
-# anthropic = "claude-sonnet-4-5-20250929"
-# openai    = "gpt-4o-2024-08-06"
-# gemini    = "gemini-2.0-flash-001"
-
-# What each pinned model costs, in millionths of a dollar per million tokens.
-# `version` names the table, so a recorded cost can be tied to its rates. The
-# rates below are an example, not a price list: read your provider's.
-[hosted.prices]
-version = ""
-[hosted.prices.models]
-# "claude-sonnet-4-5-20250929" = { input_micro_per_mtok = 3000000, output_micro_per_mtok = 15000000, cached_input_micro_per_mtok = 300000, batch_input_micro_per_mtok = 1500000, batch_output_micro_per_mtok = 7500000 }
-
-# A provider's key file: an absolute path to a file only its owner can read. A
-# provider without one is read from the macOS Keychain, service `liam-<provider>`.
-[hosted.key_files]
-# anthropic = "/Users/you/.liam/anthropic.key"
-
 [embedder]
 provider  = "local"                      # "local" (in-process) or "mock" (tests and dev)
 model     = "Snowflake/snowflake-arctic-embed-m-v2.0" # the only embedder: int8 ONNX on the CPU; leave this line out
@@ -195,10 +151,6 @@ cache_dir = "~/.liam/models"       # the embedder's files land here
 # Derives subject/predicate/object facts from the log. Off until enabled.
 [extraction]
 enabled              = false     # false makes the whole hook a no-op
-provider             = "local"   # who answers the model half: local, or a hosted provider (needs [hosted])
-llm_enabled          = true      # false extracts with the rules only
-# llama_server_path  = "~/.liam/bin/llama-b12173/llama-server"   # where liam fetch-models puts it
-# model_gguf         = "~/.liam/models/extraction.gguf"
 # extra_args         = ["--threads", "4"]   # --host, --port, --api-key and --alias are set by liam
 host                 = "127.0.0.1"   # loopback addresses only
 port                 = 0         # 0 picks a free port
