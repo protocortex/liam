@@ -468,6 +468,80 @@ mod tests {
         );
     }
 
+    const GATE_FILE: &str = "ci/eval-ceilings.toml";
+    const GATE_PASS: &str = "pass";
+    const GATE_FAIL: &str = "fail";
+
+    fn recorded_gate_result() -> String {
+        let table: toml::Table = read_root(GATE_FILE).parse().unwrap();
+        table["tiering_gate"]["result"]
+            .as_str()
+            .expect("[tiering_gate].result must be a string")
+            .to_string()
+    }
+
+    #[test]
+    fn the_default_matches_the_recorded_recall_gate() {
+        // Arrange
+        let result = recorded_gate_result();
+        assert!(
+            [GATE_PASS, GATE_FAIL].contains(&result.as_str()),
+            "unknown gate result {result}"
+        );
+
+        // Act
+        let on_by_default = TieringConfig::default().enabled;
+
+        // Assert
+        assert_eq!(on_by_default, result == GATE_PASS);
+    }
+
+    #[test]
+    fn the_shipped_liam_toml_matches_the_recorded_recall_gate() {
+        // Arrange
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../liam.toml"));
+
+        // Act
+        let config = Config::load(path).unwrap();
+
+        // Assert
+        assert_eq!(config.tiering.enabled, recorded_gate_result() == GATE_PASS);
+    }
+
+    #[test]
+    fn the_enable_flag_stays_while_the_gate_fails() {
+        // Arrange
+        if recorded_gate_result() == GATE_PASS {
+            return;
+        }
+
+        // Act
+        let config = load(&section("enabled = true")).unwrap();
+
+        // Assert
+        assert!(config.tiering.enabled);
+        assert!(tiering_keys().contains(&"enabled".to_string()));
+    }
+
+    #[test]
+    fn the_docs_say_tiering_is_off_because_it_lowers_multilingual_recall() {
+        // Arrange
+        if recorded_gate_result() == GATE_PASS {
+            return;
+        }
+
+        for page in [TIERING_PAGE, "docs/reference/configuration.md"] {
+            // Act
+            let text = read_root(page).to_lowercase();
+
+            // Assert
+            assert!(
+                text.contains("multilingual recall"),
+                "{page} must explain why tiering is off"
+            );
+        }
+    }
+
     #[test]
     fn a_section_with_a_key_removed_fails_the_check() {
         // Arrange
