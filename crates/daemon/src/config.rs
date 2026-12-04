@@ -71,6 +71,9 @@ const REMOVED_LLM_WARNING: &str =
      your liam.toml. You may also delete the old model file from the models directory, \
      which LIAM no longer reads";
 
+const SUMMARY_NOT_WRITTEN_WARNING: &str =
+    "summary.enabled is set, but this build has no summary writer yet: no summaries are written";
+
 /// Keys of the removed hosted and local models. A file that still sets one
 /// stops the load, because ignoring it would silently run a different setup.
 const REMOVED_MODEL_KEYS: [&[&str]; 6] = [
@@ -541,6 +544,11 @@ impl Config {
         .collect()
     }
 
+    /// The warning to log at start when summaries are on but no writer exists.
+    pub fn summary_not_written_warning(&self) -> Option<&'static str> {
+        self.summary.enabled.then_some(SUMMARY_NOT_WRITTEN_WARNING)
+    }
+
     /// The warning to log at start when no config file was found, so the
     /// built-in defaults, which use mock models, are in effect.
     pub fn missing_config_warning(&self) -> Option<String> {
@@ -564,20 +572,27 @@ impl Config {
     }
 }
 
-/// Fails when the file sets a removed hosted or local model key, naming it.
+/// Fails when the file sets any removed hosted or local model key, naming all
+/// of them in the order of `REMOVED_MODEL_KEYS`.
 fn reject_removed_model_keys(value: &toml::Value) -> anyhow::Result<()> {
-    for path in REMOVED_MODEL_KEYS {
-        let set = path
-            .iter()
-            .try_fold(value, |table, key| table.get(key))
-            .is_some();
-        anyhow::ensure!(
-            !set,
-            "{} was removed: arctic is the only model and extraction uses rules only. \
-             Delete it from your liam.toml",
-            path.join(".")
-        );
-    }
+    let set: Vec<String> = REMOVED_MODEL_KEYS
+        .iter()
+        .filter(|path| {
+            path.iter()
+                .try_fold(value, |table, key| table.get(key))
+                .is_some()
+        })
+        .map(|path| path.join("."))
+        .collect();
+    anyhow::ensure!(
+        set.is_empty(),
+        "{} removed: arctic is the only model and extraction uses rules only. \
+         Delete from your liam.toml",
+        set.iter()
+            .map(|key| format!("{key} was"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     Ok(())
 }
 
@@ -1385,6 +1400,34 @@ mod tests {
 
         // Assert
         assert!(config.is_ok(), "{:?}", config.err());
+    }
+
+    #[test]
+    fn every_removed_model_key_set_at_once_is_named_in_one_error() {
+        // Arrange
+        let text = "[hosted]\nenabled = false\n[extraction]\nprovider = \"local\"\n\
+                    model_gguf = \"m.gguf\"\n";
+
+        // Act
+        let error = load_text(text, "/home/alice").unwrap_err().to_string();
+
+        // Assert
+        for key in ["hosted", "extraction.provider", "extraction.model_gguf"] {
+            assert!(error.contains(&format!("{key} was")), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn summaries_enabled_yield_the_not_written_warning() {
+        // Arrange
+        let config = load_text("[summary]\nenabled = true\n", "/home/alice").unwrap();
+
+        // Act
+        let warning = config.summary_not_written_warning();
+
+        // Assert
+        assert!(warning.unwrap().contains("no summary writer"));
+        assert_eq!(Config::default().summary_not_written_warning(), None);
     }
 
     #[test]

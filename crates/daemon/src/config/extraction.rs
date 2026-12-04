@@ -52,8 +52,8 @@ const RESERVED_SHORT_ALIAS: &str = "-a";
 pub struct ExtractionConfig {
     /// When false the whole extraction hook is a no-op.
     pub enabled: bool,
-    // The next four are internal stand-ins for the model pass until its code is
-    // deleted. They are never read from a file: each is a removed key.
+    // The skipped fields are internal stand-ins for the model pass until its
+    // code is deleted. They are never read from a file: each is a removed key.
     #[serde(skip)]
     pub provider: Provider,
     /// Always false from a file, so extraction runs the rules only.

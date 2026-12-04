@@ -45,7 +45,8 @@ probe_count                = 20     # most probes drawn from the store to gate a
 # snapshot_dir             = "~/.liam/liam.snapshots"   # default: <database stem>.snapshots beside the database
 
 # Summaries of clusters of recorded nodes, built level by level by the
-# consolidation job. Off until enabled.
+# consolidation job. Summaries are not written yet in this build: setting
+# enabled only logs a startup warning.
 [summary]
 enabled                 = false   # false makes the whole hook a no-op
 knn                     = 8       # nearest neighbours considered for each item

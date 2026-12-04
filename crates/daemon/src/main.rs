@@ -223,6 +223,9 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     for warning in config.removed_key_warnings() {
         tracing::warn!("{warning}");
     }
+    if let Some(warning) = config.summary_not_written_warning() {
+        tracing::warn!("{warning}");
+    }
     if let Some(warning) = config.missing_config_warning() {
         tracing::warn!("{warning}");
     }

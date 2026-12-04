@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `[summary]` section: the summary tree the consolidation job builds over
-//! recorded nodes. Off until enabled.
+//! recorded nodes. Not written yet in this build.
 
 use serde::Deserialize;
 
