@@ -19,7 +19,7 @@ use crate::extraction::cache::{cache_path, CacheStore};
 use crate::extraction::hooks::ExtractionHooks;
 use crate::extraction::model_double::{employment, ProviderDouble, MODEL_ID, MODEL_SHA};
 use crate::extraction::prompt::PROMPT_VERSION;
-use crate::extraction::sidecar::FreeRam;
+use crate::system_ram::FreeRam;
 
 const CLIENT: &str = "claude-code";
 const PEOPLE: [&str; 5] = ["ada", "bob", "cy", "di", "ed"];

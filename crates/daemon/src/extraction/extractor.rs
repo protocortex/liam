@@ -33,8 +33,8 @@ use super::inputs::ExtractionInput;
 use super::prompt::{build_prompt, fact_json_schema, prompt_fingerprint, prompt_template};
 use super::prompt::{PromptEvent, PROMPT_VERSION};
 use super::response::parse_response;
-use super::sidecar::FreeRam;
 use crate::config::{declared_predicates, resolve_vocabulary, ExtractionConfig};
+use crate::system_ram::FreeRam;
 
 /// Extraction must repeat exactly, so sampling is pinned.
 const EXTRACTION_SEED: u32 = 0;

@@ -24,6 +24,7 @@ mod render;
 mod shutdown;
 mod summary;
 mod sync;
+mod system_ram;
 #[cfg(test)]
 mod test_logs;
 mod tiering;

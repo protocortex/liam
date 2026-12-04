@@ -17,12 +17,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use tracing::{debug, info, warn};
 
 use super::http::{self, Limits, Request};
 use crate::config::ExtractionConfig;
 use crate::sync::lock;
+use crate::system_ram::{FreeRam, SystemRam};
 use stale::{Pidfile, ProcessTable, SweepOutcome, SystemProcesses};
 
 pub mod stale;
@@ -38,7 +38,6 @@ const PROTECTED_PATH: &str = "/props";
 const URANDOM: &str = "/dev/urandom";
 const KEY_BYTES: usize = 32;
 const ALIAS_BYTES: usize = 16;
-const BYTES_PER_MB: u64 = 1024 * 1024;
 /// Attempts to start on a fresh port when the child dies before it is ready,
 /// which is what a lost port race looks like.
 const MAX_START_ATTEMPTS: u32 = 3;
@@ -101,22 +100,6 @@ impl std::error::Error for SidecarError {
             Self::Spawn(source) => Some(source),
             _ => None,
         }
-    }
-}
-
-/// Free memory, behind a trait so a test can set it.
-pub trait FreeRam: Send {
-    fn free_mb(&self) -> u64;
-}
-
-pub struct SystemRam;
-
-impl FreeRam for SystemRam {
-    fn free_mb(&self) -> u64 {
-        let system = System::new_with_specifics(
-            RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
-        );
-        system.available_memory() / BYTES_PER_MB
     }
 }
 

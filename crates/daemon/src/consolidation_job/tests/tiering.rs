@@ -10,7 +10,7 @@ use liam_store::{Clock, LineageKey, NewNode, NodeId, Tier, TierMove, UsageEntry}
 use tokio::sync::Semaphore;
 
 use super::*;
-use crate::extraction::sidecar::SystemRam;
+use crate::system_ram::SystemRam;
 use crate::tiering::hooks::TierHooks;
 use crate::tiering::test_support::{signed, ScriptedEmbedder};
 
