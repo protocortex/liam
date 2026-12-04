@@ -464,3 +464,53 @@ async fn repair_moves_a_superseded_entitys_own_mention_to_the_terminal_entity() 
         "a live mentions edge from the terminal entity to the fact must exist"
     );
 }
+
+#[tokio::test]
+async fn repair_moves_a_mention_of_a_middle_node_to_the_terminal_node() {
+    // Arrange: A is superseded by B and B by C. One entity mentions A and
+    // another mentions B, so the second mention is resolved through the memo
+    // the first one filled.
+    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+        .await
+        .unwrap();
+    let first = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
+    let second = g.insert(NewNode::entity("person", "Bo")).await.unwrap();
+    let fact_a = g.insert(NewNode::now("fact", "a", "x")).await.unwrap();
+    g.relate(&first, &fact_a, relation::MENTIONS).await.unwrap();
+    clock.set(Millis(2000));
+    let fact_b = g
+        .supersede(&fact_a, NewNode::now("fact", "b", "x"))
+        .await
+        .unwrap();
+    g.relate(&second, &fact_b, relation::MENTIONS)
+        .await
+        .unwrap();
+    clock.set(Millis(3000));
+    let fact_c = g
+        .supersede(&fact_b, NewNode::now("fact", "c", "x"))
+        .await
+        .unwrap();
+
+    // Act
+    let repaired = g.repair_superseded_mentions().await.unwrap();
+
+    // Assert
+    assert_eq!(repaired, 2);
+    for entity in [&first, &second] {
+        let rows = g
+            .backend
+            .query(
+                "SELECT COUNT(*) FROM edges WHERE src = ?1 AND dst = ?2 AND type = ?3 AND tx_to = ?4",
+                &[
+                    entity.as_str().into(),
+                    fact_c.as_str().into(),
+                    relation::MENTIONS.into(),
+                    FOREVER.into(),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows[0].get_i64(0).unwrap(), 1, "{entity:?} must mention C");
+    }
+}

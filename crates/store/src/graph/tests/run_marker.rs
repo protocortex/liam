@@ -184,3 +184,59 @@ async fn a_repair_stamped_with_a_run_is_cancelled_by_its_marker() {
     // Assert
     assert_eq!(count(&replayed, "edges").await, before);
 }
+
+const BASE_VERSIONS: usize = 500;
+const MAX_LOOKUP_GROWTH_RATIO: f64 = 2.5;
+
+/// Builds one subject with `versions` versions and returns how many chain
+/// steps one repair pass queried.
+async fn lookups_to_repair_chain_of(versions: usize) -> usize {
+    let g = DefaultGraph::open(":memory:", GraphConfig::new(8))
+        .await
+        .unwrap();
+    for version in 0..versions {
+        let mut node = NewNode::entity("person", "Kim").with_producer("client");
+        node.content = format!("version {version}");
+        g.upsert_by(node).await.unwrap();
+    }
+    TERMINAL_LOOKUPS.with(|n| n.set(0));
+    g.repair_superseded_mentions().await.unwrap();
+    TERMINAL_LOOKUPS.with(std::cell::Cell::get)
+}
+
+#[tokio::test]
+async fn repairing_a_long_supersession_chain_grows_linearly() {
+    // Arrange
+    let at_n = lookups_to_repair_chain_of(BASE_VERSIONS).await;
+
+    // Act
+    let at_2n = lookups_to_repair_chain_of(2 * BASE_VERSIONS).await;
+
+    // Assert
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = at_2n as f64 / at_n as f64;
+    assert!(
+        ratio < MAX_LOOKUP_GROWTH_RATIO,
+        "lookups grew {ratio:.2}x ({at_n} -> {at_2n}) when versions doubled"
+    );
+}
+
+#[tokio::test]
+async fn a_cached_terminal_superseded_mid_run_is_not_reused() {
+    // Arrange
+    let g = DefaultGraph::open(":memory:", GraphConfig::new(8))
+        .await
+        .unwrap();
+    let v1 = g.insert(fact("v1")).await.unwrap();
+    let v2 = g.supersede(&v1, fact("v2")).await.unwrap();
+    let mut memo = HashMap::from([(v1.clone(), v2.clone())]);
+    let v3 = g.supersede(&v2, fact("v3")).await.unwrap();
+
+    // Act
+    let terminal = g.terminal_supersession(&v1, &mut memo).await.unwrap();
+
+    // Assert
+    assert_eq!(terminal, v3);
+    assert_eq!(memo.get(&v1), Some(&v3));
+    assert_eq!(memo.get(&v2), Some(&v3));
+}

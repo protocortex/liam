@@ -1872,11 +1872,14 @@ impl<B: Backend> Graph<B> {
 
         let mut inserted = 0usize;
         let mut processed: Vec<(Millis, EdgeOutcome)> = Vec::with_capacity(supersede_rows.len());
+        let mut terminals: HashMap<NodeId, NodeId> = HashMap::new();
 
         for row in &supersede_rows {
             let original = NodeId::from_raw(row.get_string(0)?);
             let tx_from = Millis(row.get_i64(1)?);
-            let terminal = self.terminal_supersession(&original).await?;
+            let terminal = self
+                .terminal_supersession(&original, &mut terminals)
+                .await?;
 
             let mention_rows = self
                 .backend
@@ -2016,25 +2019,55 @@ impl<B: Backend> Graph<B> {
     /// moving to that edge's `src`, until no further supersession is found.
     /// A node superseded only once returns after a single step; a node never
     /// superseded again returns `original` itself unchanged.
-    async fn terminal_supersession(&self, original: &NodeId) -> Result<NodeId> {
+    ///
+    /// `memo` maps every node already walked to its terminal, so a long chain
+    /// is walked once per run instead of once per link. A cached terminal can
+    /// be superseded later in the same run, so each hit is checked before use.
+    async fn terminal_supersession(
+        &self,
+        original: &NodeId,
+        memo: &mut HashMap<NodeId, NodeId>,
+    ) -> Result<NodeId> {
+        let mut walked = Vec::new();
         let mut current = original.clone();
-        loop {
-            let rows = self
-                .backend
-                .query(
-                    "SELECT src FROM edges WHERE dst = ?1 AND type = ?2 AND tx_to = ?3",
-                    &[
-                        current.as_str().into(),
-                        crate::types::relation::SUPERSEDES.into(),
-                        FOREVER.into(),
-                    ],
-                )
-                .await?;
-            match rows.first() {
-                Some(row) => current = NodeId::from_raw(row.get_string(0)?),
-                None => return Ok(current),
+        let terminal = loop {
+            let candidate = memo
+                .get(&current)
+                .cloned()
+                .unwrap_or_else(|| current.clone());
+            let Some(next) = self.superseding_node(&candidate).await? else {
+                break candidate;
+            };
+            if candidate != current {
+                walked.push(candidate);
             }
+            walked.push(current);
+            current = next;
+        };
+        for node in walked {
+            memo.insert(node, terminal.clone());
         }
+        Ok(terminal)
+    }
+
+    /// The node whose live `SUPERSEDES` edge points at `node`, if any.
+    async fn superseding_node(&self, node: &NodeId) -> Result<Option<NodeId>> {
+        #[cfg(test)]
+        TERMINAL_LOOKUPS.with(|n| n.set(n.get() + 1));
+        let rows = self
+            .backend
+            .query(
+                "SELECT src FROM edges WHERE dst = ?1 AND type = ?2 AND tx_to = ?3",
+                &[
+                    node.as_str().into(),
+                    crate::types::relation::SUPERSEDES.into(),
+                    FOREVER.into(),
+                ],
+            )
+            .await?;
+        rows.first()
+            .map(|row| row.get_string(0).map(NodeId::from_raw))
+            .transpose()
     }
 
     /// The stored run state, or `None` when this store has never clustered.
@@ -2608,6 +2641,13 @@ fn intern(index: &mut HashMap<String, usize>, labels: &mut Vec<String>, id: Stri
     labels.push(id.clone());
     index.insert(id, i);
     i
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Chain steps queried on this thread, so a test can tell linear work
+    /// from quadratic work.
+    static TERMINAL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
