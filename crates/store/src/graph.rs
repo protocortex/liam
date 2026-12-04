@@ -2031,21 +2031,18 @@ impl<B: Backend> Graph<B> {
         let mut walked = Vec::new();
         let mut current = original.clone();
         let terminal = loop {
-            if let Some(known) = memo.get(&current).cloned() {
-                if self.superseding_node(&known).await?.is_none() {
-                    break known;
-                }
-                walked.push(current.clone());
-                current = known;
-                continue;
+            let candidate = memo
+                .get(&current)
+                .cloned()
+                .unwrap_or_else(|| current.clone());
+            let Some(next) = self.superseding_node(&candidate).await? else {
+                break candidate;
+            };
+            if candidate != current {
+                walked.push(candidate);
             }
-            match self.superseding_node(&current).await? {
-                Some(next) => {
-                    walked.push(current.clone());
-                    current = next;
-                }
-                None => break current,
-            }
+            walked.push(current);
+            current = next;
         };
         for node in walked {
             memo.insert(node, terminal.clone());

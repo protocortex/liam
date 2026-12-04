@@ -237,4 +237,6 @@ async fn a_cached_terminal_superseded_mid_run_is_not_reused() {
 
     // Assert
     assert_eq!(terminal, v3);
+    assert_eq!(memo.get(&v1), Some(&v3));
+    assert_eq!(memo.get(&v2), Some(&v3));
 }
