@@ -111,6 +111,8 @@ jobs:
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
             tool_eval::embedder_ranking_regression::recall_dog_k3 \
             tool_eval::embedder_ranking_regression::recall_dog_k8 \
+            tool_eval::tiering_on::tests::cross_language_recall_with_tiering_on \
+            tool_eval::tiering_on::tests::multilingual_recall_with_tiering_on \
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh linux_x86_64 arctic_bin bin.log
 
@@ -232,6 +234,8 @@ jobs:
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
             tool_eval::embedder_ranking_regression::recall_dog_k3 \
             tool_eval::embedder_ranking_regression::recall_dog_k8 \
+            tool_eval::tiering_on::tests::cross_language_recall_with_tiering_on \
+            tool_eval::tiering_on::tests::multilingual_recall_with_tiering_on \
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh macos_arm64 arctic_bin bin.log
 
@@ -353,6 +357,8 @@ jobs:
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
             tool_eval::embedder_ranking_regression::recall_dog_k3 \
             tool_eval::embedder_ranking_regression::recall_dog_k8 \
+            tool_eval::tiering_on::tests::cross_language_recall_with_tiering_on \
+            tool_eval::tiering_on::tests::multilingual_recall_with_tiering_on \
             --nocapture --test-threads=1 2>&1 | tee bin.log
           ci/check-count.sh linux_arm64 arctic_bin bin.log
 

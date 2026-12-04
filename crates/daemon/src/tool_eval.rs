@@ -102,6 +102,8 @@ pub(crate) fn labels_in_order(recall_text: &str) -> Vec<String> {
         .collect()
 }
 
+mod tiering_on;
+
 /// Real-tier: `#[ignore]`d, since it
 /// downloads model weights on first run and takes real time (see the module
 /// doc's "Two tiers" section for the exact run command). A sibling of `mod

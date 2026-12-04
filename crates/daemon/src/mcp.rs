@@ -1127,7 +1127,7 @@ impl MemoryServer {
         description = "Retrieve relevant long-term memory.",
         output_schema = reply::output_schema()
     )]
-    async fn recall_tool(
+    pub(crate) async fn recall_tool(
         &self,
         Parameters(args): Parameters<RecallArgs>,
         cancel: CancellationToken,
