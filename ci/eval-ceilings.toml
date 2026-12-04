@@ -7,14 +7,17 @@
 [expected_passed.macos_arm64]
 arctic_lib = 5
 arctic_bin = 5
+rebuild_time = 3
 
 [expected_passed.linux_x86_64]
 arctic_lib = 5
 arctic_bin = 5
+rebuild_time = 3
 
 [expected_passed.linux_arm64]
 arctic_lib = 5
 arctic_bin = 5
+rebuild_time = 3
 
 # Ceilings for the RSS eval (retrieval_eval::rss_eval), read by
 # ci/check-rss.sh. Each is the highest of three runs plus 10 percent, in bytes.
@@ -44,3 +47,23 @@ size_100000 = 112653517
 [rss_peak_bytes.linux_arm64]
 size_2000 = 110644020
 size_100000 = 110644020
+
+# Ceilings in seconds, read by ci/check-ceiling.sh. Each is the highest of three
+# measured runs on that platform plus 10 percent. A measured value above its
+# ceiling fails the job. A rebuild measure times `Graph::rebuild_from_log`
+# over a log of that many nodes.
+
+[ceilings.macos_arm64]
+rebuild_1k_secs = 2.68
+rebuild_10k_secs = 5.43
+rebuild_100k_secs = 35.49
+
+[ceilings.linux_x86_64]
+rebuild_1k_secs = 0.168
+rebuild_10k_secs = 1.79
+rebuild_100k_secs = 21.39
+
+[ceilings.linux_arm64]
+rebuild_1k_secs = 0.142
+rebuild_10k_secs = 1.59
+rebuild_100k_secs = 22.02
