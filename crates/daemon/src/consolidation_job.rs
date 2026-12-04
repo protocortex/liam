@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Context;
 use async_trait::async_trait;
 use liam_daemon::config::{Config, Provider};
 use liam_daemon::consolidation::hooks::{
@@ -28,18 +27,12 @@ use tokio_util::sync::CancellationToken;
 
 use liam_log::crypto::KeyRegistry;
 
-use crate::extraction::gate::ProviderGate;
-use crate::extraction::setup::{
-    self as extraction_setup, sweep_stale_sidecar, Backend, DaemonFiles,
-};
+use crate::extraction::setup::{self as extraction_setup, sweep_stale_sidecar, DaemonFiles};
 use crate::extraction::sidecar::SystemRam;
 use crate::mcp::MemoryServer;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
 use crate::shutdown::Shutdown;
-use crate::summary::file_cache::{summary_cache_path, FileSummaryCache};
-use crate::summary::hooks::SummaryHooks;
-use crate::summary::summariser::Summariser;
 use crate::tiering::hooks::TierHooks;
 use crate::{maintenance_steps, Resynthesis};
 
@@ -137,58 +130,17 @@ fn extraction_hook(
     };
     let hooks = match config.provider {
         Provider::Local => extraction_setup::build(config, files)?,
-        hosted => extraction_setup::build_with(config, files, hosted_extraction(setup, hosted)?)?,
+        hosted => anyhow::bail!("extraction provider {} is not available", hosted.name()),
     };
     Ok(Some(Arc::new(hooks)))
 }
 
-fn hosted_extraction(setup: &JobSetup<'_>, provider: Provider) -> anyhow::Result<Backend> {
-    let metrics = setup
-        .metrics
-        .clone()
-        .context("hosted extraction needs the metrics recorder")?;
-    crate::hosted::extraction_backend(setup.config, provider, metrics)
-}
-
-fn hosted_summariser(
-    setup: &JobSetup<'_>,
-    provider: Provider,
-) -> anyhow::Result<Arc<dyn Summariser>> {
-    let metrics = setup
-        .metrics
-        .clone()
-        .context("hosted summaries need the metrics recorder")?;
-    crate::hosted::summariser(setup.config, provider, metrics)
-}
-
-/// `None` while summaries are off, which they are for the removed local
-/// provider: only a hosted one writes them.
+/// Always `None`: no summariser is wired in this build.
 fn summary_hook(
-    setup: &JobSetup<'_>,
-    permits: &Arc<Semaphore>,
+    _setup: &JobSetup<'_>,
+    _permits: &Arc<Semaphore>,
 ) -> anyhow::Result<Option<Arc<dyn SummaryHook>>> {
-    let config = &setup.config.summary;
-    if !config.enabled || config.provider == Provider::Local {
-        return Ok(None);
-    }
-    let summariser = hosted_summariser(setup, config.provider)?;
-    let cache = FileSummaryCache::open(
-        summary_cache_path(setup.database_path),
-        summariser.identity().clone(),
-    )
-    .context("could not open the summary cache")?;
-    let gate = Arc::new(ProviderGate::new(
-        setup.config.hosted.privacy.clone(),
-        config.provider,
-    ));
-    Ok(Some(Arc::new(SummaryHooks {
-        config: config.clone(),
-        summariser,
-        gate: Some(gate),
-        permits: permits.clone(),
-        cache: Arc::new(cache),
-        embedder: Arc::new(StoreEmbedder(setup.embedder.clone())),
-    })))
+    Ok(None)
 }
 
 /// Why a run asked for by hand did not finish.
