@@ -1243,9 +1243,23 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "relate",
         description = "Record a relationship between two memories, using the handles recall returns."
     )]
-    async fn relate(&self, Parameters(args): Parameters<RelateArgs>) -> String {
+    async fn relate_tool(
+        &self,
+        Parameters(args): Parameters<RelateArgs>,
+    ) -> rmcp::model::CallToolResult {
+        self.relate_with(args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
+    pub(crate) async fn relate(&self, Parameters(args): Parameters<RelateArgs>) -> String {
+        self.relate_with(args).await.text().to_string()
+    }
+
+    async fn relate_with(&self, args: RelateArgs) -> ToolReply {
         // Lower-cased here, at the client boundary, so `Mentions` and
         // `mentions` are one relation instead of two. The clustering dedup keys
         // on the type string, so leaving both would let a pair reach weight 2.0
@@ -1255,7 +1269,7 @@ impl MemoryServer {
         // ADR-0001; this only closes the accidental half of it.
         let kind = args.kind.trim().to_lowercase();
         if kind.is_empty() {
-            return "relate failed: type must not be empty".to_string();
+            return ToolReply::failed("relate failed: type must not be empty");
         }
         // `supersedes` is written only inside `Graph::supersede`'s transaction
         // and carries version history. A client able to assert it could rewrite
@@ -1266,33 +1280,37 @@ impl MemoryServer {
         // read as version history in the table and still count as a semantic
         // edge in every recompute.
         if kind == relation::SUPERSEDES {
-            return format!(
+            return ToolReply::failed(format!(
                 "relate failed: '{}' is reserved for version history",
                 relation::SUPERSEDES
-            );
+            ));
         }
         let (from, to) = match (
             on_store!(self, |store| store.resolve_handle(&args.from)),
             on_store!(self, |store| store.resolve_handle(&args.to)),
         ) {
-            (Err(e), _) => return format!("relate failed: from: {e}"),
-            (_, Err(e)) => return format!("relate failed: to: {e}"),
+            (Err(e), _) => return ToolReply::failed(format!("relate failed: from: {e}")),
+            (_, Err(e)) => return ToolReply::failed(format!("relate failed: to: {e}")),
             (Ok(from), Ok(to)) => (from, to),
         };
         // Compared after resolution, not before: two different handles can name
         // the same node, and a self-loop carries no meaning for clustering
         // while looking exactly like a client bug worth reporting back.
         if from == to {
-            return format!(
+            return ToolReply::failed(format!(
                 "relate failed: from and to are the same node ({})",
                 from.handle()
-            );
+            ));
         }
         // The edge id is dropped rather than echoed. Nothing takes one as
         // input, and a ULID costs 19 tokens in the reply for no reachable use.
         match on_store!(self, |store| store.relate(&from, &to, &kind)) {
-            Ok(_) => format!("related {} -{kind}-> {}", from.handle(), to.handle()),
-            Err(e) => format!("relate failed: {e}"),
+            Ok(_) => ToolReply::ok(format!(
+                "related {} -{kind}-> {}",
+                from.handle(),
+                to.handle()
+            )),
+            Err(e) => ToolReply::failed(format!("relate failed: {e}")),
         }
     }
 
@@ -1390,11 +1408,21 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "feedback",
         description = "Say whether a result recall returned was correct, using its handle. \
                        Verdicts decide which memories stay fast to search."
     )]
+    async fn feedback_tool(
+        &self,
+        Parameters(args): Parameters<FeedbackArgs>,
+    ) -> rmcp::model::CallToolResult {
+        feedback::give(self, args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn feedback(&self, Parameters(args): Parameters<FeedbackArgs>) -> String {
-        feedback::give(self, args).await
+        feedback::give(self, args).await.text().to_string()
     }
 
     #[tool(
@@ -1408,12 +1436,22 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "delete",
         description = "Count what deleting a subject or one event would destroy, per store, \
                        without changing anything. Deleting happens with `liamd delete`, with the \
                        daemon stopped. Only producers listed under [admin] may call it."
     )]
+    async fn delete_tool(
+        &self,
+        Parameters(args): Parameters<DeleteArgs>,
+    ) -> rmcp::model::CallToolResult {
+        delete::read(self, args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn delete(&self, Parameters(args): Parameters<DeleteArgs>) -> String {
-        delete::read(self, args).await
+        delete::read(self, args).await.text().to_string()
     }
 
     #[tool(

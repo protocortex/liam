@@ -11,6 +11,7 @@ use liam_store::NodeId;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::reply::ToolReply;
 use super::MemoryServer;
 use crate::tiering::usage::BoundedMap;
 
@@ -218,10 +219,10 @@ impl Feedback {
     }
 }
 
-pub(super) async fn give(server: &MemoryServer, args: FeedbackArgs) -> String {
+pub(super) async fn give(server: &MemoryServer, args: FeedbackArgs) -> ToolReply {
     match record(server, args).await {
-        Ok(()) => "feedback recorded".to_string(),
-        Err(error) => format!("feedback failed: {error}"),
+        Ok(()) => ToolReply::ok("feedback recorded"),
+        Err(error) => ToolReply::failed(format!("feedback failed: {error}")),
     }
 }
 

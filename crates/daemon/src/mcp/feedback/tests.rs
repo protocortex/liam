@@ -40,6 +40,10 @@ async fn fixture(per_hour: Option<u32>) -> Fixture {
     }
 }
 
+async fn give(server: &MemoryServer, args: FeedbackArgs) -> String {
+    super::give(server, args).await.text().to_string()
+}
+
 fn verdict(handle: &str, correct: bool) -> FeedbackArgs {
     FeedbackArgs {
         result_id: handle.to_string(),
@@ -403,4 +407,28 @@ fn a_handle_forgotten_for_a_deleted_node_is_no_longer_accepted() {
         handles.resolve(&handle),
         Err(FeedbackError::NotIssued(_))
     ));
+}
+
+#[tokio::test]
+async fn the_feedback_tool_sets_is_error_only_when_the_verdict_fails() {
+    // Arrange
+    let fixture = fixture(Some(PER_HOUR)).await;
+    fixture
+        .store
+        .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
+        .await
+        .unwrap();
+    let handle = handle_in(&recall(&fixture.server, "wombat Pixel").await);
+    let cases = [(handle.as_str(), false), ("NOSUCHHANDLE", true)];
+
+    for (result_id, expect_error) in cases {
+        // Act
+        let result = fixture
+            .server
+            .feedback_tool(Parameters(verdict(result_id, true)))
+            .await;
+
+        // Assert
+        assert_eq!(result.is_error, Some(expect_error), "{result_id}");
+    }
 }
