@@ -15,3 +15,32 @@ arctic_bin = 5
 [expected_passed.linux_arm64]
 arctic_lib = 5
 arctic_bin = 5
+
+# Ceilings for the RSS eval (retrieval_eval::rss_eval), read by
+# ci/check-rss.sh. Each is the highest of three runs plus 10 percent, in bytes.
+# A key is size_ followed by the number of rows. Idle is resident memory with
+# the filled store open, peak is the process high-water mark.
+
+[rss_idle_bytes.macos_arm64]
+size_2000 = 19914752
+size_100000 = 50174362
+
+[rss_idle_bytes.linux_x86_64]
+size_2000 = 25988301
+size_100000 = 52769588
+
+[rss_idle_bytes.linux_arm64]
+size_2000 = 23397581
+size_100000 = 50588877
+
+[rss_peak_bytes.macos_arm64]
+size_2000 = 19932775
+size_100000 = 50174362
+
+[rss_peak_bytes.linux_x86_64]
+size_2000 = 112576922
+size_100000 = 112653517
+
+[rss_peak_bytes.linux_arm64]
+size_2000 = 110644020
+size_100000 = 110644020
