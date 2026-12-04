@@ -77,6 +77,7 @@ pub struct PrivacyGate {
 }
 
 impl PrivacyGate {
+    #[allow(dead_code)] // no hosted provider is built; tests construct this
     pub fn new(policy: PrivacyConfig) -> Self {
         Self { policy }
     }
@@ -154,6 +155,7 @@ pub struct ProviderGate {
 }
 
 impl ProviderGate {
+    #[allow(dead_code)] // no hosted provider is built; tests construct this
     pub fn new(policy: PrivacyConfig, provider: Provider) -> Self {
         Self {
             gate: PrivacyGate::new(policy),

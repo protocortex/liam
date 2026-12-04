@@ -118,6 +118,28 @@ async fn rules_only_extraction_writes_mention_facts_and_starts_no_model() {
 }
 
 #[tokio::test]
+async fn a_default_config_runs_the_rules_pass_and_the_model_records_zero_calls() {
+    // Arrange: nothing but `enabled` differs from the default config
+    let mut harness = Harness::new();
+    harness.config.gc.max_resynth_per_tick = 0;
+    let server = with_ada(&harness, 2).await;
+    let store = server.store().await.unwrap();
+    let provider = ProviderDouble::new();
+    let part = extraction_part(&harness, &provider, ExtractionConfig::default());
+    let job = harness.job_with_hooks(&server, honest(), None, hooks_of(part));
+
+    // Act
+    let outcome = job.tick().await;
+
+    // Assert
+    assert_eq!(outcome, Some(RunOutcome::Committed));
+    assert_eq!(mention_facts(&store).await.len(), 2);
+    assert_eq!(provider.model.calls(), 0);
+    assert_eq!(provider.opens(), 0);
+    assert_eq!(cursor_of(&store).await, None);
+}
+
+#[tokio::test]
 async fn a_model_that_never_starts_does_not_stall_the_rules_over_three_runs() {
     // Arrange: two events a run, so the later notes are only in later windows
     let harness = Harness::new();
