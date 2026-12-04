@@ -6,17 +6,17 @@
 
 [expected_passed.macos_arm64]
 arctic_lib = 5
-arctic_bin = 5
+arctic_bin = 7
 rebuild_time = 3
 
 [expected_passed.linux_x86_64]
 arctic_lib = 5
-arctic_bin = 5
+arctic_bin = 7
 rebuild_time = 3
 
 [expected_passed.linux_arm64]
 arctic_lib = 5
-arctic_bin = 5
+arctic_bin = 7
 rebuild_time = 3
 
 # Ceilings for the RSS eval (retrieval_eval::rss_eval), read by
@@ -68,3 +68,35 @@ rebuild_100k_secs = 56.92
 rebuild_1k_secs = 0.258
 rebuild_10k_secs = 2.89
 rebuild_100k_secs = 40.03
+
+# Recall with tiering on, measured through the recall tool by the two
+# tool_eval::tiering_on tests. The demoted share of memories is moved to the
+# cold tier before any question runs. `result` is "pass" only when every
+# platform passes: the cross-language hit@8 stays at or above its floor and
+# each gating language of the multilingual set stays within 0.05 of its
+# baseline nDCG@10 (mean within 0.02). Tiering stays off by default unless
+# `result` is "pass". Update a platform in the same change that re-measures it.
+[tiering_gate]
+demoted_fraction = 0.5
+result = "fail"
+
+[tiering_gate.macos_arm64]
+result = "fail"
+crosslingual_hit_at_8 = 0.958
+crosslingual_floor = 0.917
+multilingual_mean_ndcg_at_10 = 0.752
+multilingual_baseline_mean_ndcg_at_10 = 0.951
+
+[tiering_gate.linux_x86_64]
+result = "fail"
+crosslingual_hit_at_8 = 0.938
+crosslingual_floor = 0.917
+multilingual_mean_ndcg_at_10 = 0.751
+multilingual_baseline_mean_ndcg_at_10 = 0.951
+
+[tiering_gate.linux_arm64]
+result = "fail"
+crosslingual_hit_at_8 = 0.958
+crosslingual_floor = 0.917
+multilingual_mean_ndcg_at_10 = 0.740
+multilingual_baseline_mean_ndcg_at_10 = 0.951
