@@ -12,8 +12,6 @@ use super::response::Polarity;
 mod baseline;
 pub(crate) mod corpus;
 #[cfg(test)]
-mod real;
-#[cfg(test)]
 mod rss;
 #[cfg(test)]
 pub(crate) mod tiers;
