@@ -290,7 +290,7 @@ impl Backend for Interposing {
 /// while delegating every other call straight through.
 ///
 /// `Interposing` (above) wraps `Backend`, not `BackendTx`, and its own
-/// `begin` just delegates straight through (WU-1), so it never sees a
+/// `begin` just delegates straight through, so it never sees a
 /// transaction-scoped call; this is a separate, transaction-scoped fault
 /// injector, purpose-built for `a_mid_transaction_db_failure_leaves_zero_rows`.
 struct FailingTx<'a> {

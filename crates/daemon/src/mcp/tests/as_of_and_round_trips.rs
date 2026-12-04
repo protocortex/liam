@@ -136,7 +136,7 @@ async fn recall_without_as_of_behaves_like_no_time_filter() {
         .await;
 
     // Assert: omitting as_of still finds the current version, the same
-    // behavior every pre-WU-2 recall test already pins.
+    // behavior every earlier recall test already pins.
     assert!(out.contains("] Now"), "missing match: {out}");
 }
 
@@ -144,7 +144,7 @@ async fn recall_without_as_of_behaves_like_no_time_filter() {
 async fn remember_then_recall_round_trips_confidence_and_attributes_through_the_tool_call() {
     // Given a fixture written with attributes, confidence, and valid_from
     // all set, through the real `remember` tool call rather than a direct
-    // store write like WU-1's per-field tests used.
+    // store write like the per-field tests used.
     let server = plain_server().await;
     let out = server
         .remember(Parameters(RememberArgs {
@@ -183,7 +183,7 @@ async fn recall_as_of_round_trip_through_remember_and_recall_tool_calls() {
     // call, the second superseding the first exactly as `upsert_by`
     // semantics work. The clock is advanced explicitly between the two
     // writes rather than relying on the real clock's resolution, the
-    // exact flakiness `server_with_clock` (WU-2) exists to avoid.
+    // exact flakiness `server_with_clock` exists to avoid.
     let clock = Arc::new(FixedClock::new(Millis(1000)));
     let server = server_with_clock(clock.clone()).await;
     remember_version(&server, "before update", "zorbnax widget status is draft").await;
@@ -219,7 +219,7 @@ async fn remember_and_recall_are_registered_with_the_argument_names_clients_send
     // As `relate_is_registered_with_the_argument_names_clients_send`:
     // every other test in this module calls these tools directly, so
     // none would notice a tool falling out of the router, or one of
-    // WU-1/WU-2's new fields silently dropped from its schema.
+    // the new fields silently dropped from its schema.
     let server = plain_server().await;
     let tools = server.tool_router.list_all();
 

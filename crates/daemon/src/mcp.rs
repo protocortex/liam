@@ -406,7 +406,7 @@ pub struct MemoryServer {
     /// `#[derive(Clone)]` above) and calls `set_producer` on the clone.
     ///
     /// An `OnceLock`, not a plain `String`, because of WHEN the accept loop
-    /// (WU-8) learns which producer to stamp: only after the MCP
+    /// learns which producer to stamp: only after the MCP
     /// `initialize` handshake completes, which happens inside `rmcp`'s
     /// `serve`. By then this `MemoryServer` is already moved into the `Arc`
     /// backing the running session and reachable only as `&MemoryServer`
@@ -670,7 +670,7 @@ impl MemoryServer {
     /// Stamps `id` as this connection's producer through `&self`. The
     /// `&self` receiver, not `self`, is the reason `producer` is an
     /// `OnceLock` rather than a plain `String` at all: the accept loop
-    /// (WU-8) only learns a connecting client's declared name once `rmcp`'s
+    /// only learns a connecting client's declared name once `rmcp`'s
     /// `serve` returns a `RunningService`, and by then the `MemoryServer`
     /// driving that connection is reachable only as `&MemoryServer`
     /// (`RunningService::service`). `OnceLock::set` is a `&self` method for

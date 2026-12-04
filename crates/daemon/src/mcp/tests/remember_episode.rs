@@ -474,7 +474,7 @@ async fn remember_with_episode_rejects_an_out_of_bounds_fact_index() {
 #[tokio::test]
 async fn remember_with_episode_rejects_an_unrecognized_reference_form() {
     // Given an episode whose edge references "bogus:0", deliberately not
-    // "entity:0" (which becomes valid from WU-5 on)
+    // "entity:0", which is a valid reference form
     let server = plain_server().await;
     let marker = "episode unrecognized reference rejection content";
     let before = server

@@ -56,7 +56,7 @@ pub(super) const CORPUS: &[Fact] = &[
                    without a single course correction.",
         ..FACT_DEFAULTS
     },
-    // VectorSemantic: real-embedder tier only (WU-4); this WU just authors
+    // VectorSemantic: real-embedder tier only; this entry just authors
     // the fact and its paraphrase-target `Question.query_text`.
     Fact {
         kind: "fact",
@@ -1077,7 +1077,7 @@ pub(super) const QUESTIONS: &[Question] = &[
         expected_relevant: &["Falconer Demo Day"],
         answer: "45 minute",
     },
-    // VectorSemantic (real-embedder tier only, WU-4): each query_text is a
+    // VectorSemantic (real-embedder tier only): each query_text is a
     // paraphrase with weak lexical overlap against its expected fact.
     Question {
         name: "vector_solar_charging",

@@ -3,7 +3,7 @@
 
 use super::*;
 
-// ---- WU-2: Graph::ingest_episode core (no dedup) ----
+// ---- Graph::ingest_episode core (no dedup) ----
 
 #[tokio::test]
 async fn two_new_facts_and_an_edge_between_them_commit_together() {
@@ -262,7 +262,7 @@ async fn empty_nodes_and_edges_succeeds_trivially() {
     assert!(result.edge_ids.is_empty());
 }
 
-// ---- WU-3: subject-based dedup inside ingest_episode ----
+// ---- subject-based dedup inside ingest_episode ----
 
 #[tokio::test]
 async fn a_node_with_a_subject_already_live_outside_the_call_gets_superseded() {

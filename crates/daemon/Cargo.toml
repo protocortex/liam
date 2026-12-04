@@ -65,7 +65,7 @@ time = "0.3"
 # the lock the real daemon needs. Hand-rolled argv matching gets that wrong by
 # omission, which is the expensive kind of wrong here.
 clap = { version = "4", features = ["derive"] }
-# WU-6c's ordered shutdown needs exactly one thing from here:
+# The ordered shutdown needs exactly one thing from here:
 # `CancellationToken`, to tell the accept loop to stop taking new connections.
 # Already in the shipped tree via rmcp's `transport-async-rw`, so this is a new
 # direct edge, not a new crate. No features: `tokio_util::sync` is ungated, and
@@ -101,13 +101,13 @@ liam-store = { path = "../store", features = ["test-support"] }
 tempfile = "3"
 # Test log writers implement `LogWriter`, whose `log_id` returns a `Uuid`.
 uuid = { version = "1", default-features = false }
-# Several tests drive deadlines with a paused clock instead of a real sleep. `full` (line 28)
-# does not include this; resolver v2 keeps it out of the production build.
+# Several tests drive deadlines with a paused clock instead of a real sleep. The `full` feature
+# of the `[dependencies]` tokio entry does not include this; resolver v2 keeps it out of the production build.
 tokio = { version = "1", features = ["test-util"] }
-# WU-8's two-client acceptance test needs a real MCP client to drive the
+# The two-client acceptance test needs a real MCP client to drive the
 # socket from the outside. `client` is the only feature this actually adds:
 # production plays the server role only, and `transport-async-rw` is already
-# enabled by the line-24 entry's feature graph. Resolver v2 (implied by
+# enabled by the `[dependencies]` rmcp entry's feature graph. Resolver v2 (implied by
 # edition 2021) keeps dev-only features out of the production build, so
 # `client` stays out of `liamd`. Verify with:
 #   cargo tree -e no-dev -p liam-daemon -f "{p} {f}" | grep "rmcp v"

@@ -3,7 +3,7 @@
 
 use super::*;
 
-// ---- WU-9: recompute against the fingerprint ----
+// ---- recompute against the fingerprint ----
 
 #[tokio::test]
 async fn the_edge_read_carries_the_fingerprint_of_the_rows_it_returned() {
@@ -245,7 +245,7 @@ async fn an_edge_landing_during_a_recompute_leaves_the_fingerprint_behind_not_ah
     assert_eq!(after.fingerprint.edge_count, 2);
 }
 
-// ---- WU-11a: the shared refresh seam (ADR-0002 Amendment 6) ----
+// ---- the shared refresh seam (ADR-0002 Amendment 6) ----
 
 #[tokio::test]
 async fn the_staleness_check_reads_state_and_live_in_one_statement() {
@@ -339,4 +339,4 @@ async fn refresh_reports_work_only_when_there_is_work() {
     );
 }
 
-// ---- WU-12a: community_groups ----
+// ---- community_groups ----
