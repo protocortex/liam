@@ -1,6 +1,6 @@
 # ADR-0020: arctic is the only model
 
-- **Status:** Accepted. Supersedes in part [ADR-0019](0019-remove-the-local-generation-model.md) where it keeps the extraction sidecar and hosted summaries, [ADR-0015](0015-load-the-llm-on-first-use-and-unload-it-when-idle.md) where it covers model use by extraction, and [ADR-0007](0007-bitemporal-facts-trust-arbitration-and-sidecar-extraction.md) where it describes sidecar extraction with a model.
+- **Status:** Accepted. Supersedes in part [ADR-0019](0019-remove-the-local-generation-model.md) where it keeps the extraction sidecar and hosted summaries, [ADR-0015](0015-load-the-llm-on-first-use-and-unload-it-when-idle.md) where it covers model use by extraction, and ADR-0007 (bitemporal facts and sidecar extraction, not yet in `docs/adr/`) where it describes sidecar extraction with a model.
 - **Date created:** 2026-12-04
 - **Date modified:** 2026-12-04
 
