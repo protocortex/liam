@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 use super::hooks::TierHooks;
 use super::verify::TierVerifier;
 use crate::config::LogConfig;
-use crate::extraction::sidecar::FreeRam;
+use crate::system_ram::FreeRam;
 
 /// An in-memory store on an event log under `dir`, read through `clock`.
 pub async fn logged_store(dir: &Path, clock: Arc<FixedClock>, dims: usize) -> DefaultGraph {

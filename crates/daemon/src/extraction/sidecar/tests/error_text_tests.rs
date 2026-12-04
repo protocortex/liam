@@ -101,23 +101,6 @@ fn a_secret_never_shows_in_its_debug_form() {
 }
 
 #[test]
-fn the_system_ram_reading_is_in_megabytes_and_never_exceeds_the_installed_memory() {
-    // Arrange
-    let installed_mb = System::new_with_specifics(
-        RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
-    )
-    .total_memory()
-        / BYTES_PER_MB;
-
-    // Act
-    let free = SystemRam.free_mb();
-
-    // Assert
-    assert!(installed_mb > 0);
-    assert!(free <= installed_mb, "{free} MB free of {installed_mb} MB");
-}
-
-#[test]
 fn a_fixed_port_is_used_as_configured() {
     // Arrange
     let config = ExtractionConfig {

@@ -36,8 +36,8 @@ use super::gate::ProviderGate;
 use super::identity::IdentitySource;
 use super::inputs::events_to_inputs;
 use super::prompt::PROMPT_VERSION;
-use super::sidecar::FreeRam;
 use crate::config::{resolve_vocabulary, ExtractionConfig, MAX_RUN_DEADLINE_SECS};
+use crate::system_ram::FreeRam;
 
 /// Entity pages the rules look for in each event. The cap bounds the memory
 /// and scan time of a store with a very large number of them.

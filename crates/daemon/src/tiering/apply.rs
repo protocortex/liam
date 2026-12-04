@@ -15,7 +15,7 @@ use tracing::{debug, error, info, warn};
 
 use super::planner::{PlannedMove, TierPlan};
 use super::verify::TierVerifier;
-use crate::extraction::sidecar::FreeRam;
+use crate::system_ram::FreeRam;
 
 /// Free memory below which no more vectors are computed, so a promotion pass
 /// cannot push the host into swap.

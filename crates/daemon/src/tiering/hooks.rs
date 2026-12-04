@@ -20,8 +20,8 @@ use super::apply::{apply_moves, ApplyDeps, TierReport as AppliedMoves};
 use super::caps::apply_caps;
 use super::planner::{plan, ExemptSet, PinnedSet, RollbackState};
 use super::utility::{utility, TierParams};
-use crate::extraction::sidecar::FreeRam;
 use crate::metrics::recorder::Metrics;
+use crate::system_ram::FreeRam;
 
 pub struct TierHooks {
     pub config: TieringConfig,

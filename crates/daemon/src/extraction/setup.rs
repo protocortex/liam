@@ -20,10 +20,11 @@ use super::hooks::ExtractionHooks;
 use super::identity::{GgufFile, IdentitySource};
 use super::provider::{pidfile_path, SidecarProvider, SystemStarter};
 use super::sidecar::stale::Pidfile;
-use super::sidecar::{FreeRam, SidecarGuard, SystemRam};
+use super::sidecar::SidecarGuard;
 use crate::config::ExtractionConfig;
 use crate::deletion::batch_store::{batch_store_path_for, BatchStore};
 use crate::deletion::send_ledger::{send_ledger_path_for, SendLedger};
+use crate::system_ram::{FreeRam, SystemRam};
 use liam_store::SystemClock;
 
 /// What the daemon knows that the configuration does not say.

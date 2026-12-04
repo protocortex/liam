@@ -28,12 +28,12 @@ use tokio_util::sync::CancellationToken;
 use liam_log::crypto::KeyRegistry;
 
 use crate::extraction::setup::{self as extraction_setup, sweep_stale_sidecar, DaemonFiles};
-use crate::extraction::sidecar::SystemRam;
 use crate::mcp::MemoryServer;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
 use crate::shutdown::Shutdown;
 use crate::summary::hooks::SummaryHooks;
+use crate::system_ram::SystemRam;
 use crate::tiering::hooks::TierHooks;
 use crate::{maintenance_steps, Resynthesis};
 

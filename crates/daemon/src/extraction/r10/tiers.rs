@@ -36,7 +36,7 @@ use crate::extraction::extractor::{
 use crate::extraction::inputs::ExtractionInput;
 use crate::extraction::response::Polarity;
 use crate::extraction::rules::extract_rules;
-use crate::extraction::sidecar::FreeRam;
+use crate::system_ram::FreeRam;
 
 const EMBEDDING_DIMS: usize = 8;
 const CLIENT: &str = "claude-code";
