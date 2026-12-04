@@ -17,14 +17,12 @@ defeat a delete.
 | `degraded_replies` | Count of `recall` replies that used a fallback, per tool and reason. See [Degraded replies](../reference/tools.md#degraded-replies). |
 | `tier_bytes` | Bytes of vectors and signatures in the hot and the cold tier. |
 | `log_bytes`, `archive_bytes` | Size of the log and archive directories. |
-| `peak_rss_bytes` | Resident memory of the daemon and the processes it started. |
+| `peak_rss_bytes` | Resident memory of the daemon. |
 | `consolidation_seconds`, `rollback_count` | Duration of the last run, and rolled-back runs since start. |
 | `items_promoted`, `items_reembedded` | What the last tier step moved, and the vectors it computed. |
 | `bloom_false_positive_rate` | Filter passes the log did not confirm, over those plus rejections. |
 | `ece` | Expected calibration error of item utility against feedback verdicts, in ten bins. Absent below `min_samples` verdicts. |
-| `rules_extraction_backlog`, `model_extraction_backlog` | Events past each extraction cursor. |
-| `model_calls`, `model_cost_micro_dollars` | Running totals per provider and model. |
-| `cache_hit_rate` | Hits over lookups in the extraction response cache. |
+| `rules_extraction_backlog` | Events past the extraction cursor. |
 | `deletion_backlog_count`, `deletion_backlog_age_days` | Open delete jobs, and the age of the oldest. |
 
 After each consolidation run the readings are compared with the previous run's.

@@ -292,3 +292,67 @@ fn the_notices_name_each_crate_the_download_client_links() {
     // Assert
     assert!(missing.is_empty(), "the notices must name {missing:?}");
 }
+
+/// Directories of history that keep the words of their day.
+const HISTORICAL_DIRS: [&str; 2] = ["docs/adr", "docs/specs"];
+
+/// The one page that names the removed `[hosted]` section, so an old `liam.toml`
+/// that fails to load can be looked up.
+const REMOVED_KEYS_PAGE: &str = "docs/reference/configuration.md";
+
+/// The markdown files at `dir` and below, as paths relative to the repository root.
+fn markdown_files(dir: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        if path.is_dir() {
+            if !HISTORICAL_DIRS.contains(&relative.as_str()) {
+                markdown_files(&path, root, found);
+            }
+        } else if relative.ends_with(".md") {
+            found.push(relative);
+        }
+    }
+}
+
+#[test]
+fn no_current_doc_mentions_hosted_providers() {
+    // Arrange
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().unwrap();
+    let mut files = vec!["README.md".to_owned(), "THIRD-PARTY-NOTICES.md".to_owned()];
+    markdown_files(&root.join("docs"), &root, &mut files);
+
+    // Act
+    let offenders: Vec<&String> = files
+        .iter()
+        .filter(|file| file.as_str() != REMOVED_KEYS_PAGE)
+        .filter(|file| read_root(file).to_lowercase().contains("hosted"))
+        .collect();
+
+    // Assert
+    assert!(
+        offenders.is_empty(),
+        "these files still mention hosted providers: {offenders:?}"
+    );
+}
+
+#[test]
+fn the_hosted_providers_page_is_gone() {
+    // Arrange
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/concepts/hosted-providers.md");
+
+    // Act
+    let exists = page.exists();
+
+    // Assert
+    assert!(
+        !exists,
+        "docs/concepts/hosted-providers.md must stay deleted"
+    );
+}

@@ -43,7 +43,7 @@ The full index is in [docs/README.md](docs/README.md).
 |---|---|
 | [Getting started](docs/getting-started/install.md) | [Install](docs/getting-started/install.md), [Running LIAM](docs/getting-started/running.md) |
 | Reference | [Tools](docs/reference/tools.md), [Configuration](docs/reference/configuration.md), [Feature flags](docs/reference/feature-flags.md) |
-| Concepts | [The event log](docs/concepts/event-log.md), [The embedder fingerprint](docs/concepts/embedder-fingerprint.md), [Reading modes](docs/concepts/reading-modes.md), [Summaries](docs/concepts/summaries.md), [Tiering](docs/concepts/tiering.md), [Extraction](docs/concepts/extraction.md), [Consolidation](docs/concepts/consolidation.md), [Hosted providers](docs/concepts/hosted-providers.md) |
+| Concepts | [The event log](docs/concepts/event-log.md), [The embedder fingerprint](docs/concepts/embedder-fingerprint.md), [Reading modes](docs/concepts/reading-modes.md), [Summaries](docs/concepts/summaries.md), [Tiering](docs/concepts/tiering.md), [Extraction](docs/concepts/extraction.md), [Consolidation](docs/concepts/consolidation.md) |
 | Operations | [Garbage collection](docs/operations/garbage-collection.md), [Deleting a subject](docs/operations/deleting-a-subject.md), [Metrics and alerts](docs/operations/metrics-and-alerts.md) |
 | Development | [Workspace](docs/development/workspace.md), [Build and test](docs/development/build-and-test.md), [Evaluating retrieval](docs/development/evaluating-retrieval.md), [Status and roadmap](docs/development/status-and-roadmap.md) |
 | Design history | [ADRs](docs/adr/), [Specs](docs/specs/), [Plans](docs/plans/) |

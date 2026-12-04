@@ -29,6 +29,6 @@ list.
   detection (Leiden), and retention GC by kind.
 - Labelled provenance. Every item says whether it was recorded, extracted or
   inferred and which log events it rests on, and strict reads never return
-  model-written text.
+  inferred text.
 - A model-free core. The store takes vectors as input. Embedding
   lives in a separate crate, so you swap models without touching storage.

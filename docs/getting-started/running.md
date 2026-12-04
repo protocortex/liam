@@ -87,8 +87,7 @@ one warning when the directory is readable by others, and you can fix it with
 `chmod 700`.
 
 `liam.toml` is your file, so LIAM never changes its mode. It holds paths and
-settings and no secrets: a hosted provider key is read from a key file that must be
-owner-only, or from the Keychain, and a key written into `liam.toml` is rejected.
+settings and no secrets, and a key written into `liam.toml` is rejected.
 
 If `liam.toml` is not found, `liamd` runs with mock models and logs one warning
 that names the path it looked for. Pass `--config <path>` or set `LIAM_CONFIG`.
