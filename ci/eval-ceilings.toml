@@ -4,6 +4,11 @@
 # fewer tests than named. Update a value in the same change that adds or
 # removes a named test.
 
+# The sha256 of the pinned arctic ONNX file. The model-tests cache key is built
+# from it, and a daemon test checks it against crates/model/src/onnx_pinned.rs.
+[model]
+arctic_sha256 = "03d923bb1850ebdccb068e2f3abd8aa43fe81c50d07d037ef103fe3d0fb78e3b"
+
 [expected_passed.macos_arm64]
 arctic_lib = 5
 arctic_bin = 7
