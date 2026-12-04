@@ -834,6 +834,23 @@ async fn the_consolidate_tool_runs_one_run_and_reports_how_it_ended() {
 }
 
 #[tokio::test]
+async fn the_consolidate_tool_sets_is_error_only_when_the_call_fails() {
+    // Arrange
+    let harness = Harness::new();
+    let (admin, job) = admin_server(&harness).await;
+
+    // Act
+    let succeeded = admin.consolidate_tool().await;
+    let running = job.running.try_lock().expect("the lock is free");
+    let failed = admin.consolidate_tool().await;
+    drop(running);
+
+    // Assert
+    assert_eq!(succeeded.is_error, Some(false));
+    assert_eq!(failed.is_error, Some(true));
+}
+
+#[tokio::test]
 async fn a_second_consolidate_while_a_run_holds_the_lock_is_busy_and_leaves_the_lock_alone() {
     // Arrange
     let harness = Harness::new();

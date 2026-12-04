@@ -347,3 +347,23 @@ fn a_degraded_label_renders_its_tool_and_reason() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_metrics_tool_sets_is_error_only_when_the_call_fails() {
+    // Arrange
+    let (metrics, _sink) = recorder();
+    let enabled = server(Some(metrics)).await;
+    let disabled = server(None).await;
+    let args = || MetricsArgs {
+        metric: None,
+        limit: None,
+    };
+
+    // Act
+    let succeeded = enabled.metrics_tool(Parameters(args())).await;
+    let failed = disabled.metrics_tool(Parameters(args())).await;
+
+    // Assert
+    assert_eq!(succeeded.is_error, Some(false));
+    assert_eq!(failed.is_error, Some(true));
+}

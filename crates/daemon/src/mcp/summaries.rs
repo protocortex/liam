@@ -9,6 +9,7 @@ use liam_store::{validate_scope, ChildKind, DefaultGraph, NodeId, Summary, Summa
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::reply::ToolReply;
 use super::MemoryServer;
 use crate::render;
 use crate::summary::as_retrieved;
@@ -57,10 +58,10 @@ fn rank(entries: Vec<SummaryEntry>, question: &[f32], min_similarity: f32) -> Ve
     scored.into_iter().map(|(_, summary)| summary).collect()
 }
 
-pub(super) async fn read(server: &MemoryServer, args: SummariesArgs) -> String {
+pub(super) async fn read(server: &MemoryServer, args: SummariesArgs) -> ToolReply {
     match run(server, args).await {
-        Ok(text) => text,
-        Err(reason) => format!("summaries failed: {reason}"),
+        Ok(text) => ToolReply::ok(text),
+        Err(reason) => ToolReply::failed(format!("summaries failed: {reason}")),
     }
 }
 

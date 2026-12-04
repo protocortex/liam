@@ -10,6 +10,7 @@ use liam_store::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::reply::ToolReply;
 use super::MemoryServer;
 use crate::render::fmt_millis;
 
@@ -66,13 +67,13 @@ struct Request {
     limit: usize,
 }
 
-pub(super) async fn read(server: &MemoryServer, args: FactsArgs) -> String {
+pub(super) async fn read(server: &MemoryServer, args: FactsArgs) -> ToolReply {
     let request = match Request::parse(args) {
         Ok(request) => request,
-        Err(reason) => return format!("facts failed: {reason}"),
+        Err(reason) => return ToolReply::failed(format!("facts failed: {reason}")),
     };
     if request.limit == 0 {
-        return NO_FACTS.to_string();
+        return ToolReply::ok(NO_FACTS);
     }
     let Request {
         subject,
@@ -88,14 +89,14 @@ pub(super) async fn read(server: &MemoryServer, args: FactsArgs) -> String {
     };
     let page = match page {
         Ok(page) => page,
-        Err(error) => return format!("facts failed: {error}"),
+        Err(error) => return ToolReply::failed(format!("facts failed: {error}")),
     };
     tracing::debug!(rows = page.facts.len(), "facts read");
     if page.facts.is_empty() {
-        return NO_FACTS.to_string();
+        return ToolReply::ok(NO_FACTS);
     }
     let competing = competing_rows(&page.facts, &server.vocabulary);
-    render(&page, &competing)
+    ToolReply::ok(render(&page, &competing))
 }
 
 async fn fetch(

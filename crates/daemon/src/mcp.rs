@@ -1314,35 +1314,70 @@ impl MemoryServer {
         }
     }
 
-    #[tool(description = "List memory clusters found by community detection, largest first.")]
+    #[tool(
+        name = "clusters",
+        description = "List memory clusters found by community detection, largest first."
+    )]
+    async fn clusters_tool(
+        &self,
+        Parameters(args): Parameters<ClustersArgs>,
+    ) -> rmcp::model::CallToolResult {
+        self.clusters_with(args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn clusters(&self, Parameters(args): Parameters<ClustersArgs>) -> String {
+        self.clusters_with(args).await.text().to_string()
+    }
+
+    async fn clusters_with(&self, args: ClustersArgs) -> ToolReply {
         if let Err(refusal) = require_strict("clusters", args.mode) {
-            return refusal;
+            return ToolReply::failed(refusal);
         }
         let groups = match on_store!(self, |store| store.community_groups(false)) {
             Ok(g) => g,
-            Err(e) => return format!("clusters failed: {e}"),
+            Err(e) => return ToolReply::failed(format!("clusters failed: {e}")),
         };
         let narrowed = narrow_groups(&groups, args.k, args.members);
-        render_clusters(&narrowed, CLUSTERS_BUDGET_CHARS)
+        ToolReply::ok(render_clusters(&narrowed, CLUSTERS_BUDGET_CHARS))
     }
 
     #[tool(
+        name = "timeline",
         description = "Show an entity's compiled page and the mentions behind it, most recent first."
     )]
+    async fn timeline_tool(
+        &self,
+        Parameters(args): Parameters<TimelineArgs>,
+    ) -> rmcp::model::CallToolResult {
+        self.timeline_with(args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn timeline(&self, Parameters(args): Parameters<TimelineArgs>) -> String {
+        self.timeline_with(args).await.text().to_string()
+    }
+
+    async fn timeline_with(&self, args: TimelineArgs) -> ToolReply {
         if let Err(refusal) = require_strict("timeline", args.mode) {
-            return refusal;
+            return ToolReply::failed(refusal);
         }
         let id = match on_store!(self, |store| store.resolve_handle(&args.entity)) {
             Ok(id) => id,
-            Err(e) => return format!("timeline failed: {e}"),
+            Err(e) => return ToolReply::failed(format!("timeline failed: {e}")),
         };
         let now = liam_store::Millis::now();
         let entity = match on_store!(self, |store| store.get(&id, now)) {
             Ok(Some(c)) => c,
-            Ok(None) => return format!("timeline failed: {} is not currently live", id.handle()),
-            Err(e) => return format!("timeline failed: {e}"),
+            Ok(None) => {
+                return ToolReply::failed(format!(
+                    "timeline failed: {} is not currently live",
+                    id.handle()
+                ))
+            }
+            Err(e) => return ToolReply::failed(format!("timeline failed: {e}")),
         };
         let limit = clamp_timeline_limit(args.limit);
         // Over-fetch by one: a row past `limit` proves "there is at least
@@ -1352,7 +1387,7 @@ impl MemoryServer {
         // is unrelated to this trailer.
         let mut mentions = match on_store!(self, |store| store.mentions(&id, now, limit + 1)) {
             Ok(m) => m,
-            Err(e) => return format!("timeline failed: {e}"),
+            Err(e) => return ToolReply::failed(format!("timeline failed: {e}")),
         };
         // The page header is the one inferred item this tool shows; a mention
         // that is itself inferred is left out.
@@ -1395,16 +1430,26 @@ impl MemoryServer {
         } else {
             ""
         };
-        format!("{header}\n\n{mentions_section}{trailer}")
+        ToolReply::ok(format!("{header}\n\n{mentions_section}{trailer}"))
     }
 
     #[tool(
+        name = "facts",
         description = "List the facts held about a subject. Default: what is true now. as_of \
                        (epoch ms) asks what was true then; believed_at (epoch ms) asks what the \
                        store believed then."
     )]
+    async fn facts_tool(
+        &self,
+        Parameters(args): Parameters<FactsArgs>,
+    ) -> rmcp::model::CallToolResult {
+        facts::read(self, args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn facts(&self, Parameters(args): Parameters<FactsArgs>) -> String {
-        facts::read(self, args).await
+        facts::read(self, args).await.text().to_string()
     }
 
     #[tool(
@@ -1426,13 +1471,23 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "summaries",
         description = "List the summaries LIAM has written over memory, or show one with what it \
          was built from. Summaries are inferred: model-written from recorded memory, never \
          recorded themselves, and each lists the events it rests on. Filter by level, scope or a \
          query; pass id to see one summary's children."
     )]
+    async fn summaries_tool(
+        &self,
+        Parameters(args): Parameters<SummariesArgs>,
+    ) -> rmcp::model::CallToolResult {
+        summaries::read(self, args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn summaries(&self, Parameters(args): Parameters<SummariesArgs>) -> String {
-        summaries::read(self, args).await
+        summaries::read(self, args).await.text().to_string()
     }
 
     #[tool(
@@ -1455,19 +1510,36 @@ impl MemoryServer {
     }
 
     #[tool(
+        name = "consolidate",
         description = "Run one consolidation now and report how it ended. Only producers listed \
                        under [admin] may call it."
     )]
+    pub(crate) async fn consolidate_tool(&self) -> rmcp::model::CallToolResult {
+        consolidate::run(self).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn consolidate(&self) -> String {
-        consolidate::run(self).await
+        consolidate::run(self).await.text().to_string()
     }
 
     #[tool(
+        name = "metrics",
         description = "Show the latest reading of each metric LIAM keeps about itself, and the \
                        alerts that are active. Pass metric to see one, limit to cap the readings."
     )]
+    async fn metrics_tool(
+        &self,
+        Parameters(args): Parameters<MetricsArgs>,
+    ) -> rmcp::model::CallToolResult {
+        metrics::read(self, args).await.into_call_result()
+    }
+
+    // Test-only: the server routes through the wrapper above.
+    #[cfg(test)]
     pub(crate) async fn metrics(&self, Parameters(args): Parameters<MetricsArgs>) -> String {
-        metrics::read(self, args).await
+        metrics::read(self, args).await.text().to_string()
     }
 }
 
