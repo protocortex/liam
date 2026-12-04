@@ -3,11 +3,9 @@
 [Back to the docs index](../README.md)
 
 LIAM has few build flags, because every part of the product is needed. The
-local embedder (arctic-embed-m-v2.0 on the ONNX runtime, through fastembed), libSQL storage,
-Leiden community detection and the hosted-provider code are part of every
-build. Hosted calls stay off at runtime until `[hosted]` is configured, and the
-privacy gate and host allowlist decide what may leave the machine, not the
-build. See [Hosted providers](../concepts/hosted-providers.md).
+local embedder (arctic-embed-m-v2.0 on the ONNX runtime, through fastembed), libSQL storage
+and Leiden community detection are part of every build. Arctic is the only model,
+and no code in the build calls out to a model provider.
 
 The one flag that remains:
 

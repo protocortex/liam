@@ -37,11 +37,10 @@ below.
 | [The event log](concepts/event-log.md) | The write-ahead log the database is built from, rebuilds, quarantined events and upgrades. |
 | [The embedder fingerprint](concepts/embedder-fingerprint.md) | How a store records which embedder wrote its vectors, and how to change it. |
 | [Reading modes and provenance](concepts/reading-modes.md) | Strict and infer reads, and the provenance line on every item. |
-| [Summaries](concepts/summaries.md) | Model-written summary trees, their keys, and what the exit criteria prove. |
+| [Summaries](concepts/summaries.md) | Summary trees written from the sentence nearest each cluster centroid, their keys, and what the exit criteria prove. |
 | [Tiering](concepts/tiering.md) | Hot and cold memories, the utility score, and the tiering keys. |
-| [Extraction](concepts/extraction.md) | Facts derived from the log, trust and arbitration, predicates and the model server. |
+| [Extraction](concepts/extraction.md) | Facts derived from the log by rules, trust and arbitration, and predicates. |
 | [Consolidation](concepts/consolidation.md) | The maintenance run, its steps, rollback and exit codes. |
-| [Hosted providers](concepts/hosted-providers.md) | Sending extraction and summary requests to Anthropic, OpenAI or Gemini, and the privacy gate. |
 
 ## Operations
 

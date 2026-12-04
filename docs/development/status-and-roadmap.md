@@ -20,9 +20,8 @@ What is built:
   tiering.
 - Deletion and log archive, with metrics and alerts, and a producer trust cap
   on usage.
-- Hosted providers, off unless `[hosted]` is set: pinned models, a default-deny
-  privacy gate, batch submit and collect, cost metrics, and cancel on delete.
-  The provider request shapes are unchecked against live accounts.
+- Arctic as the only model. Extraction runs on rules, and each summary is the
+  sentence nearest its cluster centroid, so no text is generated.
 
 What is checked: the workspace builds, `cargo test --workspace` is green, the
 `local` build compiles against fastembed v5, and the community-detection
@@ -31,8 +30,6 @@ real-model tests are gated and run on demand, not in the default test run.
 
 ## Roadmap
 
-- Check the hosted adapters against live accounts and record the live R10
-  results.
-- Hosted deployment: HTTP transport, OAuth and per-tenant scoping. Not
+- Remote deployment: HTTP transport, OAuth and per-tenant scoping. Not
   planned yet.
 - Agent Client Protocol support. Not planned yet.

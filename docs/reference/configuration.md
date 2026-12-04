@@ -66,7 +66,9 @@ The reranker was removed. A `[reranker]` section from an older `liam.toml` is ig
 
 The local generation model was removed, and with it the whole `[llm]` section. An old `[llm]` section, whatever keys it holds, is ignored, and the daemon logs one warning at start. You can delete it. The old model, in the folder `models--Qwen--Qwen2.5-1.5B-Instruct-GGUF` of `~/.liam/models`, stays there. LIAM no longer reads it, and you may delete it. `ask_timeout_secs` stays, because entity pages still use it.
 
-These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names it: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled`, `extraction.llama_server_path`, `extraction.model_gguf`, `extraction.extra_args`, `extraction.host`, `extraction.port`, `extraction.ctx_tokens`, `extraction.request_timeout_secs`, `extraction.start_timeout_secs`, `extraction.run_deadline_secs`, `extraction.ram_budget_mb`, `extraction.batch_events`, `extraction.max_batch_failures`, `extraction.llm_trust_factor`, `extraction.end_cues`, `extraction.min_confidence`, `metrics.model_calls_per_hour` and `summary.provider`. Delete the key. Extraction runs the rules only.
+These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names every such key: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled`, `extraction.llama_server_path`, `extraction.model_gguf` and `summary.provider`. Delete them. Extraction runs the rules only.
+
+These tuning keys of the old model extractor were removed too, but an old line for one is ignored, and the daemon logs one warning at start that names each: `extraction.extra_args`, `extraction.host`, `extraction.port`, `extraction.ctx_tokens`, `extraction.request_timeout_secs`, `extraction.start_timeout_secs`, `extraction.run_deadline_secs`, `extraction.ram_budget_mb`, `extraction.batch_events`, `extraction.max_batch_failures`, `extraction.llm_trust_factor`, `extraction.end_cues`, `extraction.min_confidence` and `metrics.model_calls_per_hour`. You can delete them.
 
 `embedder.device` was removed, because the embedder always runs on the CPU. An old `device` line under `[embedder]` is ignored, and the daemon logs one warning at start. You can delete it.
 
@@ -74,7 +76,7 @@ These keys were removed with the hosted and local models, and a `liam.toml` that
 
 `gc.full_synthesis_mention_threshold` and `gc.full_synthesis_max_new_tokens` were removed, because entity pages are no longer written by a model. An old line for either under `[gc]` is ignored, and the daemon logs one warning at start for each. You can delete them.
 
-Logs go to stderr. Stdout carries the MCP JSON-RPC stream, so it stays clean.
+`liamd` logs to the file named by `log_file`, which rotates by `log_max_bytes` and keeps `log_keep_files` files. With `log_file = ""` it logs to stderr. Stdout carries the MCP JSON-RPC stream, so it stays clean.
 
 The store runs in WAL mode, so libSQL keeps `liam.db-wal` and `liam.db-shm` next
 to the database. Anything that copies or backs up the store by path needs all
