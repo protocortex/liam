@@ -228,3 +228,26 @@ async fn the_tool_set_is_the_existing_tools_plus_delete_consolidate_and_metrics(
         assert!(schema.contains(field), "{field} missing from {schema}");
     }
 }
+
+#[tokio::test]
+async fn the_delete_tool_sets_is_error_only_when_the_call_fails() {
+    // Arrange
+    let allowed = Fixture::new(&[ADMIN]).await;
+    allowed.server.set_producer(ADMIN);
+    let refused = Fixture::new(&[]).await;
+    refused.server.set_producer(ADMIN);
+    let args = || DeleteArgs {
+        subject: Some("alice".to_owned()),
+        scope: None,
+        include_children: None,
+        event_id: None,
+    };
+
+    // Act
+    let succeeded = allowed.server.delete_tool(Parameters(args())).await;
+    let failed = refused.server.delete_tool(Parameters(args())).await;
+
+    // Assert
+    assert_eq!(succeeded.is_error, Some(false));
+    assert_eq!(failed.is_error, Some(true));
+}

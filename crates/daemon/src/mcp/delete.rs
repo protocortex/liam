@@ -7,6 +7,7 @@ use liam_store::validate_scope;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::reply::ToolReply;
 use super::MemoryServer;
 use crate::deletion::{DeleteError, DeleteTarget, ScanError};
 
@@ -44,23 +45,23 @@ impl DeleteArgs {
     }
 }
 
-pub(super) async fn read(server: &MemoryServer, args: DeleteArgs) -> String {
+pub(super) async fn read(server: &MemoryServer, args: DeleteArgs) -> ToolReply {
     if let Err(refusal) = server.require_admin("delete") {
-        return refusal.to_string();
+        return ToolReply::failed(refusal.to_string());
     }
     let target = match args.into_target() {
         Ok(target) => target,
-        Err(reason) => return format!("delete failed: {reason}"),
+        Err(reason) => return ToolReply::failed(format!("delete failed: {reason}")),
     };
     let Some(preview) = &server.delete_preview else {
-        return format!("delete failed: {NO_PREVIEW}");
+        return ToolReply::failed(format!("delete failed: {NO_PREVIEW}"));
     };
     match preview.read(&server.shared_store(), &target).await {
-        Ok(found) => format!(
+        Ok(found) => ToolReply::ok(format!(
             "a delete would destroy {found}\nnothing was changed; run `liamd delete` with the \
              daemon stopped to delete"
-        ),
-        Err(DeleteError::Refused(ScanError::NothingToDelete)) => NOTHING_MATCHES.to_owned(),
-        Err(error) => format!("delete failed: {error}"),
+        )),
+        Err(DeleteError::Refused(ScanError::NothingToDelete)) => ToolReply::ok(NOTHING_MATCHES),
+        Err(error) => ToolReply::failed(format!("delete failed: {error}")),
     }
 }

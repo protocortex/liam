@@ -227,3 +227,26 @@ async fn remember_leaves_is_error_false_when_the_write_succeeds() {
     // Assert
     assert_eq!(result.is_error, Some(false));
 }
+
+#[tokio::test]
+async fn the_relate_tool_sets_is_error_only_when_the_call_fails() {
+    // Arrange
+    let server = plain_server().await;
+    let a = seed(&server, "decision", "Alpha", "first").await;
+    let b = seed(&server, "decision", "Beta", "second").await;
+    let cases = [("mentions", false), ("", true)];
+
+    for (kind, expect_error) in cases {
+        // Act
+        let result = server
+            .relate_tool(Parameters(RelateArgs {
+                from: a.clone(),
+                to: b.clone(),
+                kind: kind.to_string(),
+            }))
+            .await;
+
+        // Assert
+        assert_eq!(result.is_error, Some(expect_error), "{kind:?}");
+    }
+}
