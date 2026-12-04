@@ -370,6 +370,113 @@ fn serve_then_stop_with_sigterm(scratch: &Scratch) {
     );
 }
 
+/// The smallest log the stop must clear, so the test is not satisfied by a
+/// log that was small to begin with.
+const LARGE_WAL_BYTES: u64 = 64 * 1024 * 1024;
+const FILLER_ROWS: usize = 64;
+const FILLER_ROW_BYTES: i64 = 1024 * 1024;
+/// How long the daemon may take from SIGTERM to exit with its log emptied.
+const STOP_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Grows the daemon's log past [`LARGE_WAL_BYTES`] from a second connection
+/// that never checkpoints. The connection is returned open: the last one to
+/// close would checkpoint the log away before the daemon is stopped.
+fn grow_the_wal(database: &Path) -> libsql::Connection {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = libsql::Builder::new_local(database).build().await.unwrap();
+        let conn = db.connect().unwrap();
+        conn.query("PRAGMA wal_autocheckpoint = 0", ())
+            .await
+            .unwrap();
+        conn.execute("CREATE TABLE wal_filler (blob BLOB)", ())
+            .await
+            .unwrap();
+        for _ in 0..FILLER_ROWS {
+            conn.execute(
+                "INSERT INTO wal_filler (blob) VALUES (zeroblob(?1))",
+                [FILLER_ROW_BYTES],
+            )
+            .await
+            .unwrap();
+        }
+        conn
+    })
+}
+
+#[test]
+fn a_daemon_stopped_with_sigterm_leaves_the_write_ahead_log_empty() {
+    // Arrange
+    let scratch = Scratch::new();
+    let mut daemon = Daemon::start(&scratch);
+    let database = scratch.path().join("liam.db");
+    let wal = scratch.path().join("liam.db-wal");
+    let _writer = grow_the_wal(&database);
+    assert!(
+        std::fs::metadata(&wal).unwrap().len() >= LARGE_WAL_BYTES,
+        "precondition: the log is large"
+    );
+
+    // Act
+    let started = Instant::now();
+    let (status, rest) = daemon.stop_with_sigterm();
+
+    // Assert
+    assert!(status.success(), "{status:?}\n{rest}");
+    assert!(started.elapsed() < STOP_DEADLINE, "{rest}");
+    assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
+}
+
+/// Opens a read transaction that has read the database and leaves it open, so
+/// the log cannot be restarted while it lives.
+fn hold_a_read_transaction(database: &Path) -> libsql::Connection {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = libsql::Builder::new_local(database).build().await.unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute("BEGIN", ()).await.unwrap();
+        let mut rows = conn
+            .query("SELECT count(*) FROM wal_filler", ())
+            .await
+            .unwrap();
+        rows.next().await.unwrap();
+        conn
+    })
+}
+
+/// The stop makes up to this much of the SIGTERM-to-exit time when a reader
+/// never lets go: the other stop deadlines plus the truncation deadline.
+const BUSY_STOP_DEADLINE: Duration = Duration::from_secs(15);
+const TRUNCATE_FAILED_WARNING: &str = "write-ahead log";
+
+#[test]
+fn a_daemon_stopped_while_a_reader_holds_the_log_exits_within_the_stop_deadlines() {
+    // Arrange
+    let scratch = Scratch::new();
+    let mut daemon = Daemon::start(&scratch);
+    let database = scratch.path().join("liam.db");
+    let _writer = grow_the_wal(&database);
+    let _reader = hold_a_read_transaction(&database);
+
+    // Act
+    let started = Instant::now();
+    let (status, rest) = daemon.stop_with_sigterm();
+
+    // Assert
+    assert!(status.success(), "{status:?}\n{rest}");
+    assert!(started.elapsed() < BUSY_STOP_DEADLINE, "{rest}");
+    assert!(
+        rest.contains(&format!(
+            "could not empty the {TRUNCATE_FAILED_WARNING} at stop"
+        )) || rest.contains(&format!("emptying the {TRUNCATE_FAILED_WARNING} timed out")),
+        "{rest}"
+    );
+}
+
 #[test]
 fn a_serving_daemon_stops_cleanly_on_sigterm_and_removes_its_socket() {
     serve_then_stop_with_sigterm(&Scratch::new());
