@@ -1087,10 +1087,18 @@ mod tests {
         let (_dir, backend) = file_backend_at("limit.db", ARBITRARY_POOL_SIZE).await;
 
         // Act
-        let write = backend
-            .query("PRAGMA journal_size_limit", &[])
+        // The writer is queried directly: `query` is served by the read pool.
+        let write = {
+            let conn = backend.write.lock().await;
+            read_rows(
+                conn.query("PRAGMA journal_size_limit", ())
+                    .await
+                    .expect("query journal_size_limit"),
+                &ReadHooks::none(),
+            )
             .await
-            .expect("query journal_size_limit");
+            .expect("read journal_size_limit rows")
+        };
         let lease = backend.read_pool.checkout().await.expect("check out");
         let read = read_rows(
             lease

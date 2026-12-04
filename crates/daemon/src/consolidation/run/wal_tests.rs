@@ -58,3 +58,45 @@ async fn a_finished_run_leaves_the_write_ahead_log_empty() {
     // Assert
     assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
 }
+
+#[tokio::test]
+async fn a_rolled_back_run_leaves_the_write_ahead_log_empty() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    grow_the_wal(&env.database_path()).await;
+    let wal = wal_of(&env.database_path());
+    let run = env.consolidator(maintenance(), env.regressing());
+
+    // Act
+    let manifest = run.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert_eq!(manifest.outcome, Some(RunOutcome::RolledBack));
+    assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
+}
+
+#[tokio::test]
+async fn a_reader_that_blocks_the_checkpoint_does_not_fail_the_run() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    let db = libsql::Builder::new_local(env.database_path())
+        .build()
+        .await
+        .unwrap();
+    let reader = db.connect().unwrap();
+    reader.execute("BEGIN", ()).await.unwrap();
+    let mut rows = reader
+        .query("SELECT count(*) FROM nodes", ())
+        .await
+        .unwrap();
+    rows.next().await.unwrap();
+    let run = env.consolidator(maintenance(), honest());
+
+    // Act
+    let manifest = run.consolidate(&shared).await;
+
+    // Assert
+    assert_eq!(manifest.unwrap().outcome, Some(RunOutcome::Committed));
+}
