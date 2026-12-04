@@ -72,6 +72,7 @@ const COMPACTOR_DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long the last usage flush gets once the transports have drained.
 const USAGE_FLUSH_DEADLINE: Duration = Duration::from_secs(2);
 /// What a directory readable by others exposes, for the start-up warning.
+const DAEMON_LOG_FILE: &str = "liamd.log";
 const STORED_DATA_RISK: &str = "other local users may be able to read the memory stored in it";
 const SOCKET_RISK: &str =
     "the socket is owner-only from creation, but others can still see its name in this directory";
@@ -117,7 +118,7 @@ fn main() -> anyhow::Result<()> {
 /// store or model setup on purpose: it must not take the per-process store
 /// lock the daemon it forwards to already holds.
 async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
-    telemetry::init(&config.log_filter);
+    init_logging(&mode, &config);
 
     if mode == cli::Mode::Proxy {
         let socket_path = resolve_config_path("socket_path", &config.socket_path)?;
@@ -137,6 +138,30 @@ async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
     }
 
     serve_with_store(mode, config).await
+}
+
+/// The log file sits beside the database. When it cannot be opened the daemon
+/// logs to stderr instead, so a bad state directory never stops it starting.
+fn init_logging(mode: &cli::Mode, config: &Config) {
+    // The proxy is a short-lived process beside the daemon, and a second writer
+    // would corrupt the rotation, so it keeps logging to stderr.
+    let log_path = (*mode != cli::Mode::Proxy)
+        .then(|| resolve_config_path("database_path", &config.database_path).ok())
+        .flatten()
+        .and_then(|database| database.parent().map(|dir| dir.join(DAEMON_LOG_FILE)));
+    let Some(log_path) = log_path else {
+        return telemetry::init(&config.log_filter);
+    };
+    let opened = telemetry::init_rotating(
+        &config.log_filter,
+        log_path,
+        config.log_max_bytes,
+        config.log_keep_files,
+    );
+    if let Err(error) = opened {
+        telemetry::init(&config.log_filter);
+        tracing::warn!(%error, "the log file could not be opened, logging to stderr");
+    }
 }
 
 /// A command that opens the store may leave files wider than their owner,

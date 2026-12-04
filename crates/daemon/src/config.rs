@@ -82,6 +82,10 @@ const REMOVED_LOCAL_SUMMARY_WARNING: &str =
 pub struct Config {
     pub database_path: String,
     pub log_filter: String,
+    /// The log file rotates before a write that would take it past this size.
+    pub log_max_bytes: u64,
+    /// Log files kept, the live one included. The oldest is deleted on rotation.
+    pub log_keep_files: usize,
     pub embedding_dims: usize,
     pub gc: GcConfig,
     pub embedder: EmbedderConfig,
@@ -211,7 +215,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             database_path: "~/.liam/liam.db".into(),
-            log_filter: "info,liam=debug".into(),
+            log_filter: "info".into(),
+            log_max_bytes: DEFAULT_LOG_MAX_BYTES,
+            log_keep_files: DEFAULT_LOG_KEEP_FILES,
             embedding_dims: DEFAULT_EMBEDDING_DIMS,
             gc: GcConfig::default(),
             embedder: EmbedderConfig::default(),
@@ -398,6 +404,8 @@ pub const DEFAULT_EMBEDDING_DIMS: usize = 384;
 
 /// Default seconds `recall` may spend retrieving.
 pub const DEFAULT_RECALL_TIMEOUT_SECS: u64 = 10;
+pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
+pub const DEFAULT_LOG_KEEP_FILES: usize = 5;
 
 /// The config file read when neither `--config` nor `LIAM_CONFIG` says
 /// otherwise.
@@ -470,6 +478,14 @@ impl Config {
         config.encryption.expand_paths(home)?;
         config.archive.expand_paths(home)?;
         config.log.validate()?;
+        anyhow::ensure!(
+            config.log_max_bytes >= 1,
+            "log_max_bytes must be at least 1"
+        );
+        anyhow::ensure!(
+            config.log_keep_files >= 1,
+            "log_keep_files must be at least 1"
+        );
         config.gc.validate()?;
         config.producers.validate()?;
         config.extraction.validate()?;
@@ -1217,6 +1233,50 @@ mod tests {
             expand_tilde("/var/run/liamd.sock", "/home/alice"),
             "/var/run/liamd.sock"
         );
+    }
+
+    #[test]
+    fn a_default_config_filters_the_log_at_info() {
+        // Arrange / Act
+        let c = Config::default();
+
+        // Assert
+        assert_eq!(c.log_filter, "info");
+    }
+
+    #[test]
+    fn the_log_rotation_defaults_are_ten_megabytes_and_five_files() {
+        // Arrange / Act
+        let c = Config::default();
+
+        // Assert
+        assert_eq!(c.log_max_bytes, 10_485_760);
+        assert_eq!(c.log_keep_files, 5);
+    }
+
+    #[test]
+    fn the_log_rotation_keys_can_be_overridden() {
+        // Arrange
+        let path = write_temp_toml("log_max_bytes = 2048\nlog_keep_files = 3\n");
+
+        // Act
+        let c = Config::load(&path).expect("rotation keys must parse");
+
+        // Assert
+        assert_eq!(c.log_max_bytes, 2048);
+        assert_eq!(c.log_keep_files, 3);
+    }
+
+    #[test]
+    fn a_zero_log_keep_files_is_refused_naming_the_key() {
+        // Arrange
+        let path = write_temp_toml("log_keep_files = 0\n");
+
+        // Act
+        let error = Config::load(&path).expect_err("zero kept files must be rejected");
+
+        // Assert
+        assert!(error.to_string().contains("log_keep_files"), "{error}");
     }
 
     // ---- [log] ----
