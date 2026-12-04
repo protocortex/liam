@@ -2,7 +2,11 @@
 
 [Back to the docs index](../README.md)
 
-Tiering decides which memories keep their vectors. It is off by default. A hot
+Tiering decides which memories keep their vectors. It is off by default, and it
+is the one feature that is not on by default. It lowers multilingual recall: with
+half the memories demoted, the mean multilingual nDCG@10 falls to about 0.75
+from a baseline of 0.95, past the allowed drop. Cross-language hit@8 stays
+above its floor. Set `tiering.enabled = true` to opt in. A hot
 item has its float vector, a compact int8 form and a sign-bit signature. A cold
 item has dropped its vectors, and keeps its row, its text index entry, its
 edges, its events and the signature. A cold item is still found by a text query,

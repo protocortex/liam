@@ -72,7 +72,8 @@ max_basis_ids_rendered  = 8       # event ids a provenance line lists before it 
 
 # Moves items between the hot tier (vectors kept) and the cold tier (vectors
 # dropped, text, edges and a bit signature kept) by how useful they have been.
-# Off until enabled. Producer trust is read from [extraction.trust].
+# Off until enabled: it lowers multilingual recall, see docs/concepts/tiering.md.
+# Producer trust is read from [extraction.trust].
 [tiering]
 enabled                        = false   # false makes the tier step a no-op and counts nothing
 w1                             = 0.4     # weight of the recent hits term
@@ -104,12 +105,14 @@ cold_max_hamming_ratio         = 0.35    # share of signature bits that may diff
 cold_arm_weight                = 0.5     # factor on the cold probe's contribution to a fused score
 run_deadline_secs              = 600     # bounds the tier step of one run
 
-# Seals new log events so a subject can be deleted by destroying its keys.
-# Unset keeps a plaintext log. See docs/operations/deleting-a-subject.md before
-# turning it on: the data keys are wrapped by this master key, and losing the
-# master key or the key registry loses all log content.
+# The log is always encrypted, so a subject can be deleted by destroying its
+# keys. This section only chooses where the master key lives; it is made on the
+# first start and never replaced. Losing the master key or the key registry
+# loses all log content: run `liam key export` and see docs/operations/backup.md.
+# Unset uses the macOS login keychain on macOS and a key file elsewhere. A log
+# that holds plaintext from v0.1 is not opened: run `liam upgrade`.
 [encryption]
-# master_key = "file"           # "keychain" (macOS login keychain) or "file"
+# master_key = "keychain"       # "keychain" (macOS login keychain) or "file"
 # key_file   = "~/.liam/master.key"   # for master_key = "file"; owner-readable only
 
 # How `liamd delete` treats the data it destroys.
@@ -123,12 +126,12 @@ secure_delete = true    # zero the database pages a delete frees
 [admin]
 producers = []
 
-# Moves closed log partitions to another directory, compressed. Nothing is
-# deleted. A partition that is archived and then lost makes a rebuild fail.
+# Moves closed log partitions to another directory, compressed. Archiving is
+# always on. Nothing is deleted. A partition that is archived and then lost
+# makes a rebuild fail. A sealed log stays sealed in the archive.
 [archive]
-enabled    = false      # false moves nothing
 after_days = 90         # archive a closed partition once its newest event is this old
-# dir      = "/mnt/liam-archive"   # required when enabled; must exist
+dir        = "archive"  # created on the first run; a relative path is taken from the database directory
 zstd_level = 3          # 1 to 22; sealed bodies barely compress, so higher mostly costs time
 
 # What the daemon measures about itself and when it raises an alert. The

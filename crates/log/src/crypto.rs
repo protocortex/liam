@@ -20,13 +20,16 @@ use zeroize::Zeroizing;
 mod master;
 mod registry;
 
+#[cfg(not(target_os = "macos"))]
+pub use master::NoKeychain;
 #[cfg(target_os = "macos")]
 pub use master::SystemKeychain;
-#[cfg(any(test, feature = "test-support"))]
-pub use master::TestMaster;
 pub use master::{
-    FileMaster, KeychainItems, KeychainMaster, MasterKeyProvider, MemoryKeychain, Wrapped,
+    write_recovery_file, FileMaster, KeychainItems, KeychainMaster, MasterKeyProvider,
+    MemoryKeychain, Wrapped,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use master::{LockedKeychain, TestMaster};
 pub use registry::{KeyLookup, KeyMaterial, KeyRegistry, KeyState, REGISTRY_FILE};
 
 /// Bytes in a data key, a dedup key, and a master key.
@@ -60,8 +63,20 @@ pub enum CryptoError {
     ReservedScope { token: &'static str },
     #[error("key was wrapped by master key {found}, the configured master key is {expected}")]
     WrongMaster { expected: String, found: String },
+    #[error("key file {} already exists and is not replaced", path.display())]
+    KeyFileExists { path: PathBuf },
     #[error("keychain failed: {0}")]
     Keychain(String),
+    #[error(
+        "the login keychain is locked, so the master key cannot be read: unlock it (open \
+         Keychain Access and unlock \"login\", or run `security unlock-keychain`) and start \
+         again; liam does not retry"
+    )]
+    KeychainLocked,
+    #[error("the keychain already holds a master key and it is not replaced")]
+    KeychainItemExists,
+    #[error("the keychain holds no master key")]
+    KeychainItemMissing,
     #[error("random bytes unavailable: {0}")]
     Random(String),
     #[error("registry record could not be decoded: {0}")]

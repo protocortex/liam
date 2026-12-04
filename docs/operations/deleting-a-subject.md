@@ -2,9 +2,10 @@
 
 [Back to the docs index](../README.md)
 
-LIAM can forget a subject. Set `[encryption]` and the log is sealed: each row
+LIAM can forget a subject. The log is sealed by default: each row
 is encrypted under a key for its subject, and the keys are wrapped by a master
-key. Deleting a subject destroys its keys, removes what was derived from its
+key. A plaintext log from v0.1 is not opened until `liam upgrade` encrypts it
+(see [Upgrading from v0.1](upgrading.md)). Deleting a subject destroys its keys, removes what was derived from its
 rows (summaries, facts, cache entries, tier and usage rows, snapshots), and
 scrubs the database. The data stays unreadable even where a copy of the log
 remains.
@@ -32,7 +33,8 @@ What to know before you rely on it:
 - Backups and cloud-synced copies of the database are out of reach. A copy made
   before a delete still holds the old pages.
 - Losing the master key or the key registry (`keys.registry` in the log
-  directory) loses all log content. There is no escrow.
+  directory) loses all log content. There is no escrow. Make a recovery copy of
+  the key with `liam key export`, as [Backing up the key](backup.md) says.
 - A client name is a claim, not an authenticated identity. `[admin].producers`
   guards against mistakes, and any client that claims an admin name can read the
   dry-run counts.
@@ -51,7 +53,7 @@ stopped.
 
 ## Archive
 
-With `[archive]` enabled, a closed log partition whose newest event is older
+With archiving on (the default), a closed log partition whose newest event is older
 than `after_days` is copied to `archive.dir` as zstd, checked, and removed from
 the log directory. Nothing is deleted. A rebuild or a catch-up reads archived
 partitions, and one that was archived and then lost fails with an error naming

@@ -283,6 +283,32 @@ impl Sealer {
     }
 }
 
+/// Whether sealing would encrypt something in `payload`. A plain payload that
+/// returns false here is how a sealed log legitimately holds plain events.
+pub(crate) fn needs_sealing(payload: &LogPayload) -> bool {
+    match payload {
+        LogPayload::NodeWrite(_)
+        | LogPayload::EdgeWrite(_)
+        | LogPayload::FactWrite { .. }
+        | LogPayload::DerivedArtifact(_)
+        | LogPayload::Feedback { .. }
+        | LogPayload::TierMove { .. } => true,
+        LogPayload::EpisodeBatch(effects) => !effects.is_empty(),
+        LogPayload::AccessBatch { entries, .. } => !entries.is_empty(),
+        LogPayload::Tombstone(_)
+        | LogPayload::DuplicateOf { .. }
+        | LogPayload::Voided { .. }
+        | LogPayload::Quarantined { .. }
+        | LogPayload::RunRolledBack { .. }
+        | LogPayload::DerivedArtifactClosed { .. }
+        | LogPayload::Sealed(_)
+        | LogPayload::KeyDestroyed { .. }
+        | LogPayload::DeletionRecorded { .. }
+        | LogPayload::LineageRemoval { .. }
+        | LogPayload::DeletionCancelled { .. } => false,
+    }
+}
+
 /// A plain event keeps its content, but a `DuplicateOf` carries no content and
 /// its hash would only confirm what was written, so it is zeroed.
 fn plain_header(event: &LogEvent) -> LogEvent {

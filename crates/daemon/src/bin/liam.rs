@@ -21,6 +21,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use async_trait::async_trait;
 use clap::{Args, Parser, Subcommand};
+use liam_log::crypto::KeychainItems;
 use liam_log::wal::{WalConfig, MANIFEST_NAME, PARQUET_EXTENSION, SEGMENT_EXTENSION};
 use liam_log::LogWriter;
 use liam_store::{
@@ -31,6 +32,7 @@ use liam_store::{
 use liam_daemon::config::{resolve_config_source, Config};
 use liam_daemon::consolidation::manifest::RunOutcome;
 use liam_daemon::consolidation::offline::{print_status, run_offline};
+use liam_daemon::doctor::{self, DaemonCheck};
 use liam_daemon::embedder_fingerprint::{self, EmbedderFingerprint};
 use liam_daemon::event_log;
 use liam_daemon::models::{self, StoreEmbedder};
@@ -40,6 +42,10 @@ use liam_daemon::retrieval_eval::{
 use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
 use liam_daemon::telemetry;
+use liam_daemon::upgrade::{
+    self, Confirm, Env, Launchd, NoDaemonControl, Options, Question, Rebuilder, StdCopier,
+    SystemDisk, SystemLocker,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -78,6 +84,55 @@ enum Command {
     /// Print the on-disk size of the database, the log's WAL segments, its
     /// compacted segments and the archive. Works while a daemon runs.
     Stats(StatsArgs),
+    /// Manage the master key that encrypts the log.
+    Key(KeyArgs),
+    /// Move a v0.1 store to v0.2: stop liamd, back the store up, drop the config
+    /// keys v0.2 removed, encrypt the log, rebuild the database on the
+    /// configured embedder and check the result. Safe to rerun.
+    Upgrade(UpgradeArgs),
+    /// Check that the config loads, the store opens, the key is reachable, the
+    /// log decrypts and the daemon answers.
+    Doctor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct UpgradeArgs {
+    /// Only migrate the config: back it up and drop the removed keys. The store
+    /// is left as it is.
+    #[arg(long)]
+    config_only: bool,
+
+    /// Do not ask before rewriting the store. Deleting the plaintext backup is
+    /// still asked, and never assumed.
+    #[arg(long)]
+    yes: bool,
+
+    /// Do not stop or restart the launchd job. Use it when liamd runs some
+    /// other way and is already stopped.
+    #[arg(long)]
+    no_launchd: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct KeyArgs {
+    #[command(subcommand)]
+    command: KeyCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+enum KeyCommand {
+    /// Write a recovery copy of the master key to a new file, readable by its
+    /// owner only. Without the key the encrypted log cannot be read, so keep
+    /// the copy somewhere safe and apart from the store. Refuses to replace an
+    /// existing file and never makes a key.
+    Export(KeyExportArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct KeyExportArgs {
+    /// The file to write. It must not exist.
+    #[arg(value_name = "PATH")]
+    path: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -165,10 +220,17 @@ fn main() -> anyhow::Result<()> {
         cli.config.as_deref(),
         std::env::var("LIAM_CONFIG").ok().as_deref(),
     );
-    let config = Config::load(&config_path)?;
     // Without a subscriber the store's own warnings, such as why a node could
     // not be embedded, are dropped.
     telemetry::init("warn");
+    // These two read the config themselves: an old config that no longer loads
+    // is what they exist to fix or report.
+    match &cli.command {
+        Command::Upgrade(args) => return upgrade(args, &config_path),
+        Command::Doctor => return doctor(&config_path),
+        _ => {}
+    }
+    let config = Config::load(&config_path)?;
 
     match cli.command {
         Command::FetchModels => fetch_models(&config, &config_path),
@@ -195,6 +257,15 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Stats(args) => stats(&args, &config, &mut std::io::stdout()),
+        Command::Key(KeyArgs {
+            command: KeyCommand::Export(args),
+        }) => key_export(
+            &args,
+            &config,
+            &event_log::system_keychain(),
+            &mut std::io::stdout(),
+        ),
+        Command::Upgrade(_) | Command::Doctor => unreachable!("handled before the config loads"),
         Command::Eval(EvalArgs {
             command: EvalCommand::Retrieval(args),
         }) => {
@@ -227,6 +298,120 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+/// Asks on the terminal. Anything but a yes, including no input, is a no.
+struct Prompt;
+
+impl Confirm for Prompt {
+    fn confirm(&self, question: Question) -> bool {
+        let text = match question {
+            Question::Upgrade => {
+                "liam will stop liamd, back up your store, encrypt its log and rebuild the \
+                 database. Continue? [y/N] "
+            }
+            Question::DeleteBackup => {
+                "The upgrade passed its check. Delete the plaintext backup of your v0.1 store? \
+                 It cannot be recovered afterwards. [y/N] "
+            }
+        };
+        print!("{text}");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).is_ok()
+            && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+    }
+}
+
+/// Rebuilds on the configured embedder, with the store lock held by `liam upgrade`.
+struct LiveRebuild;
+
+#[async_trait(?Send)]
+impl Rebuilder for LiveRebuild {
+    async fn rebuild(&self, config: &Config, config_path: &Path) -> anyhow::Result<()> {
+        let args = RebuildArgs {
+            database: None,
+            log_dir: None,
+            force: false,
+        };
+        let result = rebuild_locked(
+            &args,
+            config,
+            config_path,
+            store_embedder,
+            &event_log::system_keychain(),
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        )
+        .await;
+        // The store has created or rewritten its files by now, whatever the outcome.
+        if let Ok(database) = rebuild_database(&args, config) {
+            let log_dir = rebuild_log_dir(&args, config, &database).ok();
+            state_dir::secure_state_files_for(config, &database, log_dir.as_deref());
+        }
+        result
+    }
+}
+
+/// Runs `liam upgrade` against the real daemon, lock, disk and keychain.
+fn upgrade(args: &UpgradeArgs, config_path: &Path) -> anyhow::Result<()> {
+    let options = Options {
+        config_path: config_path.to_path_buf(),
+        config_only: args.config_only,
+        assume_yes: args.yes,
+    };
+    let process: &dyn upgrade::DaemonControl = if args.no_launchd {
+        &NoDaemonControl
+    } else {
+        &Launchd
+    };
+    let keychain = event_log::system_keychain();
+    let env = Env {
+        process,
+        locker: &SystemLocker,
+        disk: &SystemDisk,
+        keychain: &keychain,
+        confirm: &Prompt,
+        copier: &StdCopier,
+        rebuilder: &LiveRebuild,
+    };
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(upgrade::run(&options, &env, &mut std::io::stdout()))?;
+    Ok(())
+}
+
+/// Runs `liam doctor`. Exits non zero when a check fails.
+fn doctor(config_path: &Path) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let report = runtime.block_on(doctor::run(
+        config_path,
+        &event_log::system_keychain(),
+        DaemonCheck::Probe,
+    ));
+    print!("{}", report.render());
+    if !report.passed() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Runs `liam key export`: writes the recovery copy and says where it is and
+/// that the key is the only way back into the log.
+fn key_export(
+    args: &KeyExportArgs,
+    config: &Config,
+    keychain: &Arc<dyn KeychainItems>,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let dest = expand_home("path", &args.path)?;
+    tracing::debug!("key export: writing the recovery copy");
+    event_log::export_master_key(&config.encryption, keychain, &dest)?;
+    writeln!(out, "wrote the recovery key to {}", dest.display())?;
+    writeln!(
+        out,
+        "keep it safe and apart from the store: without it the encrypted log cannot be read"
+    )?;
+    Ok(())
+}
+
 const SQLITE_WAL_SUFFIX: &str = "-wal";
 const SQLITE_SHM_SUFFIX: &str = "-shm";
 
@@ -243,10 +428,10 @@ fn stats(args: &StatsArgs, config: &Config, out: &mut dyn Write) -> anyhow::Resu
         file_bytes(&database)? + file_bytes(&sidecar(&database, SQLITE_SHM_SUFFIX))?;
     let wal_bytes = file_bytes(&sidecar(&database, SQLITE_WAL_SUFFIX))?;
     let log_bytes = directory_bytes(&log_dir, is_log_file)?;
-    let archive_bytes = match &config.archive.dir {
-        Some(dir) => directory_bytes(&models::resolve_archive_dir(dir, &database), |_| true)?,
-        None => 0,
-    };
+    let archive_bytes = directory_bytes(
+        &models::resolve_archive_dir(&config.archive.dir, &database),
+        |_| true,
+    )?;
     writeln!(out, "db: {database_bytes} bytes")?;
     writeln!(out, "wal: {wal_bytes} bytes")?;
     writeln!(out, "log: {log_bytes} bytes")?;
@@ -495,7 +680,30 @@ async fn try_rebuild(
     let _lock = StoreLock::acquire(&database)
         .context("liam rebuild needs the store to itself: stop liamd, then rerun")?;
     tracing::debug!("rebuild: store lock taken");
+    rebuild_locked(
+        args,
+        config,
+        config_path,
+        embedder_for,
+        &event_log::system_keychain(),
+        out,
+        err,
+    )
+    .await
+}
 
+/// The rebuild proper. The caller holds the store lock.
+async fn rebuild_locked(
+    args: &RebuildArgs,
+    config: &Config,
+    config_path: &Path,
+    embedder_for: impl FnOnce(&Config) -> anyhow::Result<Arc<dyn ContentEmbedder>>,
+    keychain: &Arc<dyn KeychainItems>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let database = rebuild_database(args, config)?;
+    let log_dir = rebuild_log_dir(args, config, &database)?;
     let embedder = Arc::new(FirstFailure::new(embedder_for(config).context(
         "the embedder could not be built: fix the model setup or run `liam fetch-models`, then \
          rerun. Nothing was changed",
@@ -509,7 +717,7 @@ async fn try_rebuild(
         log_dir.display()
     );
     // The rebuild's filter is sized like the daemon's, so both dedupe alike.
-    let keys = event_log::open_key_registry(&log_dir, &config.encryption)?;
+    let keys = event_log::open_key_registry_with(&log_dir, &config.encryption, keychain)?;
     let log = event_log::shared_log(writer, &log_dir, config.log.bloom()?, None, keys)?;
     let report = replay_log(
         &database,
@@ -791,6 +999,55 @@ mod tests {
             parse(&["liam", "fetch-models"]).command,
             Command::FetchModels
         );
+    }
+
+    #[test]
+    fn key_export_takes_one_path() {
+        assert_eq!(
+            parse(&["liam", "key", "export", "/tmp/recovery.key"]).command,
+            Command::Key(KeyArgs {
+                command: KeyCommand::Export(KeyExportArgs {
+                    path: PathBuf::from("/tmp/recovery.key")
+                })
+            })
+        );
+    }
+
+    #[test]
+    fn key_export_writes_an_owner_only_copy_and_says_where() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("master.key");
+        liam_log::crypto::FileMaster::generate(&key_file).unwrap();
+        let mut config = Config::default();
+        config.encryption.master_key = Some(liam_daemon::config::MasterKeySource::File);
+        config.encryption.key_file = Some(key_file.to_str().unwrap().to_owned());
+        let keychain: Arc<dyn KeychainItems> =
+            Arc::new(liam_log::crypto::MemoryKeychain::default());
+        let recovery = dir.path().join("recovery.key");
+        let args = KeyExportArgs {
+            path: recovery.clone(),
+        };
+        let mut out = Vec::new();
+
+        // Act
+        key_export(&args, &config, &keychain, &mut out).unwrap();
+        let again = key_export(&args, &config, &keychain, &mut Vec::new());
+
+        // Assert
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            std::fs::read(&key_file).unwrap()
+        );
+        assert_eq!(
+            std::fs::metadata(&recovery).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(recovery.to_str().unwrap()), "{text}");
+        assert!(again.is_err(), "an existing file must not be replaced");
     }
 
     fn retrieval_args(cli: Cli) -> RetrievalArgs {
@@ -1104,7 +1361,7 @@ mod tests {
         std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
         std::fs::write(archive_dir.join("manifest.json"), vec![0u8; 9]).unwrap();
         let mut config = Config::default();
-        config.archive.dir = Some(archive_dir.to_str().unwrap().into());
+        config.archive.dir = archive_dir.to_str().unwrap().into();
 
         // Act
         let out = stats_output(&stats_args(&database), &config);
@@ -1182,7 +1439,7 @@ mod tests {
         std::fs::create_dir_all(&archive_dir).unwrap();
         std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
         let mut config = Config::default();
-        config.archive.dir = Some("archive".into());
+        config.archive.dir = "archive".into();
 
         // Act
         let out = stats_output(&stats_args(&database), &config);
@@ -1218,7 +1475,7 @@ mod tests {
         let not_a_dir = dir.path().join("archive");
         std::fs::write(&not_a_dir, b"x").unwrap();
         let mut config = Config::default();
-        config.archive.dir = Some(not_a_dir.to_str().unwrap().into());
+        config.archive.dir = not_a_dir.to_str().unwrap().into();
 
         // Act
         let error = stats(&stats_args(&database), &config, &mut Vec::new()).unwrap_err();
@@ -1312,16 +1569,33 @@ mod tests {
 
     const DIMS: usize = 8;
 
+    /// One key file for every store these tests build. Naming a source is what
+    /// lets a rebuild read the plaintext logs they write.
+    fn key_file() -> String {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        let dir = DIR.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            liam_log::crypto::FileMaster::generate(&dir.path().join("master.key")).unwrap();
+            dir
+        });
+        dir.path().join("master.key").to_str().unwrap().to_owned()
+    }
+
     fn config() -> Config {
         Config {
             embedding_dims: DIMS,
+            encryption: liam_daemon::config::EncryptionConfig {
+                master_key: Some(liam_daemon::config::MasterKeySource::File),
+                key_file: Some(key_file()),
+            },
             ..Config::default()
         }
     }
 
     fn log_at(log_dir: &Path) -> SharedLog {
         let writer = event_log::open_writer(log_dir, REBUILD_WAL).unwrap();
-        event_log::shared_log(writer, log_dir, BloomConfig::default(), None, None).unwrap()
+        let keys = event_log::open_key_registry(log_dir, &config().encryption).unwrap();
+        event_log::shared_log(writer, log_dir, BloomConfig::default(), None, keys).unwrap()
     }
 
     /// A store written through a real log: two nodes, an edge, and a supersede

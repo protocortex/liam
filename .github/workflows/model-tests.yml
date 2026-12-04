@@ -7,7 +7,8 @@ name: Model tests
 # when a filter matches nothing. scripts/check-ignored-tests-wired.sh, run by
 # ci.yml, fails when an ignored test is named in no workflow.
 #
-# The two soak tests run in log-soak.yml.
+# The two soak tests run in log-soak.yml. The keychain job below runs only by
+# hand, because it writes to the runner's real login keychain.
 #
 # Triggers: nightly, by hand, and on a pull request that touches model or eval
 # code.
@@ -63,10 +64,18 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned model hash
+        id: model-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/home/.liam/models
-          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+          key: arctic-model-${{ steps.model-pin.outputs.sha }}
       - name: Count check self-test
         shell: bash
         run: |
@@ -172,6 +181,14 @@ jobs:
             ci/check-ceiling.sh linux_x86_64 "$name" rebuild.log
           done
 
+          # The v0.1.1 upgrade time is held to the platform's ceiling in
+          # ci/eval-ceilings.toml: the test fails above it.
+          LIAM_EVAL_CACHE_DIR="$HOME/.liam/models" \
+            cargo test --release -p liam-daemon --test upgrade_arctic -- --ignored --exact \
+            a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
+            --nocapture --test-threads=1 2>&1 | tee upgrade.log
+          ci/check-count.sh linux_x86_64 arctic_upgrade upgrade.log
+
   # macOS arm64: the arctic embedder group again, to catch an Apple Silicon
   # only break. Expected counts come from ci/eval-ceilings.toml, checked by
   # ci/check-count.sh like the other arctic legs. macOS minutes cost about ten
@@ -187,10 +204,18 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned model hash
+        id: model-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/home/.liam/models
-          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+          key: arctic-model-${{ steps.model-pin.outputs.sha }}
       - name: Count check self-test
         shell: bash
         run: |
@@ -295,6 +320,14 @@ jobs:
             ci/check-ceiling.sh macos_arm64 "$name" rebuild.log
           done
 
+          # The v0.1.1 upgrade time is held to the platform's ceiling in
+          # ci/eval-ceilings.toml: the test fails above it.
+          LIAM_EVAL_CACHE_DIR="$HOME/.liam/models" \
+            cargo test --release -p liam-daemon --test upgrade_arctic -- --ignored --exact \
+            a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
+            --nocapture --test-threads=1 2>&1 | tee upgrade.log
+          ci/check-count.sh macos_arm64 arctic_upgrade upgrade.log
+
   # Linux arm64: the arctic embedder group again, to catch an aarch64 only
   # break such as a dependency that does not build or link there. Expected
   # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
@@ -310,10 +343,18 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned model hash
+        id: model-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/home/.liam/models
-          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+          key: arctic-model-${{ steps.model-pin.outputs.sha }}
       - name: Count check self-test
         shell: bash
         run: |
@@ -418,6 +459,14 @@ jobs:
             ci/check-ceiling.sh linux_arm64 "$name" rebuild.log
           done
 
+          # The v0.1.1 upgrade time is held to the platform's ceiling in
+          # ci/eval-ceilings.toml: the test fails above it.
+          LIAM_EVAL_CACHE_DIR="$HOME/.liam/models" \
+            cargo test --release -p liam-daemon --test upgrade_arctic -- --ignored --exact \
+            a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
+            --nocapture --test-threads=1 2>&1 | tee upgrade.log
+          ci/check-count.sh linux_arm64 arctic_upgrade upgrade.log
+
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:
     runs-on: ubuntu-latest
@@ -438,3 +487,26 @@ jobs:
             retrieval_eval::scale_probe::scale_probe \
             --nocapture 2>&1 | tee probe.log
           grep -q ' 1 passed' probe.log
+
+  # macOS: the one test that uses the real login keychain. Opt-in, so no
+  # nightly or pull request run touches it.
+  keychain:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: System keychain test
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p liam-log --lib -- --ignored --exact \
+            crypto::master::tests::the_system_keychain_stores_and_removes_an_item \
+            --nocapture 2>&1 | tee keychain.log
+          grep -q ' 1 passed' keychain.log

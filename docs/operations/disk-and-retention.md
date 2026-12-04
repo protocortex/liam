@@ -7,7 +7,7 @@ Run `liam stats` to see how much disk a store uses. It prints four lines, each i
 - `db`: the database file and its shared-memory index (`-shm`).
 - `wal`: the SQLite write-ahead log (`-wal`) beside the database.
 - `log`: the event log segments (`.wal`) and compacted partitions (`.parquet`) in the log directory.
-- `archive`: every file in the `[archive]` directory. It is zero when `[archive] dir` is not set.
+- `archive`: every file in the `[archive]` directory. It is zero until the first partition moves.
 
 A missing file or directory counts as zero, so the command succeeds on a store that has not written anything yet. It reads file sizes only, so it works while a daemon runs.
 
@@ -25,4 +25,6 @@ Retention does not shrink `log`. The tombstones a sweep writes add to the log.
 
 ## Archive
 
-Archiving moves closed log partitions out of the log directory. Each partition is rewritten with zstd, checked against the original, and listed in the manifest before the original is removed from the log directory. The archive keeps every partition it has moved, so the total across `log` and `archive` keeps growing with writes.
+Archiving is on by default. It moves closed log partitions out of the log directory into `[archive] dir`, which is `archive` beside the database unless you set another path. A partition moves once its newest event is `[archive] after_days` old, which defaults to 90 days. The directory is created on the first run. A sealed log stays sealed in the archive: the archived partition holds the same encrypted records. Each partition is rewritten with zstd, checked against the original, and listed in the manifest before the original is removed from the log directory. The archive keeps every partition it has moved, so the total across `log` and `archive` keeps growing with writes.
+
+An old `liam.toml` that still sets `archive.enabled` loads with one warning, and the key is ignored. Delete it.
