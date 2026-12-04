@@ -63,10 +63,18 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned model hash
+        id: model-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/home/.liam/models
-          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+          key: arctic-model-${{ steps.model-pin.outputs.sha }}
       - name: Count check self-test
         shell: bash
         run: |
@@ -187,10 +195,18 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned model hash
+        id: model-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/home/.liam/models
-          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+          key: arctic-model-${{ steps.model-pin.outputs.sha }}
       - name: Count check self-test
         shell: bash
         run: |
@@ -310,10 +326,18 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned model hash
+        id: model-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/home/.liam/models
-          key: arctic-model-${{ hashFiles('crates/model/src/onnx_pinned.rs') }}
+          key: arctic-model-${{ steps.model-pin.outputs.sha }}
       - name: Count check self-test
         shell: bash
         run: |
