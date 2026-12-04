@@ -21,7 +21,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use async_trait::async_trait;
 use clap::{Args, Parser, Subcommand};
-use liam_log::wal::{WalConfig, MANIFEST_NAME};
+use liam_log::wal::{WalConfig, MANIFEST_NAME, PARQUET_EXTENSION, SEGMENT_EXTENSION};
 use liam_log::LogWriter;
 use liam_store::{
     ContentEmbedder, DefaultGraph, EmbedError, Error as StoreError, GraphConfig, MismatchSource,
@@ -76,6 +76,16 @@ enum Command {
     /// merge near-duplicates, maintain, then commit or roll back. An unfinished
     /// run is resumed. Resynthesis is left to the daemon's scheduled runs.
     Consolidate(ConsolidateArgs),
+    /// Print the on-disk size of the database, the log's WAL segments, its
+    /// compacted segments and the archive. Works while a daemon runs.
+    Stats(StatsArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct StatsArgs {
+    /// The database. Defaults to `database_path` from the config.
+    #[arg(long, value_name = "PATH")]
+    database: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -185,6 +195,7 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Stats(args) => stats(&args, &config, &mut std::io::stdout()),
         Command::Eval(EvalArgs {
             command: EvalCommand::Retrieval(args),
         }) => {
@@ -215,6 +226,77 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+const SQLITE_WAL_SUFFIX: &str = "-wal";
+const SQLITE_SHM_SUFFIX: &str = "-shm";
+
+/// Writes the sizes `liam stats` reports. `wal` is the SQLite write-ahead log
+/// and `log` holds the event log segments and parquet files. A missing file or
+/// directory counts as zero bytes.
+fn stats(args: &StatsArgs, config: &Config, out: &mut dyn Write) -> anyhow::Result<()> {
+    let database = match &args.database {
+        Some(path) => expand_home("--database", path)?,
+        None => models::resolve_config_path("database_path", &config.database_path)?,
+    };
+    let log_dir = models::resolve_log_dir(config, &database)?;
+    let database_bytes =
+        file_bytes(&database)? + file_bytes(&sidecar(&database, SQLITE_SHM_SUFFIX))?;
+    let wal_bytes = file_bytes(&sidecar(&database, SQLITE_WAL_SUFFIX))?;
+    let log_bytes = directory_bytes(&log_dir, is_log_file)?;
+    let archive_bytes = match &config.archive.dir {
+        Some(dir) => directory_bytes(&models::resolve_archive_dir(dir, &database), |_| true)?,
+        None => 0,
+    };
+    writeln!(out, "db: {database_bytes} bytes")?;
+    writeln!(out, "wal: {wal_bytes} bytes")?;
+    writeln!(out, "log: {log_bytes} bytes")?;
+    writeln!(out, "archive: {archive_bytes} bytes")?;
+    Ok(())
+}
+
+fn is_log_file(path: &Path) -> bool {
+    let extension = path.extension();
+    [SEGMENT_EXTENSION, PARQUET_EXTENSION]
+        .iter()
+        .any(|wanted| extension == Some(std::ffi::OsStr::new(wanted)))
+}
+
+fn sidecar(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// The size of `path` when it is a regular file. A missing file, or one removed
+/// by a concurrent sweep, counts as zero bytes.
+fn file_bytes(path: &Path) -> anyhow::Result<u64> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(metadata.len()),
+        Ok(_) => Ok(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// The total size of the regular files directly in `dir` that `keep` accepts.
+/// A missing directory is empty. Entries that `keep` rejects are not stat'd.
+fn directory_bytes(dir: &Path, keep: impl Fn(&Path) -> bool) -> anyhow::Result<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+    };
+    let mut total = 0;
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("reading {}", dir.display()))?
+            .path();
+        if keep(&path) {
+            total += file_bytes(&path)?;
+        }
+    }
+    Ok(total)
 }
 
 /// Exit code of a run that was rolled back: the store is as it was.
@@ -1009,6 +1091,175 @@ mod tests {
         let code = consolidate(&args, &Config::default(), &dir.path().join("liam.toml"));
 
         assert_eq!(code, 0);
+    }
+
+    fn stats_output(args: &StatsArgs, config: &Config) -> String {
+        let mut out = Vec::new();
+        stats(args, config, &mut out).expect("stats succeeds");
+        String::from_utf8(out).unwrap()
+    }
+
+    fn stats_args(database: &Path) -> StatsArgs {
+        StatsArgs {
+            database: Some(database.to_path_buf()),
+        }
+    }
+
+    #[test]
+    fn stats_reports_each_size_equal_to_its_file_on_disk() {
+        // Arrange: a database with its SQLite sidecars, a log directory and an archive
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let log_dir = dir.path().join("liam.log");
+        let archive_dir = dir.path().join("archive");
+        std::fs::create_dir_all(log_dir.join("stale.wal")).unwrap();
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        std::fs::write(&database, vec![0u8; 4096]).unwrap();
+        std::fs::write(sidecar(&database, SQLITE_SHM_SUFFIX), vec![0u8; 32]).unwrap();
+        std::fs::write(sidecar(&database, SQLITE_WAL_SUFFIX), vec![0u8; 500]).unwrap();
+        std::fs::write(log_dir.join("00000000000000000001.wal"), vec![0u8; 300]).unwrap();
+        std::fs::write(log_dir.join("00000000000000000000.parquet"), vec![0u8; 70]).unwrap();
+        std::fs::write(log_dir.join("notes.txt"), vec![0u8; 999]).unwrap();
+        std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
+        std::fs::write(archive_dir.join("manifest.json"), vec![0u8; 9]).unwrap();
+        let mut config = Config::default();
+        config.archive.dir = Some(archive_dir.to_str().unwrap().into());
+
+        // Act
+        let out = stats_output(&stats_args(&database), &config);
+
+        // Assert: db counts the main file and -shm, wal is the -wal sidecar, and
+        // log counts the .wal and .parquet files in the log directory only.
+        assert_eq!(
+            out,
+            "db: 4128 bytes\nwal: 500 bytes\nlog: 370 bytes\narchive: 64 bytes\n"
+        );
+    }
+
+    #[test]
+    fn stats_without_a_database_argument_reads_the_configured_database() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        std::fs::write(&database, vec![0u8; 10]).unwrap();
+        let config = Config {
+            database_path: database.to_str().unwrap().into(),
+            ..Config::default()
+        };
+        let args = StatsArgs { database: None };
+
+        // Act
+        let out = stats_output(&args, &config);
+
+        // Assert
+        assert_eq!(
+            out,
+            "db: 10 bytes\nwal: 0 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
+        );
+    }
+
+    #[test]
+    fn stats_without_an_archive_reports_zero_and_succeeds() {
+        // Arrange: a database and its WAL sidecar, no archive configured
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        std::fs::write(&database, vec![0u8; 10]).unwrap();
+        std::fs::write(sidecar(&database, SQLITE_WAL_SUFFIX), vec![0u8; 20]).unwrap();
+
+        // Act
+        let out = stats_output(&stats_args(&database), &Config::default());
+
+        // Assert
+        assert_eq!(
+            out,
+            "db: 10 bytes\nwal: 20 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
+        );
+    }
+
+    #[test]
+    fn stats_on_a_store_with_no_files_reports_zero_for_every_size() {
+        // Arrange: nothing exists yet
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+
+        // Act
+        let out = stats_output(&stats_args(&database), &Config::default());
+
+        // Assert
+        assert_eq!(
+            out,
+            "db: 0 bytes\nwal: 0 bytes\nlog: 0 bytes\narchive: 0 bytes\n"
+        );
+    }
+
+    #[test]
+    fn stats_with_a_relative_archive_dir_reads_it_beside_the_database() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let archive_dir = dir.path().join("archive");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
+        let mut config = Config::default();
+        config.archive.dir = Some("archive".into());
+
+        // Act
+        let out = stats_output(&stats_args(&database), &config);
+
+        // Assert
+        assert!(out.ends_with("archive: 55 bytes\n"), "{out}");
+    }
+
+    #[test]
+    fn stats_fails_when_a_path_cannot_be_read() {
+        // Arrange: the database sits under a regular file, so reading its metadata fails
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("file.txt");
+        std::fs::write(&blocker, b"x").unwrap();
+        let database = blocker.join("liam.db");
+
+        // Act
+        let error = stats(&stats_args(&database), &Config::default(), &mut Vec::new()).unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&database.display().to_string()),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn stats_fails_when_a_directory_cannot_be_listed() {
+        // Arrange: the archive dir is a regular file, so listing it fails
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let not_a_dir = dir.path().join("archive");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let mut config = Config::default();
+        config.archive.dir = Some(not_a_dir.to_str().unwrap().into());
+
+        // Act
+        let error = stats(&stats_args(&database), &config, &mut Vec::new()).unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&not_a_dir.display().to_string()),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn stats_parses_the_database_argument() {
+        // Act
+        let cli = parse(&["liam", "stats", "--database", "x.db"]);
+
+        // Assert
+        assert!(matches!(
+            cli.command,
+            Command::Stats(args) if args.database.as_deref() == Some(Path::new("x.db"))
+        ));
     }
 
     fn rebuild_args(cli: Cli) -> RebuildArgs {
