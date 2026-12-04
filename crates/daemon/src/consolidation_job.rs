@@ -33,6 +33,7 @@ use crate::mcp::MemoryServer;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
 use crate::shutdown::Shutdown;
+use crate::summary::hooks::SummaryHooks;
 use crate::tiering::hooks::TierHooks;
 use crate::{maintenance_steps, Resynthesis};
 
@@ -92,7 +93,7 @@ fn hooks_for(setup: &JobSetup<'_>) -> anyhow::Result<ConsolidationHookSet> {
     let permits = Arc::new(Semaphore::new(MODEL_CALL_PERMITS));
     Ok(ConsolidationHookSet {
         extraction: extraction_hook(setup, &permits)?,
-        summary: summary_hook()?,
+        summary: summary_hook(setup),
         tiering: tiering_hook(setup, &permits),
     })
 }
@@ -135,9 +136,14 @@ fn extraction_hook(
     Ok(Some(Arc::new(hooks)))
 }
 
-/// Always `None`: no summariser is wired in this build.
-fn summary_hook() -> anyhow::Result<Option<Arc<dyn SummaryHook>>> {
-    Ok(None)
+fn summary_hook(setup: &JobSetup<'_>) -> Option<Arc<dyn SummaryHook>> {
+    let config = &setup.config.summary;
+    config.enabled.then(|| {
+        Arc::new(SummaryHooks {
+            config: config.clone(),
+            embedder: Arc::new(StoreEmbedder(setup.embedder.clone())),
+        }) as Arc<dyn SummaryHook>
+    })
 }
 
 /// Why a run asked for by hand did not finish.

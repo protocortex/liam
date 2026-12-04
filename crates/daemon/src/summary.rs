@@ -3,12 +3,8 @@
 
 #[cfg(test)]
 mod exit_criteria;
-pub mod file_cache;
-pub mod generate;
+pub mod extractive;
 pub mod hooks;
-pub mod summariser;
-#[cfg(test)]
-pub(crate) mod test_support;
 pub mod tree;
 
 use liam_store::{Basis, EventRef, InferredHit, Retrieved, Summary};

@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The summary part inside whole runs: a scripted model on real database and
-//! log files, driven through `tick()`.
+//! The summary part inside whole runs, on real database and log files,
+//! driven through `tick()`.
 
 use liam_daemon::config::SummaryConfig;
 use liam_daemon::consolidation::hooks::ConsolidationHookSet;
 use liam_store::{ContentEmbedder, EmbedError};
-use tokio::sync::Semaphore;
 
 use super::*;
-use crate::extraction::client::ModelIdentity;
-use crate::summary::generate::SummaryCache;
 use crate::summary::hooks::SummaryHooks;
-use crate::summary::test_support::{MemoryCache, ScriptedReplies, ScriptedSummariser};
 
 const NOTES: usize = 4;
-const REPLY: &str = "These ledger notes cover quarterly forecasts for the team.";
 
 struct FixedEmbedder;
 
@@ -24,6 +19,16 @@ impl ContentEmbedder for FixedEmbedder {
         let mut vector = vec![0.0; DIMS];
         vector[0] = 1.0;
         Ok(vector)
+    }
+}
+
+/// An embedder that is down, so no sentence can be embedded.
+struct BrokenEmbedder;
+
+#[async_trait]
+impl ContentEmbedder for BrokenEmbedder {
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Err(EmbedError::from("the embedder is down".to_string()))
     }
 }
 
@@ -46,26 +51,13 @@ async fn filled(harness: &Harness) -> MemoryServer {
     harness.server(store)
 }
 
-fn hooks_over(
-    llm: &Arc<ScriptedReplies>,
-    cache: &Arc<MemoryCache>,
-    config: SummaryConfig,
-) -> ConsolidationHookSet {
+fn hooks_over(config: SummaryConfig) -> ConsolidationHookSet {
+    hooks_with(config, Arc::new(FixedEmbedder))
+}
+
+fn hooks_with(config: SummaryConfig, embedder: Arc<dyn ContentEmbedder>) -> ConsolidationHookSet {
     ConsolidationHookSet {
-        summary: Some(Arc::new(SummaryHooks {
-            config,
-            summariser: Arc::new(ScriptedSummariser::new(
-                llm.clone(),
-                ModelIdentity {
-                    model_id: "model".to_string(),
-                    model_sha256: String::new(),
-                },
-            )),
-            gate: None,
-            permits: Arc::new(Semaphore::new(1)),
-            cache: cache.clone() as Arc<dyn SummaryCache>,
-            embedder: Arc::new(FixedEmbedder),
-        })),
+        summary: Some(Arc::new(SummaryHooks { config, embedder })),
         ..Default::default()
     }
 }
@@ -103,9 +95,7 @@ async fn a_committed_run_keeps_the_summaries_it_wrote() {
     // Arrange
     let harness = Harness::new();
     let server = filled(&harness).await;
-    let llm = Arc::new(ScriptedReplies::replying(&[REPLY]));
-    let cache = Arc::new(MemoryCache::default());
-    let job = harness.job_with_hooks(&server, honest(), None, hooks_over(&llm, &cache, enabled()));
+    let job = harness.job_with_hooks(&server, honest(), None, hooks_over(enabled()));
 
     // Act
     let outcome = job.tick().await;
@@ -119,46 +109,12 @@ async fn a_committed_run_keeps_the_summaries_it_wrote() {
 }
 
 #[tokio::test]
-async fn a_rolled_back_run_leaves_no_summary_and_the_next_run_reuses_the_cached_text() {
+async fn a_failed_sentence_embed_makes_the_step_partial_and_the_run_still_commits() {
     // Arrange
     let harness = Harness::new();
     let server = filled(&harness).await;
-    let llm = Arc::new(ScriptedReplies::replying(&[REPLY]));
-    let cache = Arc::new(MemoryCache::default());
-    let rolled_back = harness.job_with_hooks(
-        &server,
-        regresses(),
-        None,
-        hooks_over(&llm, &cache, enabled()),
-    );
-
-    // Act
-    let first = rolled_back.tick().await;
-
-    // Assert
-    assert_eq!(first, Some(RunOutcome::RolledBack));
-    assert_eq!(live_summaries(&server).await, 0);
-    assert_eq!(cache.len(), 1, "the response outlives the rollback");
-
-    // Act
-    let retry =
-        harness.job_with_hooks(&server, honest(), None, hooks_over(&llm, &cache, enabled()));
-    let second = retry.tick().await;
-
-    // Assert
-    assert_eq!(second, Some(RunOutcome::Committed));
-    assert_eq!(live_summaries(&server).await, 1);
-    assert_eq!(llm.calls(), 1, "the retry asked the model nothing");
-}
-
-#[tokio::test]
-async fn a_model_failure_makes_the_step_partial_and_the_run_still_commits() {
-    // Arrange
-    let harness = Harness::new();
-    let server = filled(&harness).await;
-    let llm = Arc::new(ScriptedReplies::failing("the model fell over"));
-    let cache = Arc::new(MemoryCache::default());
-    let job = harness.job_with_hooks(&server, honest(), None, hooks_over(&llm, &cache, enabled()));
+    let hooks = hooks_with(enabled(), Arc::new(BrokenEmbedder));
+    let job = harness.job_with_hooks(&server, honest(), None, hooks);
 
     // Act
     let outcome = job.tick().await;
@@ -167,6 +123,29 @@ async fn a_model_failure_makes_the_step_partial_and_the_run_still_commits() {
     assert_eq!(outcome, Some(RunOutcome::Committed));
     assert_eq!(live_summaries(&server).await, 0);
     assert!(done(&manifest_of(&harness), "summarize:partial"));
+}
+
+#[tokio::test]
+async fn a_rolled_back_run_leaves_no_summary_and_the_next_run_writes_it() {
+    // Arrange
+    let harness = Harness::new();
+    let server = filled(&harness).await;
+    let rolled_back = harness.job_with_hooks(&server, regresses(), None, hooks_over(enabled()));
+
+    // Act
+    let first = rolled_back.tick().await;
+
+    // Assert
+    assert_eq!(first, Some(RunOutcome::RolledBack));
+    assert_eq!(live_summaries(&server).await, 0);
+
+    // Act
+    let retry = harness.job_with_hooks(&server, honest(), None, hooks_over(enabled()));
+    let second = retry.tick().await;
+
+    // Assert
+    assert_eq!(second, Some(RunOutcome::Committed));
+    assert_eq!(live_summaries(&server).await, 1);
 }
 
 #[tokio::test]

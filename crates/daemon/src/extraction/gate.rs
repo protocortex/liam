@@ -163,12 +163,6 @@ impl ProviderGate {
         }
     }
 
-    /// Whether `item` may be sent. A summary cluster is one item: its scope and
-    /// every producer behind it, so one local-only source keeps it at home.
-    pub fn decide(&self, item: &GateItem<'_>) -> Decision {
-        self.gate.decide(item, self.provider.name())
-    }
-
     /// The inputs that may be sent, and a count of the rest.
     pub fn filter_inputs(&self, inputs: &[ExtractionInput]) -> (Vec<ExtractionInput>, GateCounts) {
         self.gate.filter_inputs(self.provider.name(), inputs)

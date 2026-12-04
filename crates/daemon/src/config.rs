@@ -69,9 +69,6 @@ const REMOVED_LLM_WARNING: &str =
      your liam.toml. You may also delete the old model file from the models directory, \
      which LIAM no longer reads";
 
-const SUMMARY_NOT_WRITTEN_WARNING: &str =
-    "summary.enabled is set, but this build has no summary writer yet: no summaries are written";
-
 /// Keys of the removed hosted and local models. A file that still sets one
 /// stops the load, because ignoring it would silently run a different setup.
 const REMOVED_MODEL_KEYS: [&[&str]; 6] = [
@@ -551,16 +548,12 @@ impl Config {
             self.embedder.removed_device_warning(),
             self.removed_ask_sufficiency_check_warning(),
             self.removed_llm_warning(),
+            self.summary.unused_keys_warning(),
         ]
         .into_iter()
         .flatten()
         .chain(self.removed_gc_page_warnings())
         .collect()
-    }
-
-    /// The warning to log at start when summaries are on but no writer exists.
-    pub fn summary_not_written_warning(&self) -> Option<&'static str> {
-        self.summary.enabled.then_some(SUMMARY_NOT_WRITTEN_WARNING)
     }
 
     /// The warning to log at start when no config file was found, so the
@@ -1473,19 +1466,6 @@ mod tests {
         for key in ["hosted", "extraction.provider", "extraction.model_gguf"] {
             assert!(error.contains(&format!("{key} was")), "{key}: {error}");
         }
-    }
-
-    #[test]
-    fn summaries_enabled_yield_the_not_written_warning() {
-        // Arrange
-        let config = load_text("[summary]\nenabled = true\n", "/home/alice").unwrap();
-
-        // Act
-        let warning = config.summary_not_written_warning();
-
-        // Assert
-        assert!(warning.unwrap().contains("no summary writer"));
-        assert_eq!(Config::default().summary_not_written_warning(), None);
     }
 
     #[test]

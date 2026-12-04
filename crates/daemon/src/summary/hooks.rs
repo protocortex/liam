@@ -4,10 +4,10 @@
 //! closes those whose cluster is gone.
 //!
 //! A level is built from the one below it only when the one below is complete,
-//! so a cap, a deadline or a model failure cannot leave a higher level
-//! summarizing a part of the tree as if it were the whole.
+//! so a cap, a deadline or a failure cannot leave a higher level summarizing a
+//! part of the tree as if it were the whole.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,49 +19,27 @@ use liam_store::{
     ChildKind, ContentEmbedder, DefaultGraph, EventRef, Millis, NewSummary, PutOutcome, Summary,
     SummaryChild, SummaryInput,
 };
-use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::generate::{
-    GenerateSettings, Generation, Generator, PromptItem, SummaryCache, SUMMARY_PROMPT_VERSION,
-};
-use super::summariser::Summariser;
+use super::extractive::{self, Chosen, Member, Written};
 use super::tree::{
     detect_cold, plan_level, should_descend, LevelRequest, Point, PreviousCluster, Regeneration,
     TreeParams,
 };
-use crate::extraction::gate::{Decision, GateItem, ProviderGate};
 
-/// The context window a summary request is sized for, in tokens: the prompt
-/// is trimmed to what is left after the reply's share.
-const SUMMARY_CONTEXT_TOKENS: usize = 8192;
-/// Tokens a summary may run to: two to four sentences, with room to spare.
-const SUMMARY_MAX_NEW_TOKENS: usize = 512;
 const MILLIS_PER_HOUR: i64 = 3_600_000;
-/// What a child summary is called in the prompt of the level above.
-const CHILD_SUMMARY_LABEL: &str = "Summary of earlier items";
-/// Items of its own that each child summary brings into the prompt of the level
-/// above, so that an error in a summary is not repeated unchecked in the next.
-const SAMPLED_ITEMS_PER_SUMMARY: usize = 2;
 
 pub struct SummaryHooks {
     pub config: SummaryConfig,
-    pub summariser: Arc<dyn Summariser>,
-    /// Set for a hosted provider: what it may be sent.
-    pub gate: Option<Arc<ProviderGate>>,
-    /// The daemon's model-call permits, shared with the other model users.
-    pub permits: Arc<Semaphore>,
-    pub cache: Arc<dyn SummaryCache>,
     pub embedder: Arc<dyn ContentEmbedder>,
 }
 
 /// An item of one level, with what a summary of it needs.
 struct Item {
     point: Point,
-    prompt: PromptItem,
-    /// Member items of a summary, shown beside it in the prompt of the level above.
-    sample: Vec<PromptItem>,
+    /// The memory's content, or a summary's text, which the writer quotes from.
+    text: String,
     sources: Vec<EventRef>,
     valid_min: Millis,
     valid_max: Millis,
@@ -70,28 +48,14 @@ struct Item {
 fn node_item(input: &SummaryInput) -> Item {
     Item {
         point: Point::from(input),
-        prompt: PromptItem {
-            label: input.label.clone(),
-            text: input.content.as_str().to_string(),
-            event_ids: input
-                .origin_events
-                .iter()
-                .map(|event| event.event_id.clone())
-                .collect(),
-        },
-        sample: Vec::new(),
+        text: input.content.as_str().to_string(),
         sources: input.origin_events.clone(),
         valid_min: input.valid_from,
         valid_max: input.valid_from,
     }
 }
 
-fn summary_item(
-    summary: &Summary,
-    vector: Vec<f32>,
-    sources: Vec<EventRef>,
-    sample: Vec<PromptItem>,
-) -> Item {
+fn summary_item(summary: &Summary, vector: Vec<f32>, sources: Vec<EventRef>) -> Item {
     let half_span = summary.valid_max.0.saturating_sub(summary.valid_min.0) / 2;
     Item {
         point: Point {
@@ -99,28 +63,11 @@ fn summary_item(
             vector,
             time: Millis(summary.valid_min.0.saturating_add(half_span)),
         },
-        prompt: PromptItem {
-            label: CHILD_SUMMARY_LABEL.to_string(),
-            text: summary.text.as_str().to_string(),
-            event_ids: sources.iter().map(|event| event.event_id.clone()).collect(),
-        },
-        sample,
+        text: summary.text.as_str().to_string(),
         sources,
         valid_min: summary.valid_min,
         valid_max: summary.valid_max,
     }
-}
-
-/// Up to `SAMPLED_ITEMS_PER_SUMMARY` of `ids`, spread evenly over their order so
-/// the same members are chosen on every run.
-fn sample_of(ids: &BTreeSet<String>, nodes: &HashMap<String, PromptItem>) -> Vec<PromptItem> {
-    let known: Vec<&PromptItem> = ids.iter().filter_map(|id| nodes.get(id)).collect();
-    if known.len() <= SAMPLED_ITEMS_PER_SUMMARY {
-        return known.into_iter().cloned().collect();
-    }
-    (0..SAMPLED_ITEMS_PER_SUMMARY)
-        .map(|n| known[n * known.len() / SAMPLED_ITEMS_PER_SUMMARY].clone())
-        .collect()
 }
 
 /// The share of `old`'s items that `new` holds.
@@ -170,13 +117,10 @@ struct Run<'a> {
     store: &'a DefaultGraph,
     source: &'a str,
     params: TreeParams,
-    settings: GenerateSettings,
     deadline: Instant,
     /// Summaries this pass may still generate.
     budget: usize,
     report: SummaryReport,
-    /// The producers behind each node of the scope being built, for the gate.
-    producers: HashMap<String, Vec<String>>,
 }
 
 impl<'a> Run<'a> {
@@ -204,16 +148,9 @@ impl<'a> Run<'a> {
                 min_attach_similarity: config.min_attach_similarity,
                 max_unattached: config.max_unattached,
             },
-            settings: GenerateSettings {
-                context_tokens: SUMMARY_CONTEXT_TOKENS - SUMMARY_MAX_NEW_TOKENS,
-                max_new_tokens: SUMMARY_MAX_NEW_TOKENS,
-                min_grounded_share: config.min_grounded_share,
-                max_summary_failures: config.max_summary_failures,
-            },
             deadline: Instant::now() + Duration::from_secs(config.run_deadline_secs),
             budget: config.max_summaries_per_run,
             report: SummaryReport::default(),
-            producers: HashMap::new(),
         }
     }
 
@@ -229,21 +166,12 @@ impl<'a> Run<'a> {
                 "summary: nodes without a vector are left out until they are embedded"
             );
         }
-        self.producers = inputs
-            .items
-            .iter()
-            .map(|input| (input.id.as_str().to_string(), input.sources.clone()))
-            .collect();
         let mut items: Vec<Item> = inputs.items.iter().map(node_item).collect();
-        let nodes: HashMap<String, PromptItem> = items
-            .iter()
-            .map(|item| (item.point.id.clone(), item.prompt.clone()))
-            .collect();
         for level in 1..=self.params.max_depth {
             if !self.build_level(scope, level, &items).await? {
                 break;
             }
-            items = self.summary_items(scope, level, &nodes).await?;
+            items = self.summary_items(scope, level).await?;
         }
         Ok(())
     }
@@ -331,32 +259,33 @@ impl<'a> Run<'a> {
                 })
             })
             .collect::<anyhow::Result<Vec<&Item>>>()?;
-        if self.withheld_by_gate(scope, level, &members).await? {
-            self.report.unwritten += 1;
-            return Ok(false);
-        }
         self.budget -= 1;
-        let prompt: Vec<PromptItem> = members
+        let facts: Vec<Member<'_>> = members
             .iter()
-            .map(|item| item.prompt.clone())
-            .chain(members.iter().flat_map(|item| item.sample.clone()))
+            .map(|item| Member {
+                id: &item.point.id,
+                vector: &item.point.vector,
+                text: &item.text,
+            })
             .collect();
-        let generation = self
-            .generator()
-            .generate(&regeneration.cluster.child_hash, &prompt, self.deadline)
-            .await;
-        let generated = match generation {
-            Generation::Generated(generated) => generated,
-            other => {
-                debug!(level, outcome = ?other, "summary: no summary for a cluster this pass");
+        let written = extractive::write(self.hooks.embedder.as_ref(), &facts, self.deadline).await;
+        let Chosen {
+            text,
+            vector: embedding,
+        } = match written {
+            Ok(Written::Sentence(chosen)) => chosen,
+            Ok(Written::NoSentence) => {
+                debug!(level, "summary: a cluster holds no sentence this pass");
                 self.report.unwritten += 1;
                 return Ok(false);
             }
-        };
-        let embedding = match self.hooks.embedder.embed(&generated.text).await {
-            Ok(embedding) => embedding,
+            Ok(Written::DeadlineReached) => {
+                debug!(level, "summary: the run deadline passed inside a cluster");
+                self.report.unwritten += 1;
+                return Ok(false);
+            }
             Err(error) => {
-                warn!(level, %error, "summary: the text could not be embedded");
+                warn!(level, %error, "summary: a sentence could not be embedded");
                 self.report.unwritten += 1;
                 return Ok(false);
             }
@@ -366,15 +295,16 @@ impl<'a> Run<'a> {
             .map(|item| (item.valid_min, item.valid_max))
             .reduce(|(min, max), (lo, hi)| (min.min(lo), max.max(hi)))
             .ok_or_else(|| anyhow!("a planned cluster has no members"))?;
+        let sources = union_of_sources(&members);
         let summary = NewSummary {
             level,
             scope: scope.to_string(),
-            text: generated.text,
-            events_fed: generated.events_fed,
+            text,
+            events_fed: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             valid_min,
             valid_max,
-            model_id: self.hooks.summariser.identity().model_id.clone(),
-            prompt_version: SUMMARY_PROMPT_VERSION.to_string(),
+            model_id: extractive::WRITER_ID.to_string(),
+            prompt_version: extractive::WRITER_VERSION.to_string(),
         };
         let children: Vec<SummaryChild> = regeneration
             .cluster
@@ -391,7 +321,7 @@ impl<'a> Run<'a> {
             .put_summary(
                 summary,
                 &children,
-                &union_of_sources(&members),
+                &sources,
                 &embedding,
                 &closes,
                 self.source,
@@ -403,45 +333,6 @@ impl<'a> Run<'a> {
             PutOutcome::Unchanged(_) => self.report.kept += 1,
         }
         Ok(true)
-    }
-
-    /// Whether the privacy gate keeps this cluster away from a hosted
-    /// provider. The whole cluster is judged on every producer behind it, down
-    /// to the nodes, so a summary of summaries cannot carry local-only text out.
-    async fn withheld_by_gate(
-        &self,
-        scope: &str,
-        level: u8,
-        members: &[&Item],
-    ) -> anyhow::Result<bool> {
-        let Some(gate) = &self.hooks.gate else {
-            return Ok(false);
-        };
-        let mut nodes = BTreeSet::new();
-        for member in members {
-            if level == 1 {
-                nodes.insert(member.point.id.clone());
-            } else {
-                nodes.extend(self.member_nodes(&member.point.id).await?);
-            }
-        }
-        let sources: Vec<String> = nodes
-            .iter()
-            .filter_map(|node| self.producers.get(node))
-            .flatten()
-            .cloned()
-            .collect();
-        let item = GateItem {
-            scope: Some(scope),
-            sources: &sources,
-        };
-        match gate.decide(&item) {
-            Decision::Allow => Ok(false),
-            Decision::Deny { reason } => {
-                info!(level, %reason, "summary: a cluster is kept from the hosted provider");
-                Ok(true)
-            }
-        }
     }
 
     /// Closes the dissolved summaries that something else now stands in for,
@@ -488,16 +379,6 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn generator(&self) -> Generator<'_> {
-        Generator {
-            summariser: self.hooks.summariser.as_ref(),
-            permits: &self.hooks.permits,
-            cache: self.hooks.cache.as_ref(),
-            store: self.store,
-            settings: &self.settings,
-        }
-    }
-
     async fn previous_clusters(
         &self,
         scope: &str,
@@ -510,6 +391,7 @@ impl<'a> Run<'a> {
                 summary_id: summary.id,
                 child_hash: summary.child_hash,
                 children: children.into_iter().map(|child| child.id).collect(),
+                prompt_version: summary.prompt_version,
             });
         }
         Ok(previous)
@@ -517,12 +399,7 @@ impl<'a> Run<'a> {
 
     /// The open summaries of `level`, as the items of the level above. One
     /// with no vector, because its embedding failed, is left out.
-    async fn summary_items(
-        &self,
-        scope: &str,
-        level: u8,
-        nodes: &HashMap<String, PromptItem>,
-    ) -> anyhow::Result<Vec<Item>> {
+    async fn summary_items(&self, scope: &str, level: u8) -> anyhow::Result<Vec<Item>> {
         let mut vectors: HashMap<String, Vec<f32>> = self
             .store
             .summary_embeddings(scope, level)
@@ -535,32 +412,9 @@ impl<'a> Run<'a> {
                 continue;
             };
             let sources = self.store.summary_sources(&summary.id).await?;
-            let members = self.member_nodes(&summary.id).await?;
-            items.push(summary_item(
-                &summary,
-                vector,
-                sources,
-                sample_of(&members, nodes),
-            ));
+            items.push(summary_item(&summary, vector, sources));
         }
         Ok(items)
-    }
-
-    /// The nodes under a summary, however many levels down.
-    async fn member_nodes(&self, summary_id: &str) -> anyhow::Result<BTreeSet<String>> {
-        let mut nodes = BTreeSet::new();
-        let mut pending = vec![summary_id.to_string()];
-        while let Some(parent) = pending.pop() {
-            for child in self.store.summary_children(&parent).await? {
-                match child.kind {
-                    ChildKind::Node => {
-                        nodes.insert(child.id);
-                    }
-                    ChildKind::Summary => pending.push(child.id),
-                }
-            }
-        }
-        Ok(nodes)
     }
 }
 

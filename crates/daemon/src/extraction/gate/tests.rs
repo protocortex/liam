@@ -214,27 +214,6 @@ fn when_all_ten_are_denied_nothing_is_left_to_send() {
 }
 
 #[test]
-fn a_cluster_with_one_local_only_source_stays_at_home_through_the_bound_gate() {
-    // Arrange
-    let gate = ProviderGate::new(policy(), Provider::Anthropic);
-    let clean = vec!["client:mcp".to_owned(), "client:mcp".to_owned()];
-    let mixed = vec!["client:mcp".to_owned(), "client:diary".to_owned()];
-
-    // Act
-    let sent = gate.decide(&item(Some("work"), &clean));
-    let kept = gate.decide(&item(Some("work"), &mixed));
-
-    // Assert
-    assert_eq!(sent, Decision::Allow);
-    assert_eq!(
-        kept,
-        Decision::Deny {
-            reason: DenyReason::LocalOnlySource
-        }
-    );
-}
-
-#[test]
 fn the_bound_gate_filters_inputs_for_its_own_provider_only() {
     // Arrange
     let anthropic = ProviderGate::new(policy(), Provider::Anthropic);

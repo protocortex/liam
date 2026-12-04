@@ -103,6 +103,7 @@ fn stored(plan: &ChangePlan) -> Vec<PreviousCluster> {
             summary_id: format!("s{n}"),
             child_hash: cluster.child_hash.clone(),
             children: cluster.members.clone(),
+            prompt_version: WRITER_VERSION.to_string(),
         })
         .collect()
 }
@@ -332,6 +333,7 @@ fn a_full_build_pairs_each_new_cluster_with_the_live_summary_it_overlaps_most() 
         summary_id: name.to_string(),
         child_hash: child_hash(LEVEL, SCOPE, &ids(members)),
         children: ids(members),
+        prompt_version: WRITER_VERSION.to_string(),
     };
     let previous = [
         halves("s-low", &points[..4]),
@@ -597,4 +599,49 @@ fn a_point_from_an_input_takes_its_id_vector_and_valid_time() {
 
     // Assert
     assert_eq!(converted, point("node-1", axis(2), 42));
+}
+
+#[test]
+fn a_cluster_whose_summary_is_of_an_older_writer_is_regenerated_in_place_on_a_full_build() {
+    // Arrange
+    let points = groups(&[4, 4, 4]);
+    let mut previous = stored(&plan(&points));
+    previous[0].prompt_version = "model-v3".to_string();
+    let stale = previous[0].summary_id.clone();
+
+    // Act
+    let planned = plan_level(
+        &request(&points, &previous, None, NOW),
+        &params(),
+        &detect_cold,
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(planned.keep.len(), 2);
+    assert_eq!(planned.regenerate.len(), 1);
+    assert_eq!(
+        planned.regenerate[0].replaces.as_deref(),
+        Some(stale.as_str())
+    );
+    assert!(planned.dissolved.is_empty());
+}
+
+#[test]
+fn a_cluster_whose_summary_is_of_an_older_writer_is_regenerated_on_an_incremental_pass() {
+    // Arrange
+    let (points, mut previous, state) = settled();
+    previous[0].prompt_version = "model-v3".to_string();
+    let stale = previous[0].summary_id.clone();
+
+    // Act
+    let planned = replan(&points, &previous, &state, NOW);
+
+    // Assert
+    assert!(!planned.full_build);
+    assert_eq!(planned.regenerate.len(), 1);
+    assert_eq!(
+        planned.regenerate[0].replaces.as_deref(),
+        Some(stale.as_str())
+    );
 }
