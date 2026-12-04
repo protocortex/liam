@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The seam between summary generation and whatever model writes the text: a
-//! hosted provider, in `hosted::summariser`.
+//! The seam between summary generation and whatever writes the summary text.
 
 use anyhow::Result;
 use async_trait::async_trait;

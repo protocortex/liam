@@ -6,7 +6,6 @@ use liam_store::FixedClock;
 
 use super::*;
 use crate::metrics::sink::MemorySink;
-
 const MIN_PAIRS: usize = 2;
 
 fn metrics() -> Arc<Metrics> {
@@ -91,4 +90,29 @@ async fn the_removed_local_summary_provider_builds_no_summary_part() {
     // Assert
     assert!(measured.summary.is_none());
     assert!(unmeasured.summary.is_none());
+}
+
+#[tokio::test]
+async fn a_run_with_summaries_enabled_skips_the_summary_step() {
+    // Arrange
+    let harness = Harness::new();
+    let server = server_for(&harness).await;
+    let paths = Paths::of(&harness);
+    let mut config = harness.config.clone();
+    config.summary.enabled = true;
+    let hooks = hooks_for(&setup(&harness, &paths, &config, &server, None)).unwrap();
+    let job = harness.job_with_hooks(&server, honest(), None, hooks);
+
+    // Act
+    let outcome = job.tick().await;
+
+    // Assert
+    assert_eq!(outcome, Some(RunOutcome::Committed));
+    let manifest = RunManifest::load(&harness.manifest_path())
+        .unwrap()
+        .unwrap();
+    assert!(manifest
+        .completed_steps
+        .iter()
+        .any(|step| step == "summarize:skipped"));
 }

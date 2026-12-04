@@ -80,8 +80,8 @@ pub struct JobSetup<'a> {
     pub metrics: Option<Arc<Metrics>>,
 }
 
-/// Model calls the hooks may have in flight at once. The extraction server, the
-/// summary requests and the tier step's embeddings take turns on one permit.
+/// Model calls the hooks may have in flight at once. The extraction server and the
+/// tier step's embeddings take turns on one permit.
 const MODEL_CALL_PERMITS: usize = 1;
 
 /// The hook parts a run calls: extraction, summaries and tiering, each when the config
@@ -92,7 +92,7 @@ fn hooks_for(setup: &JobSetup<'_>) -> anyhow::Result<ConsolidationHookSet> {
     let permits = Arc::new(Semaphore::new(MODEL_CALL_PERMITS));
     Ok(ConsolidationHookSet {
         extraction: extraction_hook(setup, &permits)?,
-        summary: summary_hook(setup, &permits)?,
+        summary: summary_hook()?,
         tiering: tiering_hook(setup, &permits),
     })
 }
@@ -136,10 +136,7 @@ fn extraction_hook(
 }
 
 /// Always `None`: no summariser is wired in this build.
-fn summary_hook(
-    _setup: &JobSetup<'_>,
-    _permits: &Arc<Semaphore>,
-) -> anyhow::Result<Option<Arc<dyn SummaryHook>>> {
+fn summary_hook() -> anyhow::Result<Option<Arc<dyn SummaryHook>>> {
     Ok(None)
 }
 
