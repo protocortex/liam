@@ -24,6 +24,10 @@ impl Setup {
             ..Config::default()
         };
         config.log.dir = Some(dir.path().join("events").to_str().unwrap().into());
+        config.encryption = crate::config::EncryptionConfig {
+            master_key: Some(crate::config::MasterKeySource::File),
+            key_file: Some(dir.path().join("master.key").to_str().unwrap().into()),
+        };
         std::fs::write(dir.path().join("liam.toml"), "").unwrap();
         Self { dir, config }
     }
@@ -44,12 +48,13 @@ impl Setup {
     async fn seeded(self) -> Self {
         let log_dir = models::resolve_log_dir(&self.config, &self.database()).unwrap();
         let writer = event_log::open_writer(&log_dir, self.config.log.wal()).unwrap();
+        let keys = event_log::open_key_registry(&log_dir, &self.config.encryption).unwrap();
         let log = event_log::shared_log(
             writer,
             &log_dir,
             self.config.log.bloom().unwrap(),
             None,
-            None,
+            keys,
         )
         .unwrap();
         let pending = embedder_fingerprint::verify(

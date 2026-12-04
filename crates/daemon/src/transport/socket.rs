@@ -329,32 +329,6 @@ async fn reject_over_cap(mut stream: UnixStream, max_connections: usize) {
     }
 }
 
-/// What a health probe learned about a running listener.
-// No binary calls the probe yet.
-#[allow(dead_code)]
-#[derive(Debug, PartialEq, Eq)]
-pub enum Health {
-    /// The listener accepted the probe and the daemon has a free session slot.
-    Serving,
-    /// The listener answered, but every session slot is taken.
-    AtCapacity,
-}
-
-/// Checks that the daemon at `path` is accepting connections. It never needs
-/// a session slot: at the cap the listener's rejection counts as an answer.
-#[allow(dead_code)]
-pub async fn probe_health(path: &Path, wait: Duration) -> anyhow::Result<Health> {
-    use tokio::io::AsyncReadExt;
-    let mut stream = UnixStream::connect(path).await?;
-    let mut buf = [0u8; 1];
-    match tokio::time::timeout(wait, stream.read(&mut buf)).await {
-        Ok(Ok(n)) if n > 0 => Ok(Health::AtCapacity),
-        Ok(Ok(_)) => anyhow::bail!("the listener closed the probe without answering"),
-        Ok(Err(error)) => Err(error.into()),
-        Err(_elapsed) => Ok(Health::Serving),
-    }
-}
-
 /// Runs one MCP session over an already-accepted connection. Errors (a
 /// client that disconnects mid-handshake, a malformed first message, and
 /// so on) are returned to the caller to log, never panicked on:
@@ -404,6 +378,7 @@ mod bind_failure_tests;
 
 #[cfg(test)]
 mod tests {
+    use liam_daemon::health::{probe_health, Health};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -12,16 +12,19 @@ arctic_sha256 = "03d923bb1850ebdccb068e2f3abd8aa43fe81c50d07d037ef103fe3d0fb78e3
 [expected_passed.macos_arm64]
 arctic_lib = 5
 arctic_bin = 7
+arctic_upgrade = 1
 rebuild_time = 3
 
 [expected_passed.linux_x86_64]
 arctic_lib = 5
 arctic_bin = 7
+arctic_upgrade = 1
 rebuild_time = 3
 
 [expected_passed.linux_arm64]
 arctic_lib = 5
 arctic_bin = 7
+arctic_upgrade = 1
 rebuild_time = 3
 
 # Ceilings for the RSS eval (retrieval_eval::rss_eval), read by
@@ -58,21 +61,27 @@ size_100000 = 110644020
 # runs of the same commit, so the 10 percent margin the memory ceilings use
 # failed on healthy code. A measured value above its ceiling fails the job. A
 # rebuild measure times `Graph::rebuild_from_log` over a log of that many nodes.
+# upgrade_rebuild_secs bounds `liam upgrade` over the v0.1.1 fixture store and
+# is read by the upgrade_arctic test. Its values are provisional until three CI
+# runs on each platform replace them.
 
 [ceilings.macos_arm64]
 rebuild_1k_secs = 4.87
 rebuild_10k_secs = 9.88
 rebuild_100k_secs = 64.53
+upgrade_rebuild_secs = 120
 
 [ceilings.linux_x86_64]
 rebuild_1k_secs = 0.306
 rebuild_10k_secs = 3.25
 rebuild_100k_secs = 56.92
+upgrade_rebuild_secs = 120
 
 [ceilings.linux_arm64]
 rebuild_1k_secs = 0.258
 rebuild_10k_secs = 2.89
 rebuild_100k_secs = 40.03
+upgrade_rebuild_secs = 180
 
 # Recall with tiering on, measured through the recall tool by the two
 # tool_eval::tiering_on tests. The demoted share of memories is moved to the

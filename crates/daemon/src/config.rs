@@ -489,7 +489,11 @@ impl Config {
         // matching on toml's error string: error text is not part of the
         // crate's stability contract, so a string match would silently stop
         // catching this the next time the `toml` dependency is upgraded.
-        let mut value: toml::Value = toml::from_str(&text)?;
+        Self::from_value(toml::from_str(&text)?, home)
+    }
+
+    /// The config a parsed file describes, checked the way `load` checks it.
+    pub fn from_value(mut value: toml::Value, home: &str) -> anyhow::Result<Self> {
         reject_removed_model_keys(&value)?;
         let ignored_tuning_keys = take_ignored_tuning_keys(&mut value);
         let mut config: Self = value.try_into()?;
@@ -640,7 +644,13 @@ fn reject_removed_model_keys(value: &toml::Value) -> anyhow::Result<()> {
 /// Removes every ignored tuning key from the parsed file and returns the
 /// dotted names of those it held, so the strict parse does not reject them.
 fn take_ignored_tuning_keys(value: &mut toml::Value) -> Vec<String> {
-    IGNORED_TUNING_KEYS
+    take_keys(value, &IGNORED_TUNING_KEYS)
+}
+
+/// Removes each key in `paths` that the parsed file holds and returns their
+/// dotted names, in the order of `paths`.
+fn take_keys(value: &mut toml::Value, paths: &[&[&str]]) -> Vec<String> {
+    paths
         .iter()
         .filter(|path| {
             let (last, parents) = path.split_last().expect("a key path is never empty");
@@ -652,6 +662,14 @@ fn take_ignored_tuning_keys(value: &mut toml::Value) -> Vec<String> {
         })
         .map(|path| path.join("."))
         .collect()
+}
+
+/// Removes every key a v0.2 config no longer accepts or uses, the ones that
+/// stop the load and the ones that are ignored, and returns their dotted names.
+pub fn strip_removed_keys(value: &mut toml::Value) -> Vec<String> {
+    let mut stripped = take_keys(value, &REMOVED_MODEL_KEYS);
+    stripped.extend(take_ignored_tuning_keys(value));
+    stripped
 }
 
 /// The warning for a removed key that is still set. Its value is never read:
@@ -677,6 +695,32 @@ impl ReclaimExt for RetentionPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stripping_removes_the_keys_that_stop_the_load_and_the_ignored_ones() {
+        // Arrange
+        let mut value: toml::Value = toml::from_str(
+            "embedding_dims = 8\n[extraction]\nprovider = \"local\"\nport = 9\n\
+             [summary]\nprovider = \"local\"\n[hosted]\nkey = 1\n",
+        )
+        .unwrap();
+
+        // Act
+        let stripped = strip_removed_keys(&mut value);
+
+        // Assert
+        assert_eq!(
+            stripped,
+            [
+                "hosted",
+                "extraction.provider",
+                "summary.provider",
+                "extraction.port"
+            ]
+        );
+        let config: Config = value.try_into().expect("the stripped file loads");
+        assert_eq!(config.embedding_dims, 8);
+    }
 
     fn load_text(text: &str, home: &str) -> anyhow::Result<Config> {
         let dir = tempfile::TempDir::new().unwrap();

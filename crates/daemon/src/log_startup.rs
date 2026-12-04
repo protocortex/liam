@@ -248,6 +248,16 @@ pub(crate) mod test_support {
             .expect("open the log")
     }
 
+    /// `standalone_log` with the log sealed under the key file `config_in` names,
+    /// the way the daemon writes it.
+    pub(crate) fn sealed_standalone_log(log_dir: &Path) -> SharedLog {
+        let writer = event_log::open_writer(log_dir, WAL).expect("open the wal");
+        let encryption = test_encryption(log_dir.parent().expect("a parent directory"));
+        let keys = event_log::open_key_registry(log_dir, &encryption).expect("open the registry");
+        event_log::shared_log(writer, log_dir, BloomConfig::default(), None, keys)
+            .expect("open the log")
+    }
+
     /// A log over `writer` and `reader`, which can be made to fail.
     pub(crate) fn log_over(
         writer: impl LogWriter + 'static,
@@ -396,6 +406,13 @@ pub(crate) mod test_support {
             schema_version: CURRENT_SCHEMA_VERSION,
             payload: LogPayload::NodeWrite(row),
         };
+        // Sealed once the log has a registry, as the daemon writes it.
+        let event = match logged_keys(log_dir) {
+            Some(keys) => liam_log::envelope::Sealer::new(keys)
+                .seal(&event, &liam_log::envelope::KeyHints::default())
+                .expect("seal the event"),
+            None => event,
+        };
         let mut writer = event_log::open_writer(log_dir, wal).expect("open the wal");
         writer.append(&event).expect("append the event");
     }
@@ -405,8 +422,13 @@ pub(crate) mod test_support {
         if !log_dir.exists() {
             return Vec::new();
         }
-        // The key file sits beside the log dir, as `config_in` puts it.
-        let keys = log_dir
+        scan_events(log_dir, logged_keys(log_dir).as_ref()).await
+    }
+
+    /// The registry of the log in `log_dir`, when it has one. The key file sits
+    /// beside the log dir, as `config_in` puts it.
+    pub(crate) fn logged_keys(log_dir: &Path) -> Option<Arc<liam_log::crypto::KeyRegistry>> {
+        log_dir
             .join(liam_log::crypto::REGISTRY_FILE)
             .is_file()
             .then(|| {
@@ -414,8 +436,7 @@ pub(crate) mod test_support {
                 event_log::open_key_registry(log_dir, &encryption)
                     .expect("open the key registry")
                     .expect("a registry")
-            });
-        scan_events(log_dir, keys.as_ref()).await
+            })
     }
 
     /// Every event as the log file holds it, sealed records included.
@@ -628,6 +649,8 @@ mod tests {
         // never announced them to a compactor
         let dir = tempfile::tempdir().unwrap();
         let log_dir = log_dir_in(dir.path());
+        std::fs::create_dir_all(&log_dir).unwrap();
+        event_log::open_key_registry(&log_dir, &test_encryption(dir.path())).unwrap();
         append_unapplied_node_in(&log_dir, SEGMENT_PER_EVENT, "node-a", "alpha");
         append_unapplied_node_in(&log_dir, SEGMENT_PER_EVENT, "node-b", "beta");
         assert_eq!(
@@ -738,7 +761,7 @@ mod tests {
             let store = open_database(&config_in(dir.path()), &database_in(dir.path()))
                 .await
                 .unwrap()
-                .with_log(standalone_log(&log_dir))
+                .with_log(sealed_standalone_log(&log_dir))
                 .await
                 .unwrap();
             store
