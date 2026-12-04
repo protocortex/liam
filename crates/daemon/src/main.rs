@@ -71,8 +71,6 @@ const MAINTENANCE_STOP_DEADLINE: Duration = Duration::from_secs(2);
 const COMPACTOR_DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long the last usage flush gets once the transports have drained.
 const USAGE_FLUSH_DEADLINE: Duration = Duration::from_secs(2);
-/// The daemon's own log file, written beside the database.
-const DAEMON_LOG_FILE: &str = "liamd.log";
 /// What a directory readable by others exposes, for the start-up warning.
 const STORED_DATA_RISK: &str = "other local users may be able to read the memory stored in it";
 const SOCKET_RISK: &str =
@@ -141,18 +139,22 @@ async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
     serve_with_store(mode, config).await
 }
 
-/// The log file sits beside the database. When it cannot be opened the daemon
-/// logs to stderr instead, so a bad state directory never stops it starting.
+/// The log goes to `log_file`, which sits beside the database by default. When
+/// that is empty or cannot be opened the daemon logs to stderr instead, so a bad
+/// state directory never stops it starting.
 fn init_logging(mode: &cli::Mode, config: &Config) {
     // The proxy is a short-lived process beside the daemon, and a second writer
     // would corrupt the rotation, so it keeps logging to stderr.
     let log_path = (*mode != cli::Mode::Proxy)
         .then(|| resolve_config_path("database_path", &config.database_path).ok())
         .flatten()
-        .and_then(|database| database.parent().map(|dir| dir.join(DAEMON_LOG_FILE)));
+        .and_then(|database| liam_daemon::models::resolve_log_file(config, &database).ok())
+        .flatten();
     let Some(log_path) = log_path else {
         return telemetry::init(&config.log_filter);
     };
+    // The log is not on the terminal, so say where it is.
+    eprintln!("liamd: logging to {}", log_path.display());
     let opened = telemetry::init_rotating(
         &config.log_filter,
         log_path,

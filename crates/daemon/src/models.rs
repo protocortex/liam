@@ -83,6 +83,33 @@ fn resolve_log_dir_with_home(
     }
 }
 
+/// The daemon's log file for the database at `database`, or `None` when
+/// `log_file` is empty and the log goes to stderr. Resolved like the log
+/// directory: `~` expanded, and a relative path taken from the database's
+/// directory.
+pub fn resolve_log_file(
+    config: &Config,
+    database: &std::path::Path,
+) -> anyhow::Result<Option<PathBuf>> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    resolve_log_file_with_home(config, database, &home)
+}
+
+fn resolve_log_file_with_home(
+    config: &Config,
+    database: &std::path::Path,
+    home: &str,
+) -> anyhow::Result<Option<PathBuf>> {
+    if config.log_file.is_empty() {
+        return Ok(None);
+    }
+    let file = PathBuf::from(resolve_path_with_home("log_file", &config.log_file, home)?);
+    Ok(Some(match database.parent() {
+        Some(parent) if file.is_relative() => parent.join(file),
+        _ => file,
+    }))
+}
+
 /// The archive directory for `dir`, taken as configured (`~` already expanded).
 /// A relative `dir` is taken from the database's directory, as the log is, so
 /// the daemon and `liam stats` read the same archive.
@@ -402,6 +429,52 @@ mod tests {
         let mut config = Config::default();
         config.log.dir = log_dir.map(str::to_string);
         config
+    }
+
+    fn config_with_log_file(file: &str) -> Config {
+        Config {
+            log_file: file.into(),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn an_empty_log_file_selects_stderr() {
+        // Arrange
+        let config = config_with_log_file("");
+
+        // Act
+        let file =
+            resolve_log_file_with_home(&config, Path::new("/data/work.db"), "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(file, None);
+    }
+
+    #[test]
+    fn the_default_log_file_is_liamd_log_beside_the_database() {
+        // Arrange
+        let config = Config::default();
+
+        // Act
+        let file =
+            resolve_log_file_with_home(&config, Path::new("/data/work.db"), "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(file, Some(PathBuf::from("/data/liamd.log")));
+    }
+
+    #[test]
+    fn a_relative_log_file_is_taken_from_the_database_directory() {
+        // Arrange
+        let config = config_with_log_file("logs/daemon.log");
+
+        // Act
+        let file =
+            resolve_log_file_with_home(&config, Path::new("/data/work.db"), "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(file, Some(PathBuf::from("/data/logs/daemon.log")));
     }
 
     #[test]

@@ -86,6 +86,9 @@ pub struct Config {
     pub log_max_bytes: u64,
     /// Log files kept, the live one included. The oldest is deleted on rotation.
     pub log_keep_files: usize,
+    /// The daemon's log file. Empty logs to stderr; a relative path is taken from
+    /// the database's directory.
+    pub log_file: String,
     pub embedding_dims: usize,
     pub gc: GcConfig,
     pub embedder: EmbedderConfig,
@@ -218,6 +221,7 @@ impl Default for Config {
             log_filter: "info".into(),
             log_max_bytes: DEFAULT_LOG_MAX_BYTES,
             log_keep_files: DEFAULT_LOG_KEEP_FILES,
+            log_file: DEFAULT_LOG_FILE.into(),
             embedding_dims: DEFAULT_EMBEDDING_DIMS,
             gc: GcConfig::default(),
             embedder: EmbedderConfig::default(),
@@ -406,6 +410,7 @@ pub const DEFAULT_EMBEDDING_DIMS: usize = 384;
 pub const DEFAULT_RECALL_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_LOG_KEEP_FILES: usize = 5;
+pub const DEFAULT_LOG_FILE: &str = "liamd.log";
 
 /// The config file read when neither `--config` nor `LIAM_CONFIG` says
 /// otherwise.
