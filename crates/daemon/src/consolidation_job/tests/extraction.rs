@@ -111,6 +111,8 @@ fn config() -> ExtractionConfig {
     ExtractionConfig {
         // Host memory must never decide a test.
         ram_budget_mb: 1,
+        // The default is rules only; these tests drive the model pass.
+        llm_enabled: true,
         ..ExtractionConfig::default()
     }
 }

@@ -490,13 +490,10 @@ fn a_daemon_with_tiering_also_stops_cleanly() {
 }
 
 #[test]
-fn a_daemon_started_on_an_old_config_with_an_llm_section_and_local_summaries_stops_cleanly() {
-    // The removed generation model and the removed local summary provider must
-    // not stop the daemon: both are ignored with a warning.
-    let scratch = Scratch::with_config(
-        "[llm]\nprovider = \"llama-cpp\"\nwarmup = true\n\n\
-         [summary]\nenabled = true\nprovider = \"local\"\n",
-    );
+fn a_daemon_started_on_an_old_config_with_an_llm_section_stops_cleanly() {
+    // The removed `[llm]` section must not stop the daemon: it is ignored with
+    // a warning.
+    let scratch = Scratch::with_config("[llm]\nprovider = \"llama-cpp\"\nwarmup = true\n");
 
     serve_then_stop_with_sigterm(&scratch);
 }
