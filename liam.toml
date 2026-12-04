@@ -72,7 +72,8 @@ max_basis_ids_rendered  = 8       # event ids a provenance line lists before it 
 
 # Moves items between the hot tier (vectors kept) and the cold tier (vectors
 # dropped, text, edges and a bit signature kept) by how useful they have been.
-# Off until enabled. Producer trust is read from [extraction.trust].
+# Off until enabled: it lowers multilingual recall, see docs/concepts/tiering.md.
+# Producer trust is read from [extraction.trust].
 [tiering]
 enabled                        = false   # false makes the tier step a no-op and counts nothing
 w1                             = 0.4     # weight of the recent hits term
