@@ -62,26 +62,25 @@ size_100000 = 110644020
 # failed on healthy code. A measured value above its ceiling fails the job. A
 # rebuild measure times `Graph::rebuild_from_log` over a log of that many nodes.
 # upgrade_rebuild_secs bounds `liam upgrade` over the v0.1.1 fixture store and
-# is read by the upgrade_arctic test. Its values are provisional until three CI
-# runs on each platform replace them.
+# is read by the upgrade_arctic test.
 
 [ceilings.macos_arm64]
 rebuild_1k_secs = 4.87
 rebuild_10k_secs = 9.88
 rebuild_100k_secs = 64.53
-upgrade_rebuild_secs = 120
+upgrade_rebuild_secs = 36.2
 
 [ceilings.linux_x86_64]
 rebuild_1k_secs = 0.306
 rebuild_10k_secs = 3.25
 rebuild_100k_secs = 56.92
-upgrade_rebuild_secs = 120
+upgrade_rebuild_secs = 13.2
 
 [ceilings.linux_arm64]
 rebuild_1k_secs = 0.258
 rebuild_10k_secs = 2.89
 rebuild_100k_secs = 40.03
-upgrade_rebuild_secs = 180
+upgrade_rebuild_secs = 16.8
 
 # Recall with tiering on, measured through the recall tool by the two
 # tool_eval::tiering_on tests. The demoted share of memories is moved to the

@@ -30,19 +30,17 @@ const PLATFORM: &str = "unsupported";
 const CEILING_KEY: &str = "upgrade_rebuild_secs";
 
 /// The ceiling, in seconds, for `platform` in the shared ceilings file.
-fn ceiling(platform: &str) -> u64 {
+fn ceiling(platform: &str) -> f64 {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/eval-ceilings.toml");
     let ceilings: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     ceilings["ceilings"][platform][CEILING_KEY]
-        .as_integer()
+        .as_float()
         .unwrap_or_else(|| panic!("no {CEILING_KEY} for {platform} in ci/eval-ceilings.toml"))
-        .try_into()
-        .unwrap()
 }
 
 /// Fails when a run took longer than its ceiling.
-fn check_ceiling(measured: Duration, ceiling_secs: u64) -> Result<(), String> {
-    if measured > Duration::from_secs(ceiling_secs) {
+fn check_ceiling(measured: Duration, ceiling_secs: f64) -> Result<(), String> {
+    if measured.as_secs_f64() > ceiling_secs {
         return Err(format!(
             "the upgrade took {:.1}s, above the {ceiling_secs}s ceiling",
             measured.as_secs_f64()
@@ -54,8 +52,8 @@ fn check_ceiling(measured: Duration, ceiling_secs: u64) -> Result<(), String> {
 #[test]
 fn a_run_above_the_ceiling_fails() {
     // Act
-    let slow = check_ceiling(Duration::from_secs(11), 10);
-    let fast = check_ceiling(Duration::from_secs(10), 10);
+    let slow = check_ceiling(Duration::from_secs(11), 10.0);
+    let fast = check_ceiling(Duration::from_secs(10), 10.0);
 
     // Assert
     assert!(slow.is_err());
@@ -65,7 +63,7 @@ fn a_run_above_the_ceiling_fails() {
 #[test]
 fn every_platform_has_a_ceiling() {
     for platform in ["macos_arm64", "linux_x86_64", "linux_arm64"] {
-        assert!(ceiling(platform) > 0, "{platform}");
+        assert!(ceiling(platform) > 0.0, "{platform}");
     }
 }
 
