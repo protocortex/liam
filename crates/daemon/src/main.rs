@@ -71,8 +71,9 @@ const MAINTENANCE_STOP_DEADLINE: Duration = Duration::from_secs(2);
 const COMPACTOR_DRAIN_DEADLINE: Duration = Duration::from_secs(3);
 /// How long the last usage flush gets once the transports have drained.
 const USAGE_FLUSH_DEADLINE: Duration = Duration::from_secs(2);
-/// What a directory readable by others exposes, for the start-up warning.
+/// The daemon's own log file, written beside the database.
 const DAEMON_LOG_FILE: &str = "liamd.log";
+/// What a directory readable by others exposes, for the start-up warning.
 const STORED_DATA_RISK: &str = "other local users may be able to read the memory stored in it";
 const SOCKET_RISK: &str =
     "the socket is owner-only from creation, but others can still see its name in this directory";

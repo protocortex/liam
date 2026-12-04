@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Structured logging to STDERR. Never stdout: the MCP stdio transport carries
-//! JSON-RPC there, and any stray write corrupts the protocol.
+//! Structured logging to stderr or to a self-rotating file. Never stdout: the
+//! MCP stdio transport carries JSON-RPC there, and any stray write corrupts the
+//! protocol.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tracing_subscriber::util::SubscriberInitExt;
@@ -51,6 +50,19 @@ fn rotating_subscriber(
         .finish()
 }
 
+/// Log lines can quote stored memory, so the file is owner-only like the store.
+fn open_log(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, LOG_FILE_MODE);
+    options.open(path)
+}
+
+/// Read and write for the owner only.
+#[cfg(unix)]
+const LOG_FILE_MODE: u32 = 0o600;
+
 /// A log file that rotates itself: before a write that would take it past
 /// `max_bytes`, `log` becomes `log.1`, `log.1` becomes `log.2`, and so on.
 /// `keep_files` counts the live file, so the highest suffix is `keep_files - 1`.
@@ -64,7 +76,7 @@ pub struct RotatingWriter {
 
 impl RotatingWriter {
     pub fn open(path: PathBuf, max_bytes: u64, keep_files: usize) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let file = open_log(&path)?;
         let size = file.metadata()?.len();
         Ok(Self {
             path,
@@ -85,7 +97,8 @@ impl RotatingWriter {
         let oldest = self.keep_files - 1;
         if oldest == 0 {
             // Nothing is kept besides the live file, so it is emptied in place.
-            self.file = File::create(&self.path)?;
+            self.file = open_log(&self.path)?;
+            self.file.set_len(0)?;
             self.size = 0;
             return Ok(());
         }
@@ -100,10 +113,7 @@ impl RotatingWriter {
             }
         }
         fs::rename(&self.path, self.numbered(1))?;
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
+        self.file = open_log(&self.path)?;
         self.size = 0;
         Ok(())
     }
@@ -210,6 +220,23 @@ mod tests {
         // Assert
         assert!(dir.path().join("liamd.log.1").exists());
         assert_eq!(file_count(dir.path()), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("liamd.log");
+
+        // Act
+        RotatingWriter::open(path.clone(), 10, 2).expect("open writer");
+
+        // Assert
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

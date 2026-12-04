@@ -104,9 +104,9 @@
     -->
 
     <!--
-      liamd logs to stderr only, because stdout is the MCP transport in
-      stdio mode and anything written there corrupts the protocol framing.
-      The boot log name differs from liamd.log on purpose: liamd rotates
+      liamd never logs to stdout, because stdout is the MCP transport in
+      stdio mode. It writes its own rotating liamd.log beside the database;
+      stderr catches only output from before that file opens. The boot log name differs from liamd.log on purpose: liamd rotates
       its own log file, and launchd would keep appending to a renamed one.
     -->
     <key>StandardErrorPath</key>
