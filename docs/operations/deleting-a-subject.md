@@ -53,7 +53,7 @@ stopped.
 
 ## Archive
 
-With `[archive]` enabled, a closed log partition whose newest event is older
+With archiving on (the default), a closed log partition whose newest event is older
 than `after_days` is copied to `archive.dir` as zstd, checked, and removed from
 the log directory. Nothing is deleted. A rebuild or a catch-up reads archived
 partitions, and one that was archived and then lost fails with an error naming

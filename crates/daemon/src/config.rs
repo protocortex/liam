@@ -577,6 +577,7 @@ impl Config {
         [
             self.removed_reranker_warning(),
             self.embedder.removed_device_warning(),
+            self.archive.removed_enabled_warning(),
             self.removed_ask_sufficiency_check_warning(),
             self.removed_llm_warning(),
             self.summary.unused_keys_warning(),

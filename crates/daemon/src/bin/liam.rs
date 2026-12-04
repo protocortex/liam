@@ -295,10 +295,10 @@ fn stats(args: &StatsArgs, config: &Config, out: &mut dyn Write) -> anyhow::Resu
         file_bytes(&database)? + file_bytes(&sidecar(&database, SQLITE_SHM_SUFFIX))?;
     let wal_bytes = file_bytes(&sidecar(&database, SQLITE_WAL_SUFFIX))?;
     let log_bytes = directory_bytes(&log_dir, is_log_file)?;
-    let archive_bytes = match &config.archive.dir {
-        Some(dir) => directory_bytes(&models::resolve_archive_dir(dir, &database), |_| true)?,
-        None => 0,
-    };
+    let archive_bytes = directory_bytes(
+        &models::resolve_archive_dir(&config.archive.dir, &database),
+        |_| true,
+    )?;
     writeln!(out, "db: {database_bytes} bytes")?;
     writeln!(out, "wal: {wal_bytes} bytes")?;
     writeln!(out, "log: {log_bytes} bytes")?;
@@ -1205,7 +1205,7 @@ mod tests {
         std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
         std::fs::write(archive_dir.join("manifest.json"), vec![0u8; 9]).unwrap();
         let mut config = Config::default();
-        config.archive.dir = Some(archive_dir.to_str().unwrap().into());
+        config.archive.dir = archive_dir.to_str().unwrap().into();
 
         // Act
         let out = stats_output(&stats_args(&database), &config);
@@ -1283,7 +1283,7 @@ mod tests {
         std::fs::create_dir_all(&archive_dir).unwrap();
         std::fs::write(archive_dir.join("partition-0.parquet"), vec![0u8; 55]).unwrap();
         let mut config = Config::default();
-        config.archive.dir = Some("archive".into());
+        config.archive.dir = "archive".into();
 
         // Act
         let out = stats_output(&stats_args(&database), &config);
@@ -1319,7 +1319,7 @@ mod tests {
         let not_a_dir = dir.path().join("archive");
         std::fs::write(&not_a_dir, b"x").unwrap();
         let mut config = Config::default();
-        config.archive.dir = Some(not_a_dir.to_str().unwrap().into());
+        config.archive.dir = not_a_dir.to_str().unwrap().into();
 
         // Act
         let error = stats(&stats_args(&database), &config, &mut Vec::new()).unwrap_err();

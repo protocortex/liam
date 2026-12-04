@@ -40,9 +40,8 @@ unknown key fails loudly.
 | `deletion.deadline_days` | `30` | Days a delete job has before it is reported as overdue. At least `1`. |
 | `deletion.secure_delete` | `true` | Zero the database pages a delete frees. |
 | `admin.producers` | empty | Producers that may call the `delete` and `consolidate` tools. Empty refuses everyone. |
-| `archive.enabled` | `false` | Move old closed log partitions to `archive.dir`. |
 | `archive.after_days` | `90` | Archive a closed partition once its newest event is this many days old. At least `1`. |
-| `archive.dir` | unset | Where archived partitions go. Required when `archive.enabled` is true, and must exist. |
+| `archive.dir` | `archive` | Where archived partitions go. Created on the first run. A relative path is taken from the database directory. |
 | `archive.zstd_level` | `3` | The zstd level of an archived copy, from `1` to `22`. |
 | `metrics.enabled` | `true` | Keep metrics and raise alerts. `false` exposes no readings. |
 | `metrics.sink` | `memory` | `memory`, or `log` to also log each active alert at error level. |
