@@ -8,7 +8,7 @@ name: Model tests
 # ci.yml, fails when an ignored test is named in no workflow.
 #
 # The two soak tests run in log-soak.yml. The keychain job below runs only by
-# hand, because it writes to the runner's real login keychain.
+# hand, because it writes to the runner's real login keychain and launchd.
 #
 # Triggers: nightly, by hand, and on a pull request that touches model or eval
 # code.
@@ -488,12 +488,12 @@ jobs:
             --nocapture 2>&1 | tee probe.log
           grep -q ' 1 passed' probe.log
 
-  # macOS: the one test that uses the real login keychain. Opt-in, so no
-  # nightly or pull request run touches it.
+  # macOS: the tests that use the real login keychain and launchd. Opt-in, so
+  # no nightly or pull request run touches them.
   keychain:
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -510,3 +510,11 @@ jobs:
             crypto::master::tests::the_system_keychain_stores_and_removes_an_item \
             --nocapture 2>&1 | tee keychain.log
           grep -q ' 1 passed' keychain.log
+      - name: Upgrade under the real launchd and keychain
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p liam-daemon --test upgrade_system -- --ignored --exact \
+            an_upgrade_restarts_the_launchd_job_and_the_daemon_reads_the_key_it_made \
+            --nocapture 2>&1 | tee upgrade-system.log
+          grep -q ' 1 passed' upgrade-system.log
