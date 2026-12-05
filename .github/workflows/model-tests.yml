@@ -10,26 +10,20 @@ name: Model tests
 # The two soak tests run in log-soak.yml. The keychain job below runs only by
 # hand, because it writes to the runner's real login keychain and launchd.
 #
-# Triggers: nightly, by hand, and on a pull request that touches model or eval
-# code.
+# Triggers: nightly, by hand, and on every pull request and merge group. The
+# branch ruleset requires `model-gate` and the three arctic jobs, and a
+# workflow skipped by a `paths` filter never reports, which would block a docs
+# pull request forever. The `model-gate` job below decides instead: on a docs
+# only pull request or merge group the test jobs skip through `if:`, and a
+# required check accepts a skipped job. The arctic jobs stop at 45 minutes,
+# under the merge queue's 60 minute wait for checks; the slowest pull request
+# run so far took 20.
 on:
   schedule:
     - cron: '0 3 * * *' # every day 03:00 UTC
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'crates/model/**'
-      - 'crates/daemon/src/models.rs'
-      - 'crates/store/src/graph/rebuild.rs'
-      - 'crates/store/src/graph/tests/rebuild_time.rs'
-      - 'crates/daemon/src/tool_eval.rs'
-      - 'crates/daemon/src/recall_bench.rs'
-      - 'crates/daemon/src/recall_bench/**'
-      - 'crates/daemon/src/retrieval_eval.rs'
-      - 'crates/daemon/src/retrieval_eval/**'
-      - 'scripts/check-ignored-tests-wired.sh'
-      - 'ci/**'
-      - '.github/workflows/model-tests.yml'
+  merge_group:
 
 # A newer push cancels a pull request run in progress. A nightly or manual run
 # is left to finish.
@@ -49,13 +43,55 @@ env:
 # directory and the weights are cached there. The real home is never used.
 # Cargo and rustup keep their own homes through CARGO_HOME and RUSTUP_HOME. The
 # cache key hashes the file that pins the model revision, so a bumped pin
-# fetches again.
+# fetches again. As with the Rust cache, only main saves the weights: an entry
+# saved under a pull request or merge queue ref is visible to that ref alone.
 jobs:
+  # Decides whether the test jobs run. A nightly or manual run always does. A
+  # pull request or merge group runs them unless every changed file is docs,
+  # by the same rule as the `changes` job in ci.yml. The recall tests reach
+  # most of the daemon, the store types and the lockfile, so a narrower path
+  # list would let a recall break pass as a skipped check. This job is a
+  # required check too: a failure here skips every test job, and a skipped job
+  # passes a required check, so only this job's own failure keeps the merge
+  # blocked.
+  model-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          # The compare API lists at most this many files; a longer list is
+          # treated as a code change rather than trusted as complete.
+          MAX_LISTED_FILES: "300"
+          DOCS_PATTERN: '\.md$|^docs/|^LICENSE$|^\.github/ISSUE_TEMPLATE/'
+        run: |
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename')
+          count=$(printf '%s\n' "$files" | grep -c . || true)
+          code_files=$(printf '%s\n' "$files" | grep -vE "$DOCS_PATTERN" | grep -c . || true)
+          if [ "$count" -ge "$MAX_LISTED_FILES" ] || [ "$code_files" -gt 0 ] || [ "$count" -eq 0 ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "changed files: $count, non-docs: $code_files"
+
   # Linux: the ONNX runtime has no macOS dependency. One model, arctic-embed-m
   # v2.0 int8, 311 MB.
   arctic:
+    needs: model-gate
+    if: needs.model-gate.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -72,7 +108,8 @@ jobs:
           sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
           test -n "$sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model-cache
         with:
           path: ${{ runner.temp }}/home/.liam/models
           key: arctic-model-${{ steps.model-pin.outputs.sha }}
@@ -146,9 +183,9 @@ jobs:
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh linux_x86_64 2000 "rss-2k-$run.log"
           done
-      # The 100k case takes minutes, so a pull request skips it.
+      # The 100k case takes minutes. A pull request or merge group skips it.
       - name: RSS at 100k
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: bash
         run: |
           set -euo pipefail
@@ -188,14 +225,21 @@ jobs:
             a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
             --nocapture --test-threads=1 2>&1 | tee upgrade.log
           ci/check-count.sh linux_x86_64 arctic_upgrade upgrade.log
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.CACHE_SAVE_IF == 'true' && steps.model-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
 
   # macOS arm64: the arctic embedder group again, to catch an Apple Silicon
   # only break. Expected counts come from ci/eval-ceilings.toml, checked by
   # ci/check-count.sh like the other arctic legs. macOS minutes cost about ten
   # times Linux, so only this group runs here.
   arctic-macos-arm64:
+    needs: model-gate
+    if: needs.model-gate.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -212,7 +256,8 @@ jobs:
           sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
           test -n "$sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model-cache
         with:
           path: ${{ runner.temp }}/home/.liam/models
           key: arctic-model-${{ steps.model-pin.outputs.sha }}
@@ -285,9 +330,9 @@ jobs:
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh macos_arm64 2000 "rss-2k-$run.log"
           done
-      # The 100k case takes minutes, so a pull request skips it.
+      # The 100k case takes minutes. A pull request or merge group skips it.
       - name: RSS at 100k
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: bash
         run: |
           set -euo pipefail
@@ -327,14 +372,21 @@ jobs:
             a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
             --nocapture --test-threads=1 2>&1 | tee upgrade.log
           ci/check-count.sh macos_arm64 arctic_upgrade upgrade.log
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.CACHE_SAVE_IF == 'true' && steps.model-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
 
   # Linux arm64: the arctic embedder group again, to catch an aarch64 only
   # break such as a dependency that does not build or link there. Expected
   # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
   # the other arctic legs.
   arctic-linux-arm64:
+    needs: model-gate
+    if: needs.model-gate.outputs.code == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -351,7 +403,8 @@ jobs:
           sha=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
           test -n "$sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model-cache
         with:
           path: ${{ runner.temp }}/home/.liam/models
           key: arctic-model-${{ steps.model-pin.outputs.sha }}
@@ -424,9 +477,9 @@ jobs:
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh linux_arm64 2000 "rss-2k-$run.log"
           done
-      # The 100k case takes minutes, so a pull request skips it.
+      # The 100k case takes minutes. A pull request or merge group skips it.
       - name: RSS at 100k
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: bash
         run: |
           set -euo pipefail
@@ -466,9 +519,16 @@ jobs:
             a_v011_store_upgrade_on_arctic_stays_under_the_ceiling \
             --nocapture --test-threads=1 2>&1 | tee upgrade.log
           ci/check-count.sh linux_arm64 arctic_upgrade upgrade.log
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.CACHE_SAVE_IF == 'true' && steps.model-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
 
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:
+    needs: model-gate
+    if: needs.model-gate.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
