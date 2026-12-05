@@ -11,13 +11,13 @@ use liam_store::{DefaultGraph, GraphConfig, NewNode};
 use support::{fixture, DIMS};
 
 fn liam(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_liam"))
-        .args(args)
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env_remove("LIAM_CONFIG")
-        .output()
-        .expect("run liam")
+    support::output(
+        Command::new(env!("CARGO_BIN_EXE_liam"))
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env_remove("LIAM_CONFIG"),
+    )
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -154,20 +154,20 @@ async fn a_tilde_in_the_path_flags_expands_to_the_home_directory() {
     let config = home.path().join("liam.toml");
 
     // Act
-    let output = Command::new(env!("CARGO_BIN_EXE_liam"))
-        .args([
-            "--config",
-            config.to_str().unwrap(),
-            "rebuild",
-            "--database",
-            "~/liam.db",
-            "--log-dir",
-            "~/liam.log",
-        ])
-        .current_dir(elsewhere.path())
-        .env("HOME", home.path())
-        .output()
-        .expect("run liam");
+    let output = support::output(
+        Command::new(env!("CARGO_BIN_EXE_liam"))
+            .args([
+                "--config",
+                config.to_str().unwrap(),
+                "rebuild",
+                "--database",
+                "~/liam.db",
+                "--log-dir",
+                "~/liam.log",
+            ])
+            .current_dir(elsewhere.path())
+            .env("HOME", home.path()),
+    );
 
     // Assert
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
@@ -205,14 +205,13 @@ async fn a_store_older_than_the_log_is_cleared_by_a_refused_start_then_a_rebuild
     let config = config.to_str().unwrap();
 
     // Act: the start is refused by the fingerprint check
-    let start = Command::new(env!("CARGO_BIN_EXE_liamd"))
-        .args(["--config", config])
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env_remove("LIAM_CONFIG")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run liamd");
+    let start = support::output(
+        Command::new(env!("CARGO_BIN_EXE_liamd"))
+            .args(["--config", config])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env_remove("LIAM_CONFIG"),
+    );
     let rebuild = liam(
         dir.path(),
         &["--config", config, "rebuild", "--database", "liam.db"],

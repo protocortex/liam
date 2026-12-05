@@ -11,14 +11,13 @@ use std::process::{Command, Output};
 use support::v011::{V011Store, REMOVED_KEYS, SECRET_PREFIX};
 
 fn liam(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_liam"))
-        .args(args)
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env_remove("LIAM_CONFIG")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run liam")
+    support::output(
+        Command::new(env!("CARGO_BIN_EXE_liam"))
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env_remove("LIAM_CONFIG"),
+    )
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -119,14 +118,13 @@ async fn liamd_refuses_a_plaintext_store_and_names_the_upgrade_command() {
     let store = V011Store::build(dir.path(), 1, "").await;
 
     // Act
-    let output = Command::new(env!("CARGO_BIN_EXE_liamd"))
-        .args(["--config", store.config_path.to_str().unwrap(), "serve"])
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env_remove("LIAM_CONFIG")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run liamd");
+    let output = support::output(
+        Command::new(env!("CARGO_BIN_EXE_liamd"))
+            .args(["--config", store.config_path.to_str().unwrap(), "serve"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env_remove("LIAM_CONFIG"),
+    );
 
     // Assert
     assert_eq!(output.status.code(), Some(1));
