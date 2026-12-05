@@ -10,26 +10,18 @@ name: Model tests
 # The two soak tests run in log-soak.yml. The keychain job below runs only by
 # hand, because it writes to the runner's real login keychain and launchd.
 #
-# Triggers: nightly, by hand, and on a pull request that touches model or eval
-# code.
+# Triggers: nightly, by hand, and on every pull request and merge group. The
+# branch ruleset requires `model-changes` and the three arctic jobs, and a
+# workflow skipped by a `paths` filter never reports, which would block an
+# unrelated pull request forever. The `model-changes` job below decides
+# instead: on a pull request or merge group that touches no model or eval code
+# the test jobs skip through `if:`, and a required check accepts a skipped job.
 on:
   schedule:
     - cron: '0 3 * * *' # every day 03:00 UTC
   workflow_dispatch:
   pull_request:
-    paths:
-      - 'crates/model/**'
-      - 'crates/daemon/src/models.rs'
-      - 'crates/store/src/graph/rebuild.rs'
-      - 'crates/store/src/graph/tests/rebuild_time.rs'
-      - 'crates/daemon/src/tool_eval.rs'
-      - 'crates/daemon/src/recall_bench.rs'
-      - 'crates/daemon/src/recall_bench/**'
-      - 'crates/daemon/src/retrieval_eval.rs'
-      - 'crates/daemon/src/retrieval_eval/**'
-      - 'scripts/check-ignored-tests-wired.sh'
-      - 'ci/**'
-      - '.github/workflows/model-tests.yml'
+  merge_group:
 
 # A newer push cancels a pull request run in progress. A nightly or manual run
 # is left to finish.
@@ -51,9 +43,48 @@ env:
 # cache key hashes the file that pins the model revision, so a bumped pin
 # fetches again.
 jobs:
+  # Decides whether the test jobs run. A nightly or manual run always does. A
+  # pull request or merge group runs them only when a changed file matches
+  # MODEL_PATHS. This job is a required check too: a failure here skips every
+  # test job, and a skipped job passes a required check, so only this job's own
+  # failure keeps the merge blocked.
+  model-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      models: ${{ steps.diff.outputs.models }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          # The compare API lists at most this many files; a longer list is
+          # treated as a model change rather than trusted as complete.
+          MAX_LISTED_FILES: "300"
+          MODEL_PATHS: >-
+            ^crates/model/|^crates/daemon/src/models\.rs$|^crates/store/src/graph/rebuild\.rs$|^crates/store/src/graph/tests/rebuild_time\.rs$|^crates/daemon/src/tool_eval(\.rs$|/)|^crates/daemon/src/recall_bench(\.rs$|/)|^crates/daemon/src/retrieval_eval(\.rs$|/)|^scripts/check-ignored-tests-wired\.sh$|^ci/|^\.github/workflows/model-tests\.yml$
+        run: |
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
+            echo "models=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename')
+          count=$(printf '%s\n' "$files" | grep -c . || true)
+          model_files=$(printf '%s\n' "$files" | grep -cE "$MODEL_PATHS" || true)
+          if [ "$count" -ge "$MAX_LISTED_FILES" ] || [ "$model_files" -gt 0 ] || [ "$count" -eq 0 ]; then
+            echo "models=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "models=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "changed files: $count, model or eval: $model_files"
+
   # Linux: the ONNX runtime has no macOS dependency. One model, arctic-embed-m
   # v2.0 int8, 311 MB.
   arctic:
+    needs: model-changes
+    if: needs.model-changes.outputs.models == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -146,9 +177,9 @@ jobs:
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh linux_x86_64 2000 "rss-2k-$run.log"
           done
-      # The 100k case takes minutes, so a pull request skips it.
+      # The 100k case takes minutes. A pull request or merge group skips it.
       - name: RSS at 100k
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: bash
         run: |
           set -euo pipefail
@@ -194,6 +225,8 @@ jobs:
   # ci/check-count.sh like the other arctic legs. macOS minutes cost about ten
   # times Linux, so only this group runs here.
   arctic-macos-arm64:
+    needs: model-changes
+    if: needs.model-changes.outputs.models == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -285,9 +318,9 @@ jobs:
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh macos_arm64 2000 "rss-2k-$run.log"
           done
-      # The 100k case takes minutes, so a pull request skips it.
+      # The 100k case takes minutes. A pull request or merge group skips it.
       - name: RSS at 100k
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: bash
         run: |
           set -euo pipefail
@@ -333,6 +366,8 @@ jobs:
   # counts come from ci/eval-ceilings.toml, checked by ci/check-count.sh like
   # the other arctic legs.
   arctic-linux-arm64:
+    needs: model-changes
+    if: needs.model-changes.outputs.models == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -424,9 +459,9 @@ jobs:
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh linux_arm64 2000 "rss-2k-$run.log"
           done
-      # The 100k case takes minutes, so a pull request skips it.
+      # The 100k case takes minutes. A pull request or merge group skips it.
       - name: RSS at 100k
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         shell: bash
         run: |
           set -euo pipefail
@@ -469,6 +504,8 @@ jobs:
 
   # Linux: no weights. Inserts up to 100k vectors, which takes minutes.
   scale-probe:
+    needs: model-changes
+    if: needs.model-changes.outputs.models == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
