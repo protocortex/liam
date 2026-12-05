@@ -13,13 +13,13 @@ const FAILURE_EXIT: i32 = 1;
 const USAGE_EXIT: i32 = 2;
 
 fn liam(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_liam"))
-        .args(args)
-        .current_dir(dir)
-        .env("HOME", dir)
-        .env_remove("LIAM_CONFIG")
-        .output()
-        .expect("run liam")
+    support::output(
+        Command::new(env!("CARGO_BIN_EXE_liam"))
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env_remove("LIAM_CONFIG"),
+    )
 }
 
 fn text(bytes: &[u8]) -> String {

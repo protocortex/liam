@@ -83,15 +83,14 @@ async fn a_v011_store_upgrade_on_arctic_stays_under_the_ceiling() {
 
     // Act
     let started = Instant::now();
-    let output = Command::new(env!("CARGO_BIN_EXE_liam"))
-        .args(["--config", store.config_path.to_str().unwrap()])
-        .args(["upgrade", "--yes", "--no-launchd"])
-        .current_dir(dir.path())
-        .env("HOME", dir.path())
-        .env_remove("LIAM_CONFIG")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run liam");
+    let output = support::output(
+        Command::new(env!("CARGO_BIN_EXE_liam"))
+            .args(["--config", store.config_path.to_str().unwrap()])
+            .args(["upgrade", "--yes", "--no-launchd"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env_remove("LIAM_CONFIG"),
+    );
     let took = started.elapsed();
 
     // Assert

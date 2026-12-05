@@ -46,7 +46,12 @@ impl V011Store {
         store
     }
 
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the gate must stay held until the log closes, and only child starts wait on it"
+    )]
     async fn write_nodes(&self, nodes: usize) {
+        let _child_starts = super::hold_child_starts();
         let writer = WalWriter::open_with_system_clock(
             &self.log_dir,
             WalConfig {
