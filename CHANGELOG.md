@@ -75,8 +75,9 @@ All notable changes to LIAM are recorded here. The format follows
   written answer. In infer mode, its default, it also ranked entity pages and summaries beside recorded memory.
   Use `recall` for recorded memory: it returns recorded memory only, as it did before, and the calling agent
   writes its own answer. Entity pages are now read through `timeline` and summaries through `summaries`; no
-  query ranks them any more. There was no `liam ask` command to remove.
-  `ask_sufficiency_check` is removed too: an old line is ignored and logs one warning. `ask_timeout_secs` stays, now bounding one batch of entity-page builds.
+  query ranks them any more. There was no `liam ask` command to remove. `ask_sufficiency_check` is removed too:
+  an old line is ignored and logs one warning. `ask_timeout_secs` stays, now bounding one batch of entity-page
+  builds.
   The `ask_latency_*` metrics and the `synthesis_unavailable` degraded reason are gone, and `recall` no
   longer lists `synthesis_unavailable` in its output schema, which it never produced. The recall bench no
   longer measures recall during an `ask`. See [ADR 0017](docs/adr/0017-remove-the-ask-tool.md).
@@ -264,7 +265,8 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
-- `embedder.cache_dir` now relocates the embedder's weights. The model lands under its own `models--Org--Name` subdirectory of the configured path.
+- `embedder.cache_dir` now relocates the embedder's weights. The model lands under its own
+  `models--Org--Name` subdirectory of the configured path.
 
 - Garbage collection no longer fails on any store that holds a relationship.
   It deleted memories before the links pointing at them, which the database
