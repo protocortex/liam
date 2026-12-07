@@ -64,10 +64,12 @@ const REMOVED_LLM_WARNING: &str =
 
 /// Keys that chose a hosted or local model. A file that still sets one stops
 /// the load, because ignoring it would silently run a different setup.
-const REMOVED_MODEL_KEYS: [&[&str]; 4] = [
+const REMOVED_MODEL_KEYS: [&[&str]; 6] = [
     &["hosted"],
     &["extraction", "provider"],
     &["extraction", "llm_enabled"],
+    &["extraction", "llama_server_path"],
+    &["extraction", "model_gguf"],
     &["summary", "provider"],
 ];
 
@@ -990,7 +992,8 @@ mod tests {
         );
     }
 
-    const OLD_LLM_SECTION: &str = "[llm]\nprovider = \"local\"\n\
+    const OLD_LLM_SECTION: &str = "[llm]\nprovider = \"llama-cpp\"\n\
+        model = \"Qwen/Qwen2.5-1.5B-Instruct-GGUF\"\ngguf_file = \"qwen2.5-1.5b-instruct-q4_k_m.gguf\"\n\
         cache_dir = \"~/.liam/models\"\ndevice = \"auto\"\nwarmup = true\nidle_unload_secs = 300\n\
         context_tokens = 8192\nmax_concurrent_generations = 0\ntokenizer_model = \"Qwen/Qwen2.5\"\n";
 
@@ -1549,7 +1552,8 @@ mod tests {
     fn every_removed_model_key_set_at_once_is_named_in_one_error() {
         // Arrange
         let text = "[hosted]\nenabled = false\n[extraction]\nprovider = \"local\"\n\
-                    llm_enabled = false\n[summary]\nprovider = \"local\"\n";
+                    model_gguf = \"m.gguf\"\nllm_enabled = false\n\
+                    llama_server_path = \"/bin/llama-server\"\n[summary]\nprovider = \"local\"\n";
 
         // Act
         let error = load_text(text, "/home/alice").unwrap_err().to_string();
@@ -1571,6 +1575,14 @@ mod tests {
             (
                 "[extraction]\nllm_enabled = false\n",
                 "extraction.llm_enabled",
+            ),
+            (
+                "[extraction]\nllama_server_path = \"/bin/llama-server\"\n",
+                "extraction.llama_server_path",
+            ),
+            (
+                "[extraction]\nmodel_gguf = \"m.gguf\"\n",
+                "extraction.model_gguf",
             ),
             ("[summary]\nprovider = \"local\"\n", "summary.provider"),
         ];

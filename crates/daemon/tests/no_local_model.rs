@@ -19,7 +19,52 @@ const SELF_FILE: &str = "crates/daemon/tests/no_local_model.rs";
 
 /// Exact lines that may keep a needle, as (file, trimmed line, reason). A new
 /// line in the same file does not pass.
-const ALLOWED: [(&str, &str, &str); 3] = [
+const ALLOWED: [(&str, &str, &str); 12] = [
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#"&["extraction", "llama_server_path"],"#,
+        "a removed key that still stops the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#"&["extraction", "model_gguf"],"#,
+        "a removed key that still stops the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#"model = \"Qwen/Qwen2.5-1.5B-Instruct-GGUF\"\ngguf_file = \"qwen2.5-1.5b-instruct-q4_k_m.gguf\"\n\"#,
+        "a real old [llm] section, as users still have it",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#"model_gguf = \"m.gguf\"\nllm_enabled = false\n\"#,
+        "tests that the removed keys stop the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#"llama_server_path = \"/bin/llama-server\"\n[summary]\nprovider = \"local\"\n";"#,
+        "tests that the removed keys stop the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#""[extraction]\nllama_server_path = \"/bin/llama-server\"\n","#,
+        "tests that the removed keys stop the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#""extraction.llama_server_path","#,
+        "tests that the removed keys stop the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#""[extraction]\nmodel_gguf = \"m.gguf\"\n","#,
+        "tests that the removed keys stop the load",
+    ),
+    (
+        r#"crates/daemon/src/config.rs"#,
+        r#""extraction.model_gguf","#,
+        "tests that the removed keys stop the load",
+    ),
     (
         r#"crates/daemon/src/embedder_fingerprint.rs"#,
         r#"const QWEN3_GGUF_MODEL_ID: &str = "Qwen/Qwen3-Embedding-0.6B-GGUF:Q8_0";"#,

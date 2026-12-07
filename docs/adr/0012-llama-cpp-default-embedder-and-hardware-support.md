@@ -19,7 +19,8 @@ feels, how much memory the daemon holds and which machines get a GPU.
   at peak and took 2.6 s to load.
 - LIAM already ships llama.cpp in the daemon for generation. Pull request #347
   added a llama.cpp GGUF embedder and an `embedder.device` setting, and a
-  benchmark (`docs/specs/2026-11-09-llama-embedder-benchmark.md`) that scored
+  benchmark (`docs/specs/2026-11-09-llama-embedder-benchmark.md`, removed after
+  ADR-0020, still in git history) that scored
   both against the same questions.
 - The release today is macOS arm64 only, so Linux and Windows hardware is a
   future concern. Nobody on the team can test an AMD, Intel or NVIDIA card in

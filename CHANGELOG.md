@@ -180,7 +180,7 @@ All notable changes to LIAM are recorded here. The format follows
   Changed and [ADR 0019](docs/adr/0019-remove-the-local-generation-model.md).
 - **Breaking:** the `llama-server` extraction sidecar, its GGUF model and its config keys. `liam fetch-models`
   fetches the arctic embedder only. Keys that chose a model stop the config load and name every such key. The
-  old sidecar tuning keys load with one warning. A stray v0.1 sidecar pidfile gets a one-line startup warning.
+  old sidecar tuning keys load with one warning.
 - **Breaking:** the `ask` tool and the `synthesis_unavailable` degraded reason are removed. Use `recall`. See
   [ADR 0017](docs/adr/0017-remove-the-ask-tool.md).
 - **Breaking:** the embedder enable flag. The embedder is always on.
