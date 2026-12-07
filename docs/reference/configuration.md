@@ -63,9 +63,9 @@ ai-notetaker = "notetaker"
 
 The reranker was removed. A `[reranker]` section from an older `liam.toml` is ignored, and the daemon logs one warning at start. You can delete it.
 
-The local generation model was removed, and with it the whole `[llm]` section. An old `[llm]` section, whatever keys it holds, is ignored, and the daemon logs one warning at start. You can delete it. The old model, in the folder `models--Qwen--Qwen2.5-1.5B-Instruct-GGUF` of `~/.liam/models`, stays there. LIAM no longer reads it, and you may delete it. `ask_timeout_secs` stays, because entity pages still use it.
+The local generation model was removed, and with it the whole `[llm]` section. An old `[llm]` section, whatever keys it holds, is ignored, and the daemon logs one warning at start. You can delete it. Any old model file in `~/.liam/models` stays there. LIAM no longer reads it, and you may delete it. `ask_timeout_secs` stays, because entity pages still use it.
 
-These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names every such key: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled`, `extraction.llama_server_path`, `extraction.model_gguf` and `summary.provider`. Delete them. Extraction runs the rules only.
+These keys were removed with the hosted and local models, and a `liam.toml` that still sets one fails to load with an error that names every such key: the `[hosted]` section, `extraction.provider`, `extraction.llm_enabled` and `summary.provider`. Delete them. Extraction runs the rules only.
 
 These tuning keys of the old model extractor were removed too, but an old line for one is ignored, and the daemon logs one warning at start that names each: `extraction.extra_args`, `extraction.host`, `extraction.port`, `extraction.ctx_tokens`, `extraction.request_timeout_secs`, `extraction.start_timeout_secs`, `extraction.run_deadline_secs`, `extraction.ram_budget_mb`, `extraction.batch_events`, `extraction.max_batch_failures`, `extraction.llm_trust_factor`, `extraction.end_cues`, `extraction.min_confidence` and `metrics.model_calls_per_hour`. You can delete them.
 

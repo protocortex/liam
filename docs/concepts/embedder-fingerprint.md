@@ -37,9 +37,8 @@ skips the check.
   because that could hide a change of embedder.
 
 `embedder.model` is `Snowflake/snowflake-arctic-embed-m-v2.0` (int8 ONNX on the CPU),
-the only embedder. A store built with an earlier one, such as
-`Qwen/Qwen3-Embedding-0.6B-GGUF` (Q8_0 on llama.cpp) or `Qwen/Qwen3-Embedding-0.6B`
-(candle), is refused at start. Run `liam rebuild` to re-embed it with arctic.
+the only embedder. A store built with any other embedder, such as
+`Qwen/Qwen3-Embedding-0.6B`, is refused at start. Run `liam rebuild` to re-embed it with arctic.
 The id is recorded as the model library spells it, whatever the letter case in
 `liam.toml`.
 

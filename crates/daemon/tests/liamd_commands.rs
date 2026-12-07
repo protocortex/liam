@@ -476,7 +476,7 @@ fn a_daemon_with_tiering_also_stops_cleanly() {
 fn a_daemon_started_on_an_old_config_with_an_llm_section_stops_cleanly() {
     // The removed `[llm]` section must not stop the daemon: it is ignored with
     // a warning.
-    let scratch = Scratch::with_config("[llm]\nprovider = \"llama-cpp\"\nwarmup = true\n");
+    let scratch = Scratch::with_config("[llm]\nprovider = \"local\"\nwarmup = true\n");
 
     serve_then_stop_with_sigterm(&scratch);
 }
