@@ -155,8 +155,6 @@ The plan for this migration calls out a few dependencies by name. Here is
 where each one landed, confirmed against the current tree rather than
 assumed:
 
-- **llama.cpp**: not linked and not downloaded. `llama-cpp-2` and
-  `llama-cpp-sys-2` were removed with the in-process generation model.
 - **candle**: `candle-core`, `candle-nn` and `candle-metal-kernels` are no
   longer in the tree. The Qwen3 and BGE-M3 embedders that ran on it were
   removed when the Snowflake arctic ONNX model became the only embedder.

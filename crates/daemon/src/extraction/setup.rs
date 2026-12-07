@@ -2,54 +2,21 @@
 //! Builds the extraction part the daemon runs, from its configuration and the
 //! files beside the database.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use liam_daemon::event_log;
 use liam_log::crypto::KeyRegistry;
-use tracing::warn;
 
 use super::hooks::ExtractionHooks;
 use crate::config::ExtractionConfig;
-
-/// Appended to the database path to name the pidfile an older daemon wrote for
-/// its model server.
-const LEFTOVER_PIDFILE_SUFFIX: &str = ".sidecar.pid";
 
 /// What the daemon knows that the configuration does not say.
 pub struct DaemonFiles<'a> {
     pub log_dir: &'a Path,
     /// The key registry of a sealed log.
     pub keys: Option<Arc<KeyRegistry>>,
-}
-
-fn leftover_pidfile(database_path: &Path) -> PathBuf {
-    let mut name = database_path.as_os_str().to_owned();
-    name.push(LEFTOVER_PIDFILE_SUFFIX);
-    PathBuf::from(name)
-}
-
-/// The warning for a pidfile an older daemon left behind, or `None` when there
-/// is none. The recorded process is never signalled: its pid may have been
-/// reused by another program.
-fn leftover_pidfile_warning(database_path: &Path) -> Option<String> {
-    let pidfile = leftover_pidfile(database_path);
-    pidfile.exists().then(|| {
-        format!(
-            "extraction: the pidfile {} was left by an older version that ran a model server. \
-             Stop any leftover `llama-server` process by hand, then delete the pidfile",
-            pidfile.display()
-        )
-    })
-}
-
-/// Warns once at startup about a pidfile an older daemon left behind, whether
-/// or not extraction is on.
-pub fn warn_leftover_pidfile(database_path: &Path) {
-    if let Some(warning) = leftover_pidfile_warning(database_path) {
-        warn!("{warning}");
-    }
 }
 
 /// The extraction part for `config`.
@@ -71,38 +38,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-
-    #[test]
-    fn a_leftover_pidfile_warning_names_the_pidfile_and_says_to_stop_the_server_by_hand() {
-        // Arrange
-        let dir = TempDir::new().unwrap();
-        let database = dir.path().join("liam.db");
-        let pidfile = leftover_pidfile(&database);
-        std::fs::write(&pidfile, "4242 100 8080\n").unwrap();
-
-        // Act
-        let warning = leftover_pidfile_warning(&database).unwrap();
-
-        // Assert
-        assert!(
-            warning.contains(&pidfile.display().to_string()),
-            "{warning}"
-        );
-        assert!(warning.contains("by hand"), "{warning}");
-        assert!(pidfile.exists(), "the warning must not delete the pidfile");
-    }
-
-    #[test]
-    fn no_pidfile_gives_no_leftover_warning() {
-        // Arrange
-        let dir = TempDir::new().unwrap();
-
-        // Act
-        let warning = leftover_pidfile_warning(&dir.path().join("liam.db"));
-
-        // Assert
-        assert_eq!(warning, None);
-    }
 
     /// Writes the two sealed events and hands back the still-open writer, so a
     /// test that needs more appends never reopens the log. Reopening races any

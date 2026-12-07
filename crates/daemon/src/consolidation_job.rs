@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use liam_log::crypto::KeyRegistry;
 
-use crate::extraction::setup::{self as extraction_setup, warn_leftover_pidfile, DaemonFiles};
+use crate::extraction::setup::{self as extraction_setup, DaemonFiles};
 use crate::mcp::MemoryServer;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
@@ -87,10 +87,8 @@ pub struct JobSetup<'a> {
 const MODEL_CALL_PERMITS: usize = 1;
 
 /// The hook parts a run calls: extraction, summaries and tiering, each when the config
-/// turns it on. A pidfile an older daemon left behind is warned about first,
-/// whether extraction is on or off.
+/// turns it on.
 fn hooks_for(setup: &JobSetup<'_>) -> anyhow::Result<ConsolidationHookSet> {
-    warn_leftover_pidfile(setup.database_path);
     let permits = Arc::new(Semaphore::new(MODEL_CALL_PERMITS));
     Ok(ConsolidationHookSet {
         extraction: extraction_hook(setup)?,
