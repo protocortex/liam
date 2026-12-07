@@ -25,7 +25,8 @@ All notable changes to LIAM are recorded here. The format follows
   log that holds v0.1 plaintext and names `liam upgrade`. See [Upgrading from v0.1](docs/operations/upgrading.md).
 - `liam doctor` checks the store, the key, the config and the daemon, and writes nothing to the store.
 - Closed log partitions are archived by default, under `[archive]`.
-- Extraction runs its rules pass with no model, so a default config extracts facts with nothing to download.
+- Extraction runs its rules pass with no model, so turning it on (`extraction.enabled = true`, off by default)
+  needs nothing to download.
 - `liamd` writes its own `liamd.log` beside the database at `info` level and rotates it. `log_max_bytes`
   (10 MiB) and `log_keep_files` (5) set the limits. launchd stderr goes to `liamd.boot.log`.
 - `liam stats` prints the sizes of the database, its WAL, the event log and the archive. See [disk and retention](docs/operations/disk-and-retention.md).
@@ -48,23 +49,16 @@ All notable changes to LIAM are recorded here. The format follows
   - Summaries are no longer written by a model. See Added for the sentence writer that replaces it.
   - `liam devices` is removed, because nothing chooses a device any more: the embedder runs on the CPU. The
     `docs/reference/devices.md` page is gone with it.
-  - `liam fetch-models` no longer fetches the generation GGUF. It fetches the embedder, and the extraction server
-    and model when `[extraction]` is on.
+  - `liam fetch-models` fetches the arctic embedder only.
   - `~/.liam/models` may hold the folder `models--Qwen--Qwen2.5-1.5B-Instruct-GGUF`, the old generation model.
-    LIAM no longer reads it, and you may delete it. Keep `extraction.gguf` and the embedder's own folder. LIAM
-    deletes nothing itself.
+    LIAM no longer reads it, and you may delete it. The same goes for the GGUF file of the old extraction model.
+    Keep the embedder's own folder. LIAM deletes nothing itself.
   - `clusters` cuts its listing at 3,276 characters instead of a tenth of `llm.context_tokens` counted in model
     tokens. A very large listing can show a different number of clusters, and still never fewer than one.
   - Consolidation runs no longer record an LLM identity, so a run is no longer refused for a changed generation
     model. A saved run that still holds the old field loads.
-  - The permit that sidecar extraction, tiering and summary calls share is now fixed at 1 (`MODEL_CALL_PERMITS`).
-    The old default autotuned and could grow, so this is a lower ceiling on a machine that had tuned up: those
-    calls take turns.
-  - A daemon older than this version cannot resume an extraction or consolidation run saved by this version,
-    because the manifest lost `llm_model_fingerprint`. Old manifests still load.
   - Summaries the local model already wrote stay stored and the `summaries` tool still returns them. They are
     rewritten as extractive summaries, see Added.
-  - The extraction sidecar was removed later in this release, see Removed.
   See [ADR 0019](docs/adr/0019-remove-the-local-generation-model.md).
 - Entity pages are built from the stored sentences of an entity without a model, and `timeline` shows them as
   before. A page lists the entity's memories oldest first with their dates, drops near duplicates and keeps at
@@ -77,28 +71,22 @@ All notable changes to LIAM are recorded here. The format follows
   probes no longer draw pages or summaries. What to do: delete `gc.full_synthesis_mention_threshold` and
   `gc.full_synthesis_max_new_tokens` from `liam.toml`. An old line for either is ignored and logs one warning at
   start. See [ADR 0018](docs/adr/0018-build-entity-pages-without-a-model-and-show-them-in-timeline.md).
-- The generation tuner no longer adjusts its permits while the daemon runs, because entity pages were its only
-  input. The whole tuner is removed with the local model, see the entry on removing it.
 - **Breaking:** the `ask` tool is removed. In strict mode `ask` ranked recorded memory like `recall` and added a
   written answer. In infer mode, its default, it also ranked entity pages and summaries beside recorded memory.
   Use `recall` for recorded memory: it returns recorded memory only, as it did before, and the calling agent
   writes its own answer. Entity pages are now read through `timeline` and summaries through `summaries`; no
-  query ranks them any more. There was no `liam ask` command to remove. The local
-  1.5B model stayed for local summaries then and is removed in a later entry. `ask_sufficiency_check` is removed too: an old line is
-  ignored and logs one warning. `ask_timeout_secs` stays, now bounding one batch of entity-page builds.
+  query ranks them any more. There was no `liam ask` command to remove.
+  `ask_sufficiency_check` is removed too: an old line is ignored and logs one warning. `ask_timeout_secs` stays, now bounding one batch of entity-page builds.
   The `ask_latency_*` metrics and the `synthesis_unavailable` degraded reason are gone, and `recall` no
   longer lists `synthesis_unavailable` in its output schema, which it never produced. The recall bench no
   longer measures recall during an `ask`. See [ADR 0017](docs/adr/0017-remove-the-ask-tool.md).
-- **Breaking:** Snowflake arctic-embed-m-v2.0 is now the only embedder. Any other `embedder.model`, for
-  example `Qwen/Qwen3-Embedding-0.6B-GGUF` or `BAAI/bge-m3`, stops `liamd` and `liam` at start with a message
-  that names the value and says to delete the line, and a store built with another embedder is refused until
-  `liam rebuild`. The other embedders were not the default and the owner chose to keep one, so one model
-  gives a lighter daemon and a smaller build. Removing them raised line coverage from 95.69% to 96.47%. Arctic matches or beats Qwen3 on English, Portuguese and Spanish
-  and is weaker on Arabic and Chinese.
-  Removed with them: the `embedder.device` key (an old `device` line is ignored and logs one warning), the
-  `--model` and `--device` flags of `liam eval retrieval` and `liam eval embedder`, the embedder line of
-  `liam devices`, the `cuda` build feature and the candle dependency.
-  See [ADR 0016](docs/adr/0016-arctic-is-the-only-embedder.md).
+- **Breaking:** the embedder is now Snowflake arctic-embed-m-v2.0, an int8 ONNX model on the CPU (311 MB, cut
+  to 384 dimensions), and the only one. Any other `embedder.model`, for example `Qwen/Qwen3-Embedding-0.6B` or
+  `BAAI/bge-m3`, stops `liamd` and `liam` at start with a message that names the value and says to delete the
+  line. `liamd` refuses a store built with another embedder until `liam rebuild`, see Upgrading. Arctic matches or beats
+  Qwen3 on English, Portuguese and Spanish and is weaker on Arabic and Chinese. Removed with the other embedders:
+  the `embedder.device` key (an old `device` line is ignored and logs one warning), the `cuda` build feature and
+  the candle dependency. See [ADR 0016](docs/adr/0016-arctic-is-the-only-embedder.md).
 - `liamd` now tightens the files it owns inside `~/.liam` to owner-only (0600) when an older start left them
   wider: the sidecars named after the database, the log's WAL and Parquet files, `log.id`, `log.lock`, the key
   registry, and the snapshot files. It runs at start, and `liam rebuild`, `liam consolidate`, `liamd delete`
@@ -113,8 +101,6 @@ All notable changes to LIAM are recorded here. The format follows
 - The `liam rebuild` report now says `embeddings: re-embedded N nodes and summaries with MODEL at D dimensions`
   instead of `N restored`. The warning about GC sweeps that are not in the log is now printed only when the
   database already holds rows that the rebuild will replace, and it says what to do about it.
-- `liam fetch-models`, `liam devices` and `liamd` no longer print llama.cpp and Metal log lines. They go to the
-  log at their own levels and only warnings show by default. Set `RUST_LOG=info,llama-cpp-2=debug` to see them.
 - An MCP call that leaves out a required field now gets a message that names the field, for example
   "remember needs the field kind, the kind of memory. The common kinds are decision, fact, symbol, episode, but
   any label is stored", instead of the raw
@@ -132,21 +118,14 @@ All notable changes to LIAM are recorded here. The format follows
   of an empty `dir=`.
 - The refusal for an embedder mismatch is now a few short sentences: what differs, the `liam rebuild` command,
   and what happens if you do nothing. It is still one log event.
-- Errors from the store, the log, the models and the sidecar now keep their underlying error as a source. The
+- Errors from the store, the log and the models now keep their underlying error as a source. The
   store can report a busy or locked database apart from other engine failures, and the dedup step logs one
   warning when embedding fails.
 - The toolchain is pinned to Rust 1.99.1 in `rust-toolchain.toml`, CI installs it from that file, and the
   workspace declares a minimum Rust version of 1.89.
-- **Breaking:** the default `embedder.model` is now `Snowflake/snowflake-arctic-embed-m-v2.0`, an int8 ONNX
-  model on the CPU (311 MB, cut to 384 dimensions). On English, Portuguese and Spanish it matches or beats the
-  previous default, Qwen3 Q8 on llama.cpp (nDCG@10 0.949 against 0.932 on the English 340 question set, 0.966
-  against 0.935 on Portuguese, 0.931 against 0.924 on Spanish), and answers a query in about 8 ms against 37 ms.
-  Qwen3 is better on Arabic and Chinese. A store built with the old default is refused at start with a message
-  that names `liam rebuild --database PATH`; run it with `liamd` stopped, then `liam fetch-models` downloads the
-  new model. See [ADR 0013](docs/adr/0013-arctic-default-embedder-and-reranker-off.md).
-- A store with data and no `<database>.embedder.json` is now taken to hold the vectors of the default from before fingerprints,
-  `Qwen/Qwen3-Embedding-0.6B` at 768 dimensions, instead of the configured embedder's. Opened under any other
-  model or width, including the new default, it is refused with the same message that names `liam rebuild`.
+- A store with data and no `<database>.embedder.json` now counts as holding the vectors of the default from before fingerprints,
+  `Qwen/Qwen3-Embedding-0.6B` at 768 dimensions, instead of the configured embedder's. Under arctic at
+  384 dimensions, `liamd` refuses it with a message that names `liam rebuild`.
 - The embedder fingerprint records an ONNX model under its canonical id, so `embedder.model` spelled in another
   case no longer reads as a change of embedder.
 - **Breaking:** the reranker is removed. `recall` returns candidates in store order, which is what
@@ -168,19 +147,17 @@ All notable changes to LIAM are recorded here. The format follows
   free one when all are busy. A read that is dropped before it finishes now stops its SQLite statement and returns its
   connection to the pool. A cancelled read also stops at its next row. Single-connection stores (in-memory and `file:`
   paths) share one connection with the writer, so they now run one read at a time.
-- The pinned `llama-server` is now llama.cpp `b12173` (was `b11860`). The launch flags, environment variables and the
-  `/v1/chat/completions` contract the extraction sidecar relies on are unchanged.
 - The `local`, `llama`, `hosted` and `backend-libsql` build flags are removed. Every build now
-  includes the local models, llama.cpp and the hosted-provider code, so `cargo install` and
-  `cargo build` need no `--features`.
+  includes the arctic embedder, so `cargo install` and `cargo build` need no `--features`.
   The two `test-support` flags remain.
+
 ### Removed
 
 - **Breaking:** the local generation model (Qwen2.5 1.5B on llama.cpp) and llama.cpp itself. See the entry in
   Changed and [ADR 0019](docs/adr/0019-remove-the-local-generation-model.md).
 - **Breaking:** the `llama-server` extraction sidecar, its GGUF model and its config keys. `liam fetch-models`
   fetches the arctic embedder only. Keys that chose a model stop the config load and name every such key. The
-  old sidecar tuning keys load with one warning.
+  old extraction tuning keys load with one warning. See [ADR 0020](docs/adr/0020-arctic-is-the-only-model.md).
 - **Breaking:** the `ask` tool and the `synthesis_unavailable` degraded reason are removed. Use `recall`. See
   [ADR 0017](docs/adr/0017-remove-the-ask-tool.md).
 - **Breaking:** the embedder enable flag. The embedder is always on.
@@ -218,15 +195,11 @@ All notable changes to LIAM are recorded here. The format follows
   `liamd` first copies their rows into a new one, then refuses the start and names the rebuild
   command. The copy and the rebuild both read every row, so a large store takes a while: the
   rebuild re-embeds every live node with the configured embedder.
-- A store built with the old default embedder is refused at start with a message that names
-  `liam rebuild --database PATH`. Run it with `liamd` stopped.
+- The embedder fingerprint check refuses a store built with another embedder or width at start, because the
+  embedder is now arctic at 384 dimensions (`embedding_dims`). `liam upgrade` runs the rebuild for a v0.1 store.
+  See [Upgrading from v0.1](docs/operations/upgrading.md). You can also run `liam rebuild --database PATH` with
+  `liamd` stopped.
 - The event schema is now version 7.
-- The embedder prompt scheme is now 2, which wraps Qwen3 search queries in the model's
-  instruction format. A store written under scheme 1 needs the same `liam rebuild` once.
-- The default `embedding_dims` is now 384 (Qwen3-Embedding-0.6B truncated by MRL; nDCG@10 0.933
-  against 0.953 at 768 in `docs/specs/2026-11-06-embedder-speed-evaluation.md`). A store created
-  at 768 is refused at 384 by the embedder fingerprint check: run `liam rebuild --database PATH`,
-  or set `embedding_dims = 768` to keep the old width.
 - Do not delete `<database>.embedder.json` to get past the refusal. The old vectors would stay
   mixed with the new ones.
 
@@ -239,8 +212,8 @@ All notable changes to LIAM are recorded here. The format follows
   entities across scopes.
 - An append-only event log (new `liam-log` crate) that the store rebuilds from: `liam rebuild`,
   snapshots and restore, per-key-group encryption, and archive of old partitions.
-- Consolidation runs (`liam consolidate`) that extract bitemporal facts with a local model server
-  and a rules pass, link near-duplicate nodes, and roll back a failed run. `facts` reads them
+- Consolidation runs (`liam consolidate`) that extract bitemporal facts with a rules pass,
+  link near-duplicate nodes, and roll back a failed run. `facts` reads them
   back by valid and transaction time.
 - Summary trees, with `strict` and `infer` reading modes, labelled provenance on every item, and
   a `summaries` tool.
@@ -272,11 +245,6 @@ All notable changes to LIAM are recorded here. The format follows
   archived partitions. It is on by default, see Added.
 ### Changed
 
-- `llm.max_concurrent_generations` now defaults to `0`, meaning auto-tune, instead of `1`. A `0`
-  used to be treated as a misconfiguration, silently clamped to `1` with a warning; it is now the
-  intentional default, so that warning is gone. Setting it explicitly still works exactly as
-  before.
-
 - License changed from AGPL-3.0-only to Apache-2.0. Applies going forward only; releases already
   published under AGPL-3.0-only keep those terms for anyone who already has them.
 
@@ -296,8 +264,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
-- `embedder.cache_dir` now relocates the embedder's weights too, not just the reranker's.
-  Each model lands under its own `models--Org--Name` subdirectory of the configured path.
+- `embedder.cache_dir` now relocates the embedder's weights. The model lands under its own `models--Org--Name` subdirectory of the configured path.
 
 - Garbage collection no longer fails on any store that holds a relationship.
   It deleted memories before the links pointing at them, which the database
@@ -318,10 +285,9 @@ All notable changes to LIAM are recorded here. The format follows
 
 - `clusters` MCP tool, listing the memory clusters community detection found,
   largest first, in the same `[kind handle] label` shape `recall` uses so a
-  handle it prints feeds straight into `relate`. Output is bounded by a token
-  budget of one tenth the configured model context rather than a fixed count,
-  so a machine with more memory sees more before it starts withholding groups.
-  No cluster is ever named by its internal number: that number is reassigned
+  handle it prints feeds straight into `relate`. Output is bounded by a budget
+  of 3,276 characters rather than a fixed count, and it shows at least one
+  cluster. No cluster is ever named by its internal number: that number is reassigned
   on every recompute, so nothing durable would be left to compare it against.
 
 ### Changed
