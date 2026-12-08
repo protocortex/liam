@@ -247,7 +247,7 @@ pub fn arctic_files_cached(cache_dir: &str) -> bool {
     ArcticEmbedder::files_cached(cache_dir)
 }
 
-fn local_cache_dir(config: &Config) -> anyhow::Result<String> {
+pub(crate) fn local_cache_dir(config: &Config) -> anyhow::Result<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     resolve_path_with_home("embedder.cache_dir", &config.embedder.cache_dir, &home)
 }

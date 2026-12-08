@@ -9,6 +9,7 @@ mod clusters;
 mod consolidation_job;
 mod degraded;
 mod deletion;
+mod embedder_backfill;
 mod entity_page;
 mod extraction;
 mod log_startup;
@@ -322,7 +323,8 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     let job_embedder = embedder.clone();
     let server = MemoryServer::with_embedder_slot(store, slot.clone(), config.ask_timeout_secs);
     if let Some(loader) = fetch {
-        liam_daemon::models::spawn_embedder_fetch(slot, loader, Arc::new(TokioSleeper));
+        let fetch = liam_daemon::models::spawn_embedder_fetch(slot, loader, Arc::new(TokioSleeper));
+        embedder_backfill::spawn_backfill_after_fetch(fetch, server.shared_store());
     }
 
     let usage = config
