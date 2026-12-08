@@ -132,12 +132,22 @@ async fn a_refused_rebuild_exits_one() {
 
 #[tokio::test]
 async fn a_rebuild_without_a_config_file_exits_one_and_says_how_to_name_one() {
-    // Arrange: the default config is looked up under HOME, where there
-    // is none
+    // Arrange: a named config that does not exist; the default one would
+    // make automatic setup run instead
     let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.toml");
 
     // Act
-    let output = liam(dir.path(), &["rebuild", "--database", "liam.db"]);
+    let output = liam(
+        dir.path(),
+        &[
+            "--config",
+            missing.to_str().unwrap(),
+            "rebuild",
+            "--database",
+            "liam.db",
+        ],
+    );
 
     // Assert
     assert_eq!(output.status.code(), Some(1));

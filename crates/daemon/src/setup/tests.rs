@@ -665,6 +665,218 @@ fn a_lock_file_replaced_while_waiting_is_detected_and_the_lock_retaken() {
     drop(waiter);
 }
 
+fn automatic(
+    home: &Path,
+    fakes: &Fakes,
+    service: &dyn ServiceManager,
+    err: &Mutex<Vec<u8>>,
+) -> anyhow::Result<Option<SetupReport>> {
+    let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
+    let exe = PathBuf::from("/home/ada/.local/bin/liam");
+    let out: &Mutex<dyn Write + Send> = &fakes.out;
+    let err: &Mutex<dyn Write + Send> = err;
+    let model_cached = |_: &str| fakes.model_cached.load(Ordering::SeqCst);
+    let env = SetupEnv {
+        home,
+        exe: &exe,
+        version: "0.4.0",
+        service,
+        keychain: &keychain,
+        loader: &fakes.loader,
+        readiness: &fakes.readiness,
+        model_cached: &model_cached,
+        out,
+        lock_wait: Duration::from_secs(20),
+    };
+    ensure_set_up(&env, err)
+}
+
+fn text(buffer: &Mutex<Vec<u8>>) -> String {
+    String::from_utf8_lossy(&buffer.lock().unwrap()).into_owned()
+}
+
+#[test]
+fn a_set_up_environment_triggers_nothing() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    let err = Mutex::new(Vec::new());
+    let before = snapshot(&home.path().join(".liam"));
+
+    // Act
+    let report = automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(report.is_none());
+    assert_eq!(text(&err), "");
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(snapshot(&home.path().join(".liam")), before);
+}
+
+#[test]
+fn a_missing_config_triggers_setup_once() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let first = automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+    let second = automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(first.is_some());
+    assert!(second.is_none());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(text(&err).matches(NOT_SET_UP_NOTICE).count(), 1);
+    assert!(home.path().join(".liam/liam.toml").is_file());
+}
+
+#[test]
+fn a_job_that_is_not_loaded_triggers_setup() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    *fakes.service.loaded.lock().unwrap() = false;
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let report = automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(report.is_some());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
+    assert!(text(&err).contains(NOT_SET_UP_NOTICE));
+}
+
+#[test]
+fn automatic_setup_writes_nothing_to_stdout() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(fakes.out.lock().unwrap().is_empty());
+    assert!(text(&err).starts_with(NOT_SET_UP_NOTICE));
+}
+
+#[test]
+fn automatic_setup_fetches_no_model_and_starts_nothing_else() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let options = automatic_options();
+    automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(!options.fetch_model);
+    assert!(!options.explicit);
+    assert!(options.receipt.is_none());
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+/// A launchctl that never answers until its deadline, then reports a timeout.
+struct HangingRunner {
+    timeouts: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl crate::service::launchd::CommandRunner for HangingRunner {
+    fn run(&self, _program: &str, _args: &[&str], timeout: Duration) -> std::io::Result<bool> {
+        self.timeouts.lock().unwrap().push(timeout);
+        std::thread::sleep(Duration::from_millis(20));
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "launchctl did not finish in time",
+        ))
+    }
+}
+
+#[test]
+fn a_hanging_launchctl_fails_automatic_setup_within_its_timeout() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    let timeouts = Arc::new(Mutex::new(Vec::new()));
+    let runner = HangingRunner {
+        timeouts: timeouts.clone(),
+    };
+    let service = crate::service::launchd::Launchd::new(
+        runner,
+        "gui/501".to_owned(),
+        home.path().join("agents"),
+    );
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let result = automatic(home.path(), &fakes, &service, &err);
+
+    // Assert
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("launchctl"), "{error}");
+    assert_eq!(
+        *timeouts.lock().unwrap(),
+        [crate::service::launchd::LAUNCHCTL_TIMEOUT]
+    );
+}
+
+#[test]
+fn only_the_default_config_path_gets_automatic_setup() {
+    // Arrange
+    let flag = Path::new("/tmp/other.toml");
+
+    // Act
+    let results = [
+        uses_default_config(None, None),
+        uses_default_config(None, Some("")),
+        uses_default_config(Some(flag), None),
+        uses_default_config(None, Some("/tmp/other.toml")),
+    ];
+
+    // Assert
+    assert_eq!(results, [true, true, false, false]);
+}
+
+#[test]
+fn a_home_equal_to_the_password_database_home_is_the_real_home() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+
+    // Act
+    let same = home_is_real_home(dir.path(), dir.path());
+    let through_a_link = home_is_real_home(&link, dir.path());
+
+    // Assert
+    assert!(same);
+    assert!(through_a_link);
+}
+
+#[test]
+fn a_home_in_another_folder_is_not_the_real_home() {
+    // Arrange
+    let one = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+
+    // Act
+    let different = home_is_real_home(one.path(), other.path());
+    let missing = home_is_real_home(&one.path().join("gone"), one.path());
+
+    // Assert
+    assert!(!different);
+    assert!(!missing);
+}
+
 #[test]
 fn a_rollback_keeps_a_key_the_daemon_already_registered() {
     // Arrange

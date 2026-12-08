@@ -71,8 +71,19 @@ fn consolidate_status_on_a_database_with_no_run_says_so_and_exits_zero() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
 
+    with_config(dir.path());
+    let config = dir.path().join("liam.toml");
+
     // Act
-    let output = liam(dir.path(), &["consolidate", "status"]);
+    let output = liam(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "consolidate",
+            "status",
+        ],
+    );
 
     // Assert
     assert!(output.status.success(), "{}", text(&output.stderr));
@@ -87,11 +98,15 @@ fn consolidate_status_reads_the_database_named_by_the_flag() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("elsewhere.db");
+    with_config(dir.path());
+    let config = dir.path().join("liam.toml");
 
     // Act
     let output = liam(
         dir.path(),
         &[
+            "--config",
+            config.to_str().unwrap(),
             "consolidate",
             "--database",
             database.to_str().unwrap(),
@@ -209,4 +224,39 @@ fn a_consolidation_over_a_database_with_no_log_exits_one_and_says_how_to_make_on
     assert_eq!(output.status.code(), Some(FAILURE_EXIT));
     assert!(stderr.starts_with("liam consolidate: "), "{stderr}");
     assert!(stderr.contains("start liamd once to create it"), "{stderr}");
+}
+
+#[test]
+fn doctor_on_a_fresh_home_reports_and_never_sets_up() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+
+    // Act
+    let output = liam(home.path(), &["doctor"]);
+
+    // Assert
+    assert!(!home.path().join(".liam").exists());
+    assert!(
+        !text(&output.stderr).contains("liam is not set up"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn automatic_setup_is_skipped_when_home_is_not_the_users_home() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+
+    // Act
+    let output = liam(dir.path(), &["stats"]);
+
+    // Assert
+    assert!(
+        text(&output.stderr).contains(liam_daemon::setup::FOREIGN_HOME_NOTICE),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(!dir.path().join("Library/LaunchAgents").exists());
+    assert!(!dir.path().join(".liam/setup.lock").exists());
 }

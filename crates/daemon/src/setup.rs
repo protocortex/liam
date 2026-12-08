@@ -25,7 +25,7 @@ use crate::event_log::{check_master_key, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::health::{probe_health, Health};
 use crate::models::{resolve_path_with_home, EmbedderLoader};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
-use crate::service::launchd::HOMEBREW_BIN_DIR;
+use crate::service::launchd::{Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
 
 const KEY_FILE: &str = "liam.key";
@@ -242,6 +242,171 @@ impl std::fmt::Display for SetupError {
 }
 
 impl std::error::Error for SetupError {}
+
+/// The line printed to stderr before an automatic setup.
+pub const NOT_SET_UP_NOTICE: &str = "liam is not set up, running liam setup";
+
+/// The options an automatic setup runs with. No model fetch, no key file
+/// fallback and no receipt: nothing here can start `claude` or download.
+pub fn automatic_options() -> SetupOptions {
+    SetupOptions {
+        fetch_model: false,
+        explicit: false,
+        key_source: MasterKeySource::Keychain,
+        receipt: None,
+    }
+}
+
+/// Whether the config path is the default one, so automatic setup applies.
+/// A blank `LIAM_CONFIG` counts as unset, as it does when the path resolves.
+pub fn uses_default_config(flag: Option<&Path>, env_config: Option<&str>) -> bool {
+    flag.is_none() && env_config.is_none_or(str::is_empty)
+}
+
+/// The line printed to stderr when automatic setup is skipped because `HOME`
+/// is not the current user's home folder.
+pub const FOREIGN_HOME_NOTICE: &str = "liam is not set up and HOME is not your home folder, so automatic setup is skipped; run liam setup";
+
+/// Whether `home` and the password database's home are the same folder once
+/// symlinks are resolved. A path that cannot be resolved is never the same.
+pub fn home_is_real_home(home: &Path, passwd_home: &Path) -> bool {
+    match (home.canonicalize(), passwd_home.canonicalize()) {
+        (Ok(home), Ok(passwd_home)) => home == passwd_home,
+        _ => false,
+    }
+}
+
+/// The current user's home folder from the password database.
+fn passwd_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: an all-zero `passwd` is a valid out-parameter for `getpwuid_r`.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: `entry` and `buf` outlive the call, and `buf.len()` is its size.
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &raw mut entry,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &raw mut found,
+        )
+    };
+    if status != 0 || found.is_null() || entry.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: on success `pw_dir` points to a NUL-terminated string inside `buf`.
+    let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+    Some(PathBuf::from(std::ffi::OsString::from_vec(
+        dir.to_bytes().to_vec(),
+    )))
+}
+
+/// Runs setup when `~/.liam/liam.toml` is missing or the job is not loaded,
+/// after printing the notice to `err`. Everything setup prints goes to `err`,
+/// never to `env.out`, so a caller whose stdout is a data stream stays clean.
+/// Returns `None` when nothing was needed.
+pub fn ensure_set_up(
+    env: &SetupEnv<'_>,
+    err: &Mutex<dyn Write + Send>,
+) -> anyhow::Result<Option<SetupReport>> {
+    let config = env.home.join(LIAM_DIR).join(DEFAULT_CONFIG);
+    let config_exists = config
+        .try_exists()
+        .with_context(|| format!("could not check whether {} exists", config.display()))?;
+    let loaded = config_exists
+        && env
+            .service
+            .is_loaded()
+            .context("could not ask whether the liam job is loaded")?;
+    if loaded {
+        return Ok(None);
+    }
+    tracing::info!(config_exists, "automatic setup starting");
+    {
+        let mut err = err.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writeln!(err, "{NOT_SET_UP_NOTICE}");
+    }
+    let quiet = SetupEnv {
+        home: env.home,
+        exe: env.exe,
+        version: env.version,
+        service: env.service,
+        keychain: env.keychain,
+        loader: env.loader,
+        readiness: env.readiness,
+        model_cached: env.model_cached,
+        out: err,
+        lock_wait: env.lock_wait,
+    };
+    let report = setup(&quiet, &automatic_options())?;
+    Ok(Some(report))
+}
+
+/// Loads the arctic embedder from the config setup has just written, since the
+/// config does not exist when the environment is built.
+pub struct SetupLoader {
+    pub config_path: PathBuf,
+}
+
+impl EmbedderLoader for SetupLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn liam_model::Embedder>> {
+        let config = crate::config::Config::load(&self.config_path)?;
+        crate::models::ArcticLoader::from_config(&config)?.load()
+    }
+}
+
+/// The launchd manager for `home`, in the GUI domain of the running user.
+pub fn system_launchd(home: &Path) -> anyhow::Result<Launchd<SystemRunner>> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    Ok(Launchd::new(
+        SystemRunner,
+        format!("gui/{uid}"),
+        home.join("Library/LaunchAgents"),
+    ))
+}
+
+/// Sets liam up on the real machine when it is not, for the commands that need
+/// it. Does nothing when `--config` or `LIAM_CONFIG` names another config, and
+/// skips with a notice when `HOME` is not the user's own home folder, so a
+/// borrowed `HOME` never reaches the real Keychain or launchd.
+/// Every external call has its own timeout, so a stuck `launchctl` or Keychain
+/// fails this instead of blocking the caller.
+pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow::Result<()> {
+    if !uses_default_config(flag, env_config) {
+        return Ok(());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    if !passwd_home().is_some_and(|real| home_is_real_home(&home, &real)) {
+        eprintln!("{FOREIGN_HOME_NOTICE}");
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .context("could not find the path of this liam binary")?;
+    let service = system_launchd(&home)?;
+    let loader = SetupLoader {
+        config_path: home.join(LIAM_DIR).join(DEFAULT_CONFIG),
+    };
+    let err = Mutex::new(std::io::stderr());
+    let env = SetupEnv {
+        home: &home,
+        exe: &exe,
+        version: env!("CARGO_PKG_VERSION"),
+        service: &service,
+        keychain: &crate::event_log::system_keychain(),
+        loader: &loader,
+        readiness: &ProbeReadiness,
+        model_cached: &crate::models::arctic_files_cached,
+        out: &err,
+        lock_wait: LOCK_WAIT,
+    };
+    ensure_set_up(&env, &err)?;
+    Ok(())
+}
 
 type Undo<'a> = Box<dyn FnOnce() -> anyhow::Result<()> + 'a>;
 
