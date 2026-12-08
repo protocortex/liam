@@ -46,6 +46,7 @@ use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
 use liam_daemon::telemetry;
 use liam_daemon::uninstall::{self, UninstallEnv, UninstallOptions};
+use liam_daemon::upgrade::{self, SystemRecovery, UpgradeOptions};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -83,8 +84,10 @@ enum Command {
     Stats(StatsArgs),
     /// Manage the master key that encrypts the log.
     Key(KeyArgs),
-    /// Upgrade liam to the latest release. Not available in this build yet.
-    Upgrade,
+    /// Upgrade liam to the latest release: download, verify, swap the
+    /// binaries, migrate the store and restart the job. Rolls back if a step
+    /// fails.
+    Upgrade(UpgradeArgs),
     /// Check that the config loads, the store opens, the key is reachable, the
     /// log decrypts and the daemon answers.
     Doctor,
@@ -104,6 +107,18 @@ struct UninstallArgs {
     /// This cannot be undone.
     #[arg(long)]
     purge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct UpgradeArgs {
+    /// Do not ask before downloading the new release.
+    #[arg(long)]
+    yes: bool,
+
+    /// Only open the store so it applies this release's schema changes. Run by
+    /// `liam upgrade` on the new binary.
+    #[arg(long, hide = true)]
+    migrate_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -246,7 +261,7 @@ struct RebuildArgs {
 fn needs_config(command: &Command) -> bool {
     !matches!(
         command,
-        Command::Upgrade | Command::Doctor | Command::Setup(_) | Command::Uninstall(_)
+        Command::Upgrade(_) | Command::Doctor | Command::Setup(_) | Command::Uninstall(_)
     )
 }
 
@@ -275,7 +290,7 @@ fn main() -> anyhow::Result<()> {
     // longer loads is what upgrade and doctor exist to fix or report.
     if !needs_config(&cli.command) {
         return match &cli.command {
-            Command::Upgrade => upgrade(),
+            Command::Upgrade(args) => upgrade(args, &config_path),
             Command::Doctor => doctor(&config_path),
             Command::Setup(args) => setup(args, &config_path),
             Command::Uninstall(args) => uninstall(args),
@@ -332,7 +347,7 @@ fn main() -> anyhow::Result<()> {
             &event_log::system_keychain(),
             &mut std::io::stdout(),
         ),
-        Command::Upgrade | Command::Doctor | Command::Setup(_) | Command::Uninstall(_) => {
+        Command::Upgrade(_) | Command::Doctor | Command::Setup(_) | Command::Uninstall(_) => {
             unreachable!("handled before the config loads")
         }
         Command::Eval(EvalArgs {
@@ -367,13 +382,13 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// The release download and swap are not built yet, so this only says how to
-/// upgrade by hand.
-fn upgrade() -> anyhow::Result<()> {
-    anyhow::bail!(
-        "liam upgrade is not available in this build yet: run install.sh again, or \
-         `brew upgrade liam` if you installed with Homebrew"
-    )
+/// Runs `liam upgrade` against the real home, Keychain and launchd.
+fn upgrade(args: &UpgradeArgs, config_path: &Path) -> anyhow::Result<()> {
+    if args.migrate_only {
+        return upgrade::migrate_store(config_path);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    upgrade::run_upgrade(&home, config_path, UpgradeOptions { yes: args.yes }).map(|_| ())
 }
 
 /// The setup options a `liam setup` invocation asks for. A person ran it, so
@@ -432,6 +447,7 @@ fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
         readiness: &ProbeReadiness,
         model_cached: &models::arctic_files_cached,
         claude: &SystemRunner,
+        recovery: &SystemRecovery,
         out: &out,
         lock_wait: LOCK_WAIT,
     };
@@ -1320,6 +1336,38 @@ mod tests {
 
         // Assert
         assert_eq!(text, "liam is already set up");
+    }
+
+    fn upgrade_args(cli: Cli) -> (bool, bool) {
+        match cli.command {
+            Command::Upgrade(args) => (args.yes, args.migrate_only),
+            other => panic!("expected the upgrade subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn upgrade_asks_by_default_and_yes_skips_the_question() {
+        // Act
+        let bare = upgrade_args(parse(&["liam", "upgrade"]));
+        let yes = upgrade_args(parse(&["liam", "upgrade", "--yes"]));
+
+        // Assert
+        assert_eq!(bare, (false, false));
+        assert_eq!(yes, (true, false));
+    }
+
+    #[test]
+    fn the_migrate_only_flag_parses_but_stays_out_of_the_help() {
+        // Act
+        let flags = upgrade_args(parse(&["liam", "upgrade", "--migrate-only"]));
+        let help = Cli::try_parse_from(["liam", "upgrade", "--help"])
+            .expect_err("help stops the parse")
+            .to_string();
+
+        // Assert
+        assert_eq!(flags, (false, true));
+        assert!(help.contains("--yes"), "{help}");
+        assert!(!help.contains("migrate-only"), "{help}");
     }
 
     #[test]

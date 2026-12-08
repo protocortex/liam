@@ -7,7 +7,7 @@ use liam_daemon::config::{EncryptionConfig, MasterKeySource};
 use liam_daemon::event_log;
 use liam_log::dedup::BloomConfig;
 use liam_log::wal::WalConfig;
-use liam_store::{DefaultGraph, GraphConfig, NewNode};
+use liam_store::{DefaultGraph, GraphConfig, NewNode, NodeId};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
@@ -43,11 +43,7 @@ pub fn hold_child_starts() -> RwLockWriteGuard<'static, ()> {
 
 /// A directory holding a config file, a store and the log it was written
 /// through, with the store and log named the way the flags default to.
-#[expect(
-    clippy::await_holding_lock,
-    reason = "the gate must stay held until the log closes, and only child starts wait on it"
-)]
-pub async fn fixture(dir: &Path) {
+pub async fn fixture(dir: &Path) -> NodeId {
     // The log below is sealed under the key file this config names.
     std::fs::write(
         dir.join("liam.toml"),
@@ -57,6 +53,16 @@ pub async fn fixture(dir: &Path) {
         ),
     )
     .unwrap();
+    insert_logged(dir, "alpha").await
+}
+
+/// Inserts a memory through the store and the log in `dir`, as the daemon
+/// would, and closes both again.
+#[expect(
+    clippy::await_holding_lock,
+    reason = "the gate must stay held until the log closes, and only child starts wait on it"
+)]
+pub async fn insert_logged(dir: &Path, text: &str) -> NodeId {
     let _child_starts = hold_child_starts();
     let log_dir = dir.join("liam.log");
     let writer = event_log::open_writer(
@@ -82,7 +88,7 @@ pub async fn fixture(dir: &Path) {
     .with_log(log)
     .await
     .unwrap()
-    .insert(NewNode::now("fact", "label", "alpha"))
+    .insert(NewNode::now("fact", "label", text))
     .await
-    .unwrap();
+    .unwrap()
 }

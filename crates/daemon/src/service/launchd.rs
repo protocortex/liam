@@ -11,6 +11,7 @@ use anyhow::Context;
 
 use super::{Plist, ServiceManager};
 use crate::config::{DEFAULT_CONFIG, LIAM_DIR};
+use crate::setup::SOCKET_FILE;
 
 /// The launchd job label.
 pub const LABEL: &str = "dev.protocortex.liamd";
@@ -39,7 +40,7 @@ impl Plist {
         Self {
             program: bin_dir.join("liamd"),
             config: state.join(DEFAULT_CONFIG),
-            socket: state.join("liamd.sock"),
+            socket: state.join(SOCKET_FILE),
             boot_log: state.join("logs").join("liamd.boot.log"),
             working_dir: state,
         }
@@ -233,6 +234,17 @@ impl<R: CommandRunner> ServiceManager for Launchd<R> {
 
     fn is_loaded(&self) -> anyhow::Result<bool> {
         Ok(self.launchctl(&["print", &self.target()])? == Some(true))
+    }
+
+    fn stop(&self) -> anyhow::Result<()> {
+        if self.is_loaded()? {
+            self.unload()?;
+        }
+        Ok(())
+    }
+
+    fn start(&self) -> anyhow::Result<()> {
+        self.load()
     }
 }
 
@@ -508,6 +520,64 @@ mod tests {
             loaded.calls.borrow()[0].0,
             [LAUNCHCTL, "print", "gui/501/dev.protocortex.liamd"]
         );
+    }
+
+    #[test]
+    fn stop_boots_the_job_out_when_it_is_loaded_and_keeps_the_plist() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let plist_file = agents.path().join("dev.protocortex.liamd.plist");
+        std::fs::write(&plist_file, "plist").unwrap();
+        let runner = FakeRunner::ok();
+
+        // Act
+        launchd(&runner, agents.path()).stop().unwrap();
+
+        // Assert
+        assert_eq!(verbs(&runner), ["print", "bootout"]);
+        assert!(plist_file.exists());
+    }
+
+    #[test]
+    fn stop_does_nothing_when_the_job_is_not_loaded() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new(|_| Ok(false));
+
+        // Act
+        let result = launchd(&runner, agents.path()).stop();
+
+        // Assert
+        assert!(result.is_ok());
+        assert_eq!(verbs(&runner), ["print"]);
+    }
+
+    #[test]
+    fn stop_fails_when_launchd_refuses_the_bootout() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new(|args| Ok(args[0] == "print"));
+
+        // Act
+        let result = launchd(&runner, agents.path()).stop();
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn start_bootstraps_the_installed_plist() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::ok();
+
+        // Act
+        launchd(&runner, agents.path()).start().unwrap();
+
+        // Assert
+        let call = runner.calls.borrow()[0].0.clone();
+        assert_eq!(call[..3], [LAUNCHCTL, "bootstrap", "gui/501"]);
+        assert!(call[3].ends_with("dev.protocortex.liamd.plist"), "{call:?}");
     }
 
     #[test]

@@ -30,6 +30,12 @@ impl ServiceManager for FakeService {
     fn is_loaded(&self) -> anyhow::Result<bool> {
         Ok(self.loaded)
     }
+    fn stop(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn start(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 struct World {
