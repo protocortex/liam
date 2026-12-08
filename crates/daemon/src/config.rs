@@ -236,7 +236,7 @@ pub struct ProducersConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            database_path: "~/.liam/liam.db".into(),
+            database_path: DEFAULT_DATABASE_PATH.into(),
             log_filter: "info".into(),
             log_max_bytes: DEFAULT_LOG_MAX_BYTES,
             log_keep_files: DEFAULT_LOG_KEEP_FILES,
@@ -429,14 +429,21 @@ pub const DEFAULT_EMBEDDING_DIMS: usize = 384;
 pub const DEFAULT_RECALL_TIMEOUT_SECS: u64 = 10;
 pub const DEFAULT_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const DEFAULT_LOG_KEEP_FILES: usize = 5;
-pub const DEFAULT_LOG_FILE: &str = "liamd.log";
+pub const DEFAULT_LOG_FILE: &str = "~/.liam/logs/liamd.log";
 
-/// The config file read when neither `--config` nor `LIAM_CONFIG` says
-/// otherwise.
+/// The database and its event log live together in the data directory under
+/// [`LIAM_DIR`], apart from the daemon's own logs.
+pub const DEFAULT_DATABASE_PATH: &str = "~/.liam/data/liam.db";
+
+/// The folder under the home directory that holds liam's config and state.
+pub const LIAM_DIR: &str = ".liam";
+
+/// The config file name read from [`LIAM_DIR`] when neither `--config` nor
+/// `LIAM_CONFIG` says otherwise.
 pub const DEFAULT_CONFIG: &str = "liam.toml";
 
 /// Which config file to read: an explicit `--config` beats `LIAM_CONFIG`,
-/// which beats `liam.toml` in the working directory.
+/// which beats `~/.liam/liam.toml`.
 ///
 /// Lives here, rather than in either binary's argument parser, because
 /// `liamd` and `liam` have to pick the SAME file. A CLI that resolved this
@@ -447,8 +454,9 @@ pub const DEFAULT_CONFIG: &str = "liam.toml";
 /// Takes the environment value as an argument rather than reading it here,
 /// so the precedence stays a pure function. Environment variables are
 /// process-global and `cargo test` runs a binary's tests in one process, so
-/// a test that set `LIAM_CONFIG` would race every other test beside it.
-pub fn resolve_config_source(flag: Option<&Path>, env_config: Option<&str>) -> PathBuf {
+/// a test that set `LIAM_CONFIG` would race every other test beside it. The
+/// home folder is an argument for the same reason.
+pub fn resolve_config_source(flag: Option<&Path>, env_config: Option<&str>, home: &str) -> PathBuf {
     if let Some(path) = flag {
         return path.to_path_buf();
     }
@@ -456,7 +464,7 @@ pub fn resolve_config_source(flag: Option<&Path>, env_config: Option<&str>) -> P
         // An unset shell variable expands to the empty string in a launchd
         // plist or a wrapper script, so blank means absent, not a path to "".
         Some(path) if !path.is_empty() => PathBuf::from(path),
-        _ => PathBuf::from(DEFAULT_CONFIG),
+        _ => Path::new(home).join(LIAM_DIR).join(DEFAULT_CONFIG),
     }
 }
 
@@ -695,6 +703,18 @@ impl ReclaimExt for RetentionPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_config_source_defaults_to_the_liam_folder_in_the_home() {
+        // Arrange
+        let home = "/home/ada";
+
+        // Act
+        let source = resolve_config_source(None, None, home);
+
+        // Assert
+        assert_eq!(source, PathBuf::from("/home/ada/.liam/liam.toml"));
+    }
 
     #[test]
     fn stripping_removes_the_keys_that_stop_the_load_and_the_ignored_ones() {
@@ -979,10 +999,7 @@ mod tests {
         assert_eq!(c.ask_timeout_secs, 30);
         assert!(c.removed_ask_sufficiency_check_warning().is_none());
         assert_eq!(c.socket_path, "~/.liam/liamd.sock");
-        // The SHIPPED liam.toml is the dev config and keeps a relative
-        // database next to the checkout, which is what `cargo run` wants.
-        // The built-in default below is the one an installed daemon uses.
-        assert_eq!(c.database_path, "liam.db");
+        assert_eq!(c.database_path, DEFAULT_DATABASE_PATH);
         assert_eq!(c.read_pool_size, 4);
         assert_eq!(c.max_connections, 16);
         assert_eq!(c.producers.unknown_id, "unknown");
@@ -1207,7 +1224,7 @@ mod tests {
         // whatever directory the process happened to start in. A relative
         // default scatters a separate store per working directory, and under
         // a supervisor it resolves against `/`, which is read-only.
-        assert_eq!(c.database_path, "~/.liam/liam.db");
+        assert_eq!(c.database_path, "~/.liam/data/liam.db");
         assert!(
             c.database_path.starts_with('~'),
             "the default must be home-relative so it survives any working directory"
@@ -1412,8 +1429,8 @@ mod tests {
         for (database, log_dir) in [
             ("/data/work.db", "/data/work.log"),
             ("liam.db", "liam.log"),
-            ("/data/store", "/data/store.log"),
             ("/home/alice/.liam/liam.db", "/home/alice/.liam/liam.log"),
+            ("/data/store", "/data/store.log"),
         ] {
             assert_eq!(
                 default_log_dir(Path::new(database)),
@@ -1421,6 +1438,24 @@ mod tests {
                 "database {database}"
             );
         }
+    }
+
+    #[test]
+    fn the_default_layout_puts_data_logs_and_the_socket_under_the_liam_directory() {
+        // Arrange
+        let shipped = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../liam.toml"));
+        let config = Config::load_with_home(shipped, "/home/alice").unwrap();
+        let database = PathBuf::from(expand_tilde(&config.database_path, "/home/alice"));
+
+        // Act
+        let log_dir =
+            crate::models::resolve_log_dir_with_home(&config, &database, "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(database, PathBuf::from("/home/alice/.liam/data/liam.db"));
+        assert_eq!(log_dir, PathBuf::from("/home/alice/.liam/data/log"));
+        assert_eq!(config.socket_path, "~/.liam/liamd.sock");
+        assert_eq!(config.embedder.cache_dir, "~/.liam/models");
     }
 
     #[test]
@@ -1450,7 +1485,13 @@ mod tests {
                 "liam.toml must document log.{key}"
             );
         }
-        assert_eq!(c.log, LogConfig::default());
+        assert_eq!(
+            c.log,
+            LogConfig {
+                dir: Some("~/.liam/data/log".into()),
+                ..LogConfig::default()
+            }
+        );
     }
 
     #[test]

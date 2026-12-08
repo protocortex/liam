@@ -66,7 +66,7 @@ pub fn resolve_log_dir(config: &Config, database: &std::path::Path) -> anyhow::R
 
 /// `resolve_log_dir` with `home` passed in, so it is testable without
 /// mutating the process environment.
-fn resolve_log_dir_with_home(
+pub(crate) fn resolve_log_dir_with_home(
     config: &Config,
     database: &std::path::Path,
     home: &str,
@@ -452,16 +452,23 @@ mod tests {
     }
 
     #[test]
-    fn the_default_log_file_is_liamd_log_beside_the_database() {
+    fn the_default_log_file_is_liamd_log_in_the_logs_directory() {
         // Arrange
         let config = Config::default();
 
         // Act
-        let file =
-            resolve_log_file_with_home(&config, Path::new("/data/work.db"), "/home/alice").unwrap();
+        let file = resolve_log_file_with_home(
+            &config,
+            Path::new("/home/alice/.liam/data/liam.db"),
+            "/home/alice",
+        )
+        .unwrap();
 
         // Assert
-        assert_eq!(file, Some(PathBuf::from("/data/liamd.log")));
+        assert_eq!(
+            file,
+            Some(PathBuf::from("/home/alice/.liam/logs/liamd.log"))
+        );
     }
 
     #[test]

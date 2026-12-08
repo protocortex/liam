@@ -24,14 +24,18 @@ pub fn init(default_filter: &str) {
         .init();
 }
 
-/// Logs to a self-rotating file instead of stderr. Fails when the file cannot
-/// be opened, so the caller can fall back to [`init`].
+/// Logs to a self-rotating file instead of stderr, creating its directory on
+/// first use. Fails when the file cannot be opened, so the caller can fall back
+/// to [`init`].
 pub fn init_rotating(
     default_filter: &str,
     path: PathBuf,
     max_bytes: u64,
     keep_files: usize,
 ) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let writer = RotatingWriter::open(path, max_bytes, keep_files)?;
     rotating_subscriber(env_filter(default_filter), writer).init();
     Ok(())

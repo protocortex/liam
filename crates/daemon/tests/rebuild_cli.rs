@@ -50,12 +50,12 @@ async fn a_rebuild_that_succeeds_exits_zero() {
 
 #[tokio::test]
 async fn a_rebuild_without_a_database_flag_uses_the_configured_database_and_tightens_its_files() {
-    // Arrange: the state lives in `<home>/.liam`, which is where the default
+    // Arrange: the state lives in `<home>/.liam/data`, which is where the default
     // `database_path` points, and its files are world readable
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
-    let state = home.path().join(".liam");
-    std::fs::create_dir(&state).unwrap();
+    let state = home.path().join(".liam").join("data");
+    std::fs::create_dir_all(&state).unwrap();
     fixture(&state).await;
     let sidecar = state.join("liam.db.consolidation.json");
     std::fs::write(&sidecar, "{}").unwrap();
@@ -132,8 +132,8 @@ async fn a_refused_rebuild_exits_one() {
 
 #[tokio::test]
 async fn a_rebuild_without_a_config_file_exits_one_and_says_how_to_name_one() {
-    // Arrange: the default liam.toml is looked up in the working directory,
-    // where there is none
+    // Arrange: the default config is looked up under HOME, where there
+    // is none
     let dir = tempfile::tempdir().unwrap();
 
     // Act
@@ -181,8 +181,7 @@ async fn store_older_than_the_log(dir: &Path) {
     std::fs::write(
         dir.join("liam.toml"),
         format!(
-            "embedding_dims = {DIMS}\ndatabase_path = {:?}\n[encryption]\nmaster_key = \"file\"\n\
-             key_file = {:?}\n",
+            "embedding_dims = {DIMS}\ndatabase_path = {:?}\n[encryption]\nmaster_key = \"file\"\nkey_file = {:?}\n",
             database.to_str().unwrap(),
             dir.join("master.key").to_str().unwrap()
         ),

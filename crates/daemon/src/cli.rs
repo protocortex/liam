@@ -151,20 +151,28 @@ impl Cli {
     }
 
     /// Where to read config from: `--config`, else `LIAM_CONFIG`, else
-    /// `liam.toml`.
+    /// `~/.liam/liam.toml`.
     ///
     /// Delegates so `liamd` and `liam` cannot drift apart on which file they
     /// read; the tests below stay here because they pin this binary's
     /// behaviour, which is what an existing MCP client config depends on.
     pub fn config_path(&self, env_config: Option<&str>) -> PathBuf {
-        resolve_config_source(self.config.as_deref(), env_config)
+        let home = std::env::var("HOME").unwrap_or_default();
+        resolve_config_source(self.config.as_deref(), env_config, &home)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use liam_daemon::config::DEFAULT_CONFIG;
+    use liam_daemon::config::{DEFAULT_CONFIG, LIAM_DIR};
+
+    fn default_config() -> PathBuf {
+        let home = std::env::var("HOME").unwrap_or_default();
+        std::path::Path::new(&home)
+            .join(LIAM_DIR)
+            .join(DEFAULT_CONFIG)
+    }
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("arguments must parse")
@@ -347,10 +355,7 @@ mod tests {
 
     #[test]
     fn the_default_config_is_used_when_neither_is_set() {
-        assert_eq!(
-            parse(&["liamd"]).config_path(None),
-            PathBuf::from(DEFAULT_CONFIG)
-        );
+        assert_eq!(parse(&["liamd"]).config_path(None), default_config());
     }
 
     #[test]
@@ -358,10 +363,7 @@ mod tests {
         // Given LIAM_CONFIG set but blank, which is what an unset shell
         // variable expands to in a launchd plist or a wrapper script
         // Then it is treated as absent rather than as a path to ""
-        assert_eq!(
-            parse(&["liamd"]).config_path(Some("")),
-            PathBuf::from(DEFAULT_CONFIG)
-        );
+        assert_eq!(parse(&["liamd"]).config_path(Some("")), default_config());
     }
 
     #[test]

@@ -137,7 +137,7 @@ async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
     serve_with_store(mode, config).await
 }
 
-/// The log goes to `log_file`, which sits beside the database by default. When
+/// The log goes to `log_file`, which is `~/.liam/logs/liamd.log` by default. When
 /// that is empty or cannot be opened the daemon logs to stderr instead, so a bad
 /// state directory never stops it starting.
 fn init_logging(mode: &cli::Mode, config: &Config) {

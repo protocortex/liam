@@ -515,7 +515,7 @@ fn a_config_file_that_does_not_exist_is_said_to_mean_mock_models() {
     // Built-in defaults would seal the log under the real keychain, so the log
     // directory holds a stray file: the start is refused before any key is
     // read, and no run of this test can open the real keychain.
-    let log_dir = scratch.path().join(".liam").join("liam.log");
+    let log_dir = scratch.path().join(".liam").join("data").join("liam.log");
     std::fs::create_dir_all(&log_dir).unwrap();
     std::fs::write(log_dir.join("stray"), b"not a log").unwrap();
 
@@ -526,8 +526,9 @@ fn a_config_file_that_does_not_exist_is_said_to_mean_mock_models() {
     let stderr = text(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("not an event log"), "{stderr}");
-    let logged = std::fs::read_to_string(scratch.path().join(".liam").join("liamd.log"))
-        .expect("the default log file");
+    let logged =
+        std::fs::read_to_string(scratch.path().join(".liam").join("logs").join("liamd.log"))
+            .expect("the default log file");
     assert!(logged.contains("no config file at"), "{logged}");
     assert!(
         logged.contains("so the built-in defaults are used with mock models"),
