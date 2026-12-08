@@ -53,6 +53,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+/// Shown to every client at initialize: when to call each tool, and what to keep out.
+pub(crate) const SERVER_INSTRUCTIONS: &str = "liam is long-term memory shared across sessions. \
+Call `recall` at the start of a task to load what liam already knows about it. \
+Call `remember` for durable facts, decisions and preferences worth keeping across sessions. \
+Use `facts` to list what is held about one subject, and `relate` to link two memories. \
+Do not store secrets, credentials or personal data.";
+
 use self::delete::DeleteArgs;
 use self::episode::{resolved_id, validate_episode, EpisodeArgs};
 use self::facts::FactsArgs;
@@ -1611,6 +1618,7 @@ impl ServerHandler for MemoryServer {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
+        info.instructions = Some(SERVER_INSTRUCTIONS.to_string());
         info
     }
 }
