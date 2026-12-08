@@ -144,8 +144,6 @@ mod tests {
     use super::*;
     use crate::config::{DEFAULT_LOG_KEEP_FILES, DEFAULT_LOG_MAX_BYTES};
 
-    const PLIST: &str = include_str!("../../../packaging/dev.protocortex.liamd.plist");
-
     fn file_count(dir: &Path) -> usize {
         fs::read_dir(dir).expect("read temp dir").count()
     }
@@ -263,7 +261,10 @@ mod tests {
     #[test]
     fn the_plist_sends_stderr_to_the_boot_log() {
         // Arrange
-        let after_key = PLIST
+        let plist = crate::service::launchd::render(&crate::service::Plist::homebrew(Path::new(
+            "/home/user",
+        )));
+        let after_key = plist
             .split_once("<key>StandardErrorPath</key>")
             .expect("plist sets StandardErrorPath")
             .1;

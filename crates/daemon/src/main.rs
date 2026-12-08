@@ -874,8 +874,10 @@ mod tests {
     #[test]
     fn the_stop_deadlines_together_stay_under_the_supervisor_grace_period() {
         // Arrange
-        const PLIST: &str = include_str!("../../../packaging/dev.protocortex.liamd.plist");
-        let after = PLIST
+        let plist = liam_daemon::service::launchd::render(&liam_daemon::service::Plist::homebrew(
+            std::path::Path::new("/home/user"),
+        ));
+        let after = plist
             .split_once("<key>ExitTimeOut</key>")
             .expect("the plist must set ExitTimeOut")
             .1;

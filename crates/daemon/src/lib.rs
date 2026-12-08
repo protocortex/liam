@@ -39,6 +39,7 @@ pub mod health;
 pub mod models;
 pub mod recall;
 pub mod retrieval_eval;
+pub mod service;
 pub mod state_dir;
 pub mod store_open;
 pub mod storelock;

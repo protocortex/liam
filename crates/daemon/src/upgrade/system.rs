@@ -2,17 +2,16 @@
 //! The real daemon control, lock, disk probe and file copy `liam upgrade` uses.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use sysinfo::Disks;
 
 use super::{DaemonControl, DiskSpace, FileCopier, StoreLocker};
+use crate::service::launchd::{self as service, SystemRunner};
+use crate::service::ServiceManager as _;
 use crate::storelock::StoreLock;
 
-/// The launchd job `packaging/install.sh` registers.
-const LAUNCHD_LABEL: &str = "dev.protocortex.liamd";
 /// How long a stopping daemon gets to release the lock, which is its drain
 /// deadline plus a margin.
 const LOCK_WAIT: Duration = Duration::from_secs(25);
@@ -23,46 +22,30 @@ const LOCK_POLL: Duration = Duration::from_millis(250);
 pub struct Launchd;
 
 impl Launchd {
-    fn domain() -> String {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        format!("gui/{}", unsafe { libc::getuid() })
-    }
-
-    fn launchctl(args: &[&str]) -> anyhow::Result<Option<bool>> {
-        match Command::new("launchctl").args(args).output() {
-            Ok(output) => Ok(Some(output.status.success())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).context("could not run launchctl"),
-        }
-    }
-
-    fn plist() -> anyhow::Result<String> {
+    fn service() -> anyhow::Result<service::Launchd<SystemRunner>> {
         let home = std::env::var("HOME").context("HOME is not set")?;
-        Ok(format!("{home}/Library/LaunchAgents/{LAUNCHD_LABEL}.plist"))
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        Ok(service::Launchd::new(
+            SystemRunner,
+            domain,
+            Path::new(&home).join("Library/LaunchAgents"),
+        ))
     }
 }
 
 impl DaemonControl for Launchd {
     fn stop(&self) -> anyhow::Result<bool> {
-        let target = format!("{}/{LAUNCHD_LABEL}", Self::domain());
-        if Self::launchctl(&["print", &target])? != Some(true) {
+        let service = Self::service()?;
+        if !service.is_loaded()? {
             return Ok(false);
         }
-        anyhow::ensure!(
-            Self::launchctl(&["bootout", &target])? == Some(true),
-            "launchctl could not stop {LAUNCHD_LABEL}; stop liamd, then rerun"
-        );
+        service.unload()?;
         Ok(true)
     }
 
     fn start(&self) -> anyhow::Result<()> {
-        let plist = Self::plist()?;
-        anyhow::ensure!(
-            Self::launchctl(&["bootstrap", &Self::domain(), &plist])? == Some(true),
-            "launchctl could not start {LAUNCHD_LABEL} again; run `launchctl bootstrap {} {plist}`",
-            Self::domain()
-        );
-        Ok(())
+        Self::service()?.load()
     }
 }
 

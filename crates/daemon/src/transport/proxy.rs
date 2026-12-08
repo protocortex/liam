@@ -32,7 +32,7 @@ pub async fn run(socket_path: &Path) -> anyhow::Result<()> {
         anyhow::anyhow!(
             "no liam daemon is listening at {}: {source}\n\
              Start one with `liamd serve`, or let launchd start it on demand \
-             (see packaging/dev.protocortex.liamd.plist).",
+             (`liam setup` installs that job).",
             socket_path.display()
         )
     })?;

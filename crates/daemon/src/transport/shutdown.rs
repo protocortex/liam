@@ -24,12 +24,12 @@ use crate::transport::ListenerSource;
 /// How long live sessions get to finish after the daemon stops accepting.
 ///
 /// MUST stay below the supervisor's grace period, currently `ExitTimeOut`
-/// 20 in `packaging/dev.protocortex.liamd.plist`. launchd sends SIGTERM,
+/// 20 in the plist `liam setup` generates. launchd sends SIGTERM,
 /// waits out that grace, then SIGKILLs, so a drain allowed to run longer
 /// than the grace does not finish gracefully at all: it gets killed
 /// mid-write, which is the exact outcome draining exists to avoid.
 /// `tests::the_drain_deadline_stays_under_the_supervisor_grace_period`
-/// pins that relationship against the shipped plist.
+/// pins that relationship against the generated plist.
 ///
 pub const DEFAULT_DRAIN_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -311,9 +311,11 @@ mod tests {
 
     #[test]
     fn the_drain_deadline_stays_under_the_supervisor_grace_period() {
-        // Given the shipped launchd job's ExitTimeOut
-        const PLIST: &str = include_str!("../../../../packaging/dev.protocortex.liamd.plist");
-        let after = PLIST
+        // Given the generated launchd job's ExitTimeOut
+        let plist = liam_daemon::service::launchd::render(&liam_daemon::service::Plist::homebrew(
+            std::path::Path::new("/home/user"),
+        ));
+        let after = plist
             .split_once("<key>ExitTimeOut</key>")
             .expect("the plist must set ExitTimeOut")
             .1;
