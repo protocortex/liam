@@ -144,7 +144,8 @@ async fn check_daemon(config: &Config) -> anyhow::Result<String> {
         .await
         .with_context(|| format!("no daemon answers at {}", socket.display()))?;
     Ok(match health {
-        Health::Serving => "answering".to_owned(),
+        Health::Ready => "answering".to_owned(),
+        Health::NotReady => "accepting connections but not answering MCP".to_owned(),
         Health::AtCapacity => "answering, every session slot is taken".to_owned(),
     })
 }

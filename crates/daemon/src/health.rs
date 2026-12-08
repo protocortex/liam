@@ -4,27 +4,170 @@
 use std::path::Path;
 use std::time::Duration;
 
+use rmcp::model::ProtocolVersion;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixStream;
 
 /// What a health probe learned about a running listener.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Health {
-    /// The listener accepted the probe and the daemon has a free session slot.
-    Serving,
+    /// The daemon answered an MCP request on a free session slot.
+    Ready,
+    /// The listener accepted the probe but gave no valid MCP answer.
+    NotReady,
     /// The listener answered, but every session slot is taken.
     AtCapacity,
 }
 
-/// Checks that the daemon at `path` is accepting connections. It never needs
-/// a session slot: at the cap the listener's rejection counts as an answer.
+/// JSON-RPC server error code the listener's over-cap rejection carries.
+pub const OVER_CAP_ERROR_CODE: i64 = -32000;
+
+const INITIALIZE_ID: u64 = 1;
+const TOOLS_LIST_ID: u64 = 2;
+
+/// Checks that the daemon at `path` completes an MCP handshake and lists its
+/// tools within `wait` in total. It never needs a session slot: at the cap the
+/// listener's rejection counts as an answer.
 pub async fn probe_health(path: &Path, wait: Duration) -> anyhow::Result<Health> {
-    use tokio::io::AsyncReadExt;
-    let mut stream = UnixStream::connect(path).await?;
-    let mut buf = [0u8; 1];
-    match tokio::time::timeout(wait, stream.read(&mut buf)).await {
-        Ok(Ok(n)) if n > 0 => Ok(Health::AtCapacity),
-        Ok(Ok(_)) => anyhow::bail!("the listener closed the probe without answering"),
-        Ok(Err(error)) => Err(error.into()),
-        Err(_elapsed) => Ok(Health::Serving),
+    let stream = UnixStream::connect(path).await?;
+    match tokio::time::timeout(wait, exchange(stream)).await {
+        Ok(result) => result,
+        Err(_elapsed) => {
+            tracing::debug!("the health probe timed out before the daemon answered");
+            Ok(Health::NotReady)
+        }
+    }
+}
+
+async fn exchange(stream: UnixStream) -> anyhow::Result<Health> {
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+
+    // A listener at its cap rejects before reading, so a failed write is not
+    // fatal: the rejection is still waiting to be read.
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": INITIALIZE_ID,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": ProtocolVersion::LATEST,
+            "capabilities": {},
+            "clientInfo": {"name": "liam-probe", "version": env!("CARGO_PKG_VERSION")},
+        },
+    });
+    if send(&mut write, &initialize).await.is_err() {
+        tracing::debug!("the probe could not send initialize");
+    }
+    match next_response(&mut lines).await? {
+        Reply::Result(INITIALIZE_ID) => {}
+        Reply::Rejected => return Ok(Health::AtCapacity),
+        _ => return Ok(Health::NotReady),
+    }
+
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let tools_list = json!({"jsonrpc": "2.0", "id": TOOLS_LIST_ID, "method": "tools/list"});
+    if send(&mut write, &initialized).await.is_err() || send(&mut write, &tools_list).await.is_err()
+    {
+        return Ok(Health::NotReady);
+    }
+    match next_response(&mut lines).await? {
+        Reply::Result(TOOLS_LIST_ID) => Ok(Health::Ready),
+        _ => Ok(Health::NotReady),
+    }
+}
+
+enum Reply {
+    Result(u64),
+    /// The listener's at-capacity rejection: an over-cap error with a null id.
+    Rejected,
+    Other,
+    Closed,
+}
+
+async fn send(write: &mut OwnedWriteHalf, message: &Value) -> std::io::Result<()> {
+    let mut line = message.to_string();
+    line.push('\n');
+    write.write_all(line.as_bytes()).await
+}
+
+async fn next_response(lines: &mut Lines<BufReader<OwnedReadHalf>>) -> anyhow::Result<Reply> {
+    loop {
+        let Some(line) = lines.next_line().await? else {
+            return Ok(Reply::Closed);
+        };
+        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            tracing::debug!("the probe ignored a line that is not JSON");
+            return Ok(Reply::Other);
+        };
+        if frame.get("method").is_some() {
+            // A server-initiated request or notification, not our answer.
+            continue;
+        }
+        if let Some(error) = frame.get("error") {
+            let null_id = frame.get("id").is_some_and(Value::is_null);
+            let over_cap = error.get("code").and_then(Value::as_i64) == Some(OVER_CAP_ERROR_CODE);
+            if null_id && over_cap {
+                return Ok(Reply::Rejected);
+            }
+            tracing::debug!(%error, "the daemon answered the probe with an error");
+            return Ok(Reply::Other);
+        }
+        return Ok(
+            match (frame.get("id").and_then(Value::as_u64), frame.get("result")) {
+                (Some(id), Some(_)) => Reply::Result(id),
+                _ => Reply::Other,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::UnixListener;
+
+    const PARSE_ERROR_CODE: i64 = -32700;
+    const PROBE_WAIT: Duration = Duration::from_secs(5);
+
+    async fn probe_against_error(code: i64) -> Health {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let frame = json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": {"code": code, "message": "refused"},
+            });
+            stream
+                .write_all(format!("{frame}\n").as_bytes())
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        probe_health(&path, PROBE_WAIT).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_null_id_error_with_the_over_cap_code_means_at_capacity() {
+        // Arrange
+        // Act
+        let health = probe_against_error(OVER_CAP_ERROR_CODE).await;
+
+        // Assert
+        assert_eq!(health, Health::AtCapacity);
+    }
+
+    #[tokio::test]
+    async fn a_null_id_error_with_another_code_is_not_ready() {
+        // Arrange
+        // Act
+        let health = probe_against_error(PARSE_ERROR_CODE).await;
+
+        // Assert
+        assert_eq!(health, Health::NotReady);
     }
 }
