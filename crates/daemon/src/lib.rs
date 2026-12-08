@@ -47,4 +47,5 @@ pub mod store_open;
 pub mod storelock;
 pub mod system_ram;
 pub mod telemetry;
+pub mod uninstall;
 pub mod upgrade;

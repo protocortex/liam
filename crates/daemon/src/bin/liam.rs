@@ -14,7 +14,7 @@
 //! Both binaries come from the same crate so they cannot disagree about
 //! config or model paths. See `lib.rs` for why that matters.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -44,6 +44,7 @@ use liam_daemon::setup::{self, ProbeReadiness, SetupEnv, SetupOptions, SetupRepo
 use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
 use liam_daemon::telemetry;
+use liam_daemon::uninstall::{self, UninstallEnv, UninstallOptions};
 use liam_daemon::upgrade::{
     self, Confirm, Env, Launchd, NoDaemonControl, Options, Question, Rebuilder, StdCopier,
     SystemDisk, SystemLocker,
@@ -99,6 +100,18 @@ enum Command {
     /// fetch the embedding model, and install and start the launchd job. Safe
     /// to rerun, and undoes what it created if a step fails.
     Setup(SetupArgs),
+    /// Remove the launchd job, the liam binaries the install receipt names and
+    /// what liam generated under ~/.liam. Keeps your data and key unless you
+    /// purge them. Safe to rerun.
+    Uninstall(UninstallArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct UninstallArgs {
+    /// Also delete your data, the encryption key and ~/.liam, without asking.
+    /// This cannot be undone.
+    #[arg(long)]
+    purge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -259,7 +272,7 @@ struct RebuildArgs {
 fn needs_config(command: &Command) -> bool {
     !matches!(
         command,
-        Command::Upgrade(_) | Command::Doctor | Command::Setup(_)
+        Command::Upgrade(_) | Command::Doctor | Command::Setup(_) | Command::Uninstall(_)
     )
 }
 
@@ -291,6 +304,7 @@ fn main() -> anyhow::Result<()> {
             Command::Upgrade(args) => upgrade(args, &config_path),
             Command::Doctor => doctor(&config_path),
             Command::Setup(args) => setup(args, &config_path),
+            Command::Uninstall(args) => uninstall(args),
             _ => unreachable!("needs_config named every other command"),
         };
     }
@@ -345,7 +359,7 @@ fn main() -> anyhow::Result<()> {
             &event_log::system_keychain(),
             &mut std::io::stdout(),
         ),
-        Command::Upgrade(_) | Command::Doctor | Command::Setup(_) => {
+        Command::Upgrade(_) | Command::Doctor | Command::Setup(_) | Command::Uninstall(_) => {
             unreachable!("handled before the config loads")
         }
         Command::Eval(EvalArgs {
@@ -528,6 +542,25 @@ fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
             std::process::exit(1);
         }
     }
+}
+
+/// Runs `liam uninstall` against the real home, Keychain and launchd.
+fn uninstall(args: &UninstallArgs) -> anyhow::Result<()> {
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    uninstall::ensure_real_home(&home, setup::passwd_home().as_deref())?;
+    let service = setup::system_launchd(&home)?;
+    let input = Mutex::new(std::io::BufReader::new(std::io::stdin()));
+    let out = Mutex::new(std::io::stdout());
+    let env = UninstallEnv {
+        home: &home,
+        service: &service,
+        keychain: &event_log::system_keychain(),
+        stdin_is_terminal: std::io::stdin().is_terminal(),
+        input: &input,
+        out: &out,
+        lock_wait: LOCK_WAIT,
+    };
+    uninstall::uninstall(&env, UninstallOptions { purge: args.purge })
 }
 
 /// One line saying what setup created, or that nothing was left to do.
@@ -1195,7 +1228,7 @@ mod tests {
     #[test]
     fn automatic_setup_runs_for_exactly_stats_rebuild_consolidate_and_key() {
         // Arrange
-        let cases: [(&[&str], bool); 12] = [
+        let cases: [(&[&str], bool); 13] = [
             (&["liam", "stats"], true),
             (&["liam", "rebuild"], true),
             (&["liam", "consolidate"], true),
@@ -1206,6 +1239,7 @@ mod tests {
             (&["liam", "upgrade"], false),
             (&["liam", "doctor"], false),
             (&["liam", "setup"], false),
+            (&["liam", "uninstall"], false),
             (&["liam", "eval", "embedder"], false),
             (&["liam", "consolidate", "status"], true),
         ];
@@ -1288,6 +1322,36 @@ mod tests {
 
         // Assert
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn uninstall_parses_with_and_without_purge() {
+        // Arrange / Act
+        let plain = parse(&["liam", "uninstall"]).command;
+        let purge = parse(&["liam", "uninstall", "--purge"]).command;
+
+        // Assert
+        assert_eq!(plain, Command::Uninstall(UninstallArgs { purge: false }));
+        assert_eq!(purge, Command::Uninstall(UninstallArgs { purge: true }));
+    }
+
+    #[test]
+    fn uninstall_rejects_unknown_options() {
+        // Arrange / Act
+        let result = Cli::try_parse_from(["liam", "uninstall", "--yes"]);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn uninstall_runs_before_the_config_loads_and_never_triggers_automatic_setup() {
+        // Arrange
+        let uninstall = parse(&["liam", "uninstall", "--purge"]).command;
+
+        // Act / Assert
+        assert!(!needs_config(&uninstall));
+        assert!(!needs_automatic_setup(&uninstall));
     }
 
     #[test]

@@ -277,7 +277,7 @@ pub fn home_is_real_home(home: &Path, passwd_home: &Path) -> bool {
 }
 
 /// The current user's home folder from the password database.
-fn passwd_home() -> Option<PathBuf> {
+pub fn passwd_home() -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
     let mut buf = vec![0u8; 4096];
@@ -846,7 +846,11 @@ fn remove_file(path: &Path) -> anyhow::Result<()> {
 }
 
 /// The `[encryption]` section of `text`, with `key_file` expanded.
-fn encryption_of(text: &str, path: &Path, home: &str) -> anyhow::Result<EncryptionConfig> {
+pub(crate) fn encryption_of(
+    text: &str,
+    path: &Path,
+    home: &str,
+) -> anyhow::Result<EncryptionConfig> {
     let mut table: toml::Table =
         toml::from_str(text).with_context(|| format!("could not parse {}", path.display()))?;
     let section = table
@@ -865,7 +869,7 @@ fn encryption_of(text: &str, path: &Path, home: &str) -> anyhow::Result<Encrypti
     Ok(encryption)
 }
 
-fn key_file_of(encryption: &EncryptionConfig, home: &Path) -> PathBuf {
+pub(crate) fn key_file_of(encryption: &EncryptionConfig, home: &Path) -> PathBuf {
     match encryption.key_file.as_deref() {
         Some(configured) => PathBuf::from(configured),
         None => home.join(LIAM_DIR).join(KEY_FILE),

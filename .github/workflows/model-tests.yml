@@ -570,11 +570,11 @@ jobs:
             crypto::security_tool::tests::the_real_security_tool_stores_and_removes_an_item \
             --nocapture 2>&1 | tee keychain.log
           grep -q ' 1 passed' keychain.log
-      - name: Upgrade under the real launchd and keychain
+      - name: Setup and uninstall under the real launchd and keychain
         shell: bash
         run: |
           set -euo pipefail
           cargo test -p liam-daemon --test lifecycle_system -- --ignored --exact \
-            an_upgrade_restarts_the_launchd_job_and_the_daemon_reads_the_key_it_made \
+            setup_then_uninstall_and_purge_leave_no_job_no_key_and_no_liam_folder \
             --nocapture 2>&1 | tee lifecycle-system.log
           grep -q ' 1 passed' lifecycle-system.log
