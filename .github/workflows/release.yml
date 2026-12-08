@@ -134,14 +134,14 @@ jobs:
       # A release builds a profile that ordinary CI does not, so its cache key
       # rarely matches one CI just populated and a cold run is slow.
       # Builds both binaries the package declares: `liamd`, the daemon, and
-      # `liam`, the CLI that fetches models at install time.
+      # `liam`, the CLI.
       - name: Build release binaries
         run: cargo build --release -p liam-daemon
 
       # Cheapest possible proof that each binary links and starts. Worth
-      # having for `liam` specifically: it is what the install script runs to
-      # fetch weights, so a `liam` that cannot start turns into an install
-      # that fails after the user has already downloaded the tarball.
+      # having for `liam` specifically: install.sh runs it to set up the
+      # service, so a `liam` that cannot start turns into an install that
+      # fails after the user has already downloaded the tarball.
       #
       # Each binary must also report the tag's version. v0.1.1 shipped binaries
       # that print 0.1.0 because Cargo.toml was not bumped before the tag, and
@@ -159,22 +159,7 @@ jobs:
             esac
           done
 
-      # The repo's liam.toml names the real providers, so the release ships it
-      # as is. The assertions below fail the release if a mock provider ever
-      # lands in it, because that is silent: the daemon starts, `recall`
-      # returns noise from random vectors.
-      - name: Stage the release config
-        run: |
-          set -euo pipefail
-          mkdir -p dist/staging
-          cp liam.toml dist/staging/liam.toml
-          grep -Eq '^provider[[:space:]]*=[[:space:]]*"local"' dist/staging/liam.toml
-          if grep -Eq '^provider[[:space:]]*=[[:space:]]*"mock"' dist/staging/liam.toml; then
-            echo "release config still selects a mock provider" >&2
-            exit 1
-          fi
-
-      # "netinstall" in the Packaging sense of docs/getting-started/install.md: binaries, config, and
+      # "netinstall" in the Packaging sense of docs/getting-started/install.md: binaries and
       # docs, with the weights fetched by `liam setup`, or by liamd on first
       # start, rather than shipped here. That is why
       # this artifact stays a few megabytes.
@@ -192,6 +177,7 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME}"
           NAME="liam-${VERSION}-aarch64-apple-darwin-netinstall"
+          mkdir -p dist/staging
           install -m 0755 target/release/liamd dist/staging/liamd
           install -m 0755 target/release/liam dist/staging/liam
           install -m 0755 packaging/install.sh dist/staging/install.sh
@@ -201,7 +187,6 @@ jobs:
           mkdir -p dist/staging/docs
           cp docs/README.md dist/staging/docs/
           cp -R docs/getting-started docs/reference docs/concepts docs/operations docs/development dist/staging/docs/
-          cp packaging/dev.protocortex.liamd.plist dist/staging/
           tar -czf "dist/${NAME}.tar.gz" -C dist/staging .
           cd dist
           shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
@@ -211,16 +196,21 @@ jobs:
           # The per-archive .sha256 file stays for older tooling.
           shasum -a 256 "${NAME}.tar.gz" > SHA256SUMS
           cat SHA256SUMS
+          # install.sh is also published on its own, so the curl install path
+          # can fetch it and check it against this same file.
+          install -m 0755 ../packaging/install.sh install.sh
+          shasum -a 256 install.sh >> SHA256SUMS
+          cat SHA256SUMS
 
-      # install.sh reads these by name out of its own directory, so a rename
-      # or a dropped `cp` above turns into a failure the user hits after
-      # downloading rather than one this workflow catches. Cheap to assert.
+      # The tarball carries the binaries, install.sh and the docs pages that
+      # ship with it. A rename or a dropped `cp` above would otherwise show up
+      # only after users download it, so check the listing here.
       - name: Verify the artifact contains what install.sh expects
         run: |
           set -euo pipefail
           NAME="liam-${GITHUB_REF_NAME}-aarch64-apple-darwin-netinstall"
           listing="$(tar -tzf "dist/${NAME}.tar.gz")"
-          for entry in ./liamd ./liam ./install.sh ./liam.toml ./dev.protocortex.liamd.plist \
+          for entry in ./liamd ./liam ./install.sh \
               ./docs/README.md ./docs/getting-started/install.md \
               ./docs/reference/configuration.md ./docs/concepts/event-log.md ./docs/development/workspace.md; do
             echo "${listing}" | grep -Fxq "${entry}" || {
@@ -236,6 +226,7 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
             dist/SHA256SUMS
+            dist/install.sh
 
   # Downloads the published archive again and checks it against SHA256SUMS and
   # the per-archive .sha256 file (scripts/verify-release.sh). A bad upload fails
