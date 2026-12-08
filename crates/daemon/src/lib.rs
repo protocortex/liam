@@ -38,6 +38,7 @@ pub mod event_log;
 pub mod health;
 pub mod models;
 pub mod recall;
+pub mod receipt;
 pub mod retrieval_eval;
 pub mod service;
 pub mod state_dir;

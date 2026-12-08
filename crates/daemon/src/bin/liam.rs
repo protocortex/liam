@@ -721,8 +721,9 @@ async fn try_rebuild(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         config_path.exists(),
-        "the config file {} does not exist, so the built-in defaults would embed every \
-         restored node with the mock embedder; pass --config or set LIAM_CONFIG",
+        "the config file {} does not exist, so the built-in defaults would choose the \
+         embedder instead of the config this store was built with; pass --config or set \
+         LIAM_CONFIG",
         config_path.display()
     );
     let database = rebuild_database(args, config)?;
@@ -2365,8 +2366,8 @@ mod tests {
 
     #[tokio::test]
     async fn rebuild_refuses_a_missing_config_file_before_it_touches_anything() {
-        // Arrange: a config path that does not exist, so the built-in mock
-        // embedder would be used
+        // Arrange: a config path that does not exist, so the built-in defaults
+        // would choose the embedder
         let dir = tempfile::tempdir().unwrap();
         let (database, log_dir) = (dir.path().join("liam.db"), dir.path().join("wal"));
         logged_store(&database, &log_dir).await;

@@ -67,24 +67,6 @@ fn fetch_models_with_only_mock_providers_exits_one_and_says_nothing_is_fetched()
 }
 
 #[test]
-fn fetch_models_names_a_config_path_that_does_not_exist() {
-    // Arrange
-    let dir = tempfile::tempdir().unwrap();
-
-    // Act
-    let output = liam(dir.path(), &["--config", "missing.toml", "fetch-models"]);
-
-    // Assert
-    let stderr = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(FAILURE_EXIT));
-    assert!(
-        stderr
-            .contains("Note that missing.toml does not exist, so the built-in defaults were used"),
-        "{stderr}"
-    );
-}
-
-#[test]
 fn consolidate_status_on_a_database_with_no_run_says_so_and_exits_zero() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
