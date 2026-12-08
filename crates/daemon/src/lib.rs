@@ -29,6 +29,7 @@
 //! stays private to the `liamd` binary, because the CLI has no business
 //! reaching into it.
 
+pub mod claude_plugin;
 pub mod config;
 pub mod consolidation;
 pub mod doctor;

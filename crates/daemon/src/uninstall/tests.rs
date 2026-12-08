@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use liam_log::crypto::MemoryKeychain;
 
 use super::*;
+use crate::claude_plugin::fake_runner::{Behavior, FakeClaude};
 use crate::event_log::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::receipt::{self, InstallMethod, Receipt};
 use crate::service::Plist;
@@ -36,6 +37,7 @@ struct World {
     service: FakeService,
     keychain: Arc<dyn KeychainItems>,
     out: Mutex<Vec<u8>>,
+    claude: FakeClaude,
 }
 
 impl World {
@@ -45,6 +47,7 @@ impl World {
             service: FakeService::default(),
             keychain: Arc::new(MemoryKeychain::default()),
             out: Mutex::new(Vec::new()),
+            claude: FakeClaude::default(),
         }
     }
 
@@ -113,6 +116,7 @@ impl World {
             stdin_is_terminal: terminal,
             input: &input,
             out: &self.out,
+            claude: &self.claude,
             lock_wait,
         };
         uninstall(&env, options)
@@ -402,6 +406,7 @@ fn without_a_liam_folder_the_loaded_job_is_still_removed_and_nothing_is_created(
 
     // Assert
     assert_eq!(world.service.removes.load(Ordering::SeqCst), 1);
+    assert_eq!(world.claude.lines(), ["claude plugin uninstall liam"]);
     assert!(world.said().contains("removed the liam job"));
     assert!(!world.said().contains("not installed"));
     assert!(!exists(world.liam()));
@@ -584,4 +589,32 @@ fn a_lock_held_past_the_wait_fails_with_setup_in_progress_and_removes_nothing() 
     assert!(exists(world.liam().join("models")));
     assert!(exists(world.liam().join("install.toml")));
     assert_eq!(world.key(), Some(b"secret".to_vec()));
+}
+
+#[test]
+fn uninstall_removes_the_claude_plugin() {
+    // Arrange
+    let world = World::installed();
+
+    // Act
+    world.run(KEEP, false, "").unwrap();
+
+    // Assert
+    assert_eq!(world.claude.lines(), ["claude plugin uninstall liam"]);
+}
+
+#[test]
+fn a_failing_claude_only_warns_and_the_rest_of_uninstall_completes() {
+    // Arrange
+    let mut world = World::installed();
+    world.claude = FakeClaude::with(Behavior::Fail);
+
+    // Act
+    world.run(PURGE, false, "").unwrap();
+
+    // Assert
+    assert!(world.said().contains("warning"), "{}", world.said());
+    assert!(!exists(world.bin().join("liamd")));
+    assert_eq!(world.key(), None);
+    assert!(!exists(world.liam()));
 }
