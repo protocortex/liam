@@ -40,6 +40,9 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 # Hashes the tiering planner's inputs.
 sha2 = { version = "0.11.0", default-features = false }
+# Fetches releases for `liam upgrade`. Same version and the same rustls stack
+# hf-hub already links, so no second TLS library; gzip is not needed.
+ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
 # The run's seeded generator. ChaCha8 is portable across platforms and
 # releases, so a seed reproduces the same stream anywhere.
 rand_chacha = "0.9"

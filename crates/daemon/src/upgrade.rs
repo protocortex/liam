@@ -3,6 +3,7 @@
 //! none of them for real: the daemon, the store lock, free disk space and the
 //! prompt.
 
+pub mod release;
 mod system;
 
 use std::path::Path;
