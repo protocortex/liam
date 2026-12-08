@@ -38,7 +38,7 @@ its rustls backend. The crates this brings in, with their licenses:
 ## Components fetched at install
 
 This is not part of the release tarball and is not linked into LIAM. It is
-downloaded by `liam fetch-models` (which `install.sh` runs), or on first use,
+downloaded by `liam setup`, or by liamd on first start,
 and each file is checked first.
 
 - **snowflake-arctic-embed-m-v2.0, int8 ONNX** (Snowflake/snowflake-arctic-embed-m-v2.0):

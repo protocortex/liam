@@ -2,7 +2,7 @@
 //! Config path resolution and model construction, shared by `liamd` and `liam`.
 //!
 //! The daemon calls these at startup to build what it serves with. The CLI
-//! calls the same functions from `liam fetch-models` to download and verify
+//! calls the same functions from `liam setup` to download and verify
 //! those models ahead of time. Sharing them is the point: a fetch that
 //! resolved a cache directory or a model id differently from the
 //! daemon would report success and still leave the daemon unable to start.

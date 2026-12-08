@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The real daemon control, lock, disk probe and file copy `liam upgrade` uses.
+//! The real daemon control, lock and disk probe `liam upgrade` uses.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use sysinfo::Disks;
 
-use super::{DaemonControl, DiskSpace, FileCopier, StoreLocker};
+use super::{DaemonControl, DiskSpace, StoreLocker};
 use crate::service::launchd::{self as service, CommandRunner, SystemRunner};
 use crate::service::ServiceManager as _;
 use crate::storelock::StoreLock;
@@ -52,20 +52,6 @@ fn stop_job<R: CommandRunner>(service: &service::Launchd<R>) -> anyhow::Result<b
     Ok(true)
 }
 
-/// For a daemon the owner runs by hand: the store lock still refuses the
-/// upgrade while it runs.
-pub struct NoDaemonControl;
-
-impl DaemonControl for NoDaemonControl {
-    fn stop(&self) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-
-    fn start(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-}
-
 /// The store lock, retried while a daemon that was just stopped finishes
 /// exiting.
 pub struct SystemLocker;
@@ -99,14 +85,6 @@ impl DiskSpace for SystemDisk {
             .max_by_key(|disk| disk.mount_point().as_os_str().len())
             .map(sysinfo::Disk::available_space)
             .with_context(|| format!("could not find the volume that holds {}", path.display()))
-    }
-}
-
-pub struct StdCopier;
-
-impl FileCopier for StdCopier {
-    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-        std::fs::copy(from, to).map(drop)
     }
 }
 
@@ -145,17 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn without_daemon_control_nothing_is_stopped_and_start_succeeds() {
-        // Arrange / Act
-        let stopped = NoDaemonControl.stop().unwrap();
-        let started = NoDaemonControl.start();
-
-        // Assert
-        assert!(!stopped);
-        assert!(started.is_ok());
-    }
-
-    #[test]
     fn the_locker_retries_until_a_held_lock_is_released() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
@@ -186,20 +153,5 @@ mod tests {
         // Assert
         assert!(present.is_ok());
         assert!(missing.is_err());
-    }
-
-    #[test]
-    fn the_copier_copies_a_file() {
-        // Arrange
-        let dir = tempfile::tempdir().unwrap();
-        let from = dir.path().join("from");
-        let to = dir.path().join("to");
-        std::fs::write(&from, "data").unwrap();
-
-        // Act
-        StdCopier.copy(&from, &to).unwrap();
-
-        // Assert
-        assert_eq!(std::fs::read_to_string(&to).unwrap(), "data");
     }
 }

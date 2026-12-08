@@ -3,8 +3,6 @@
 
 #![allow(dead_code)]
 
-pub mod v011;
-
 use liam_daemon::config::{EncryptionConfig, MasterKeySource};
 use liam_daemon::event_log;
 use liam_log::dedup::BloomConfig;

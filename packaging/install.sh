@@ -6,21 +6,21 @@
 #   tar -xzf liam-vX.Y.Z-aarch64-apple-darwin-netinstall.tar.gz -C liam
 #   cd liam && ./install.sh
 #
-# Order matters here and is not arbitrary. Models are fetched BEFORE the
-# launchd job is installed, because a daemon whose weights are missing does
-# not fail visibly: launchd retries it, and a client that connects just waits.
-# Failing during an install the user is watching is the only version of that
-# failure anyone can act on.
+# The binaries are copied first, then `liam setup` does the rest: it creates
+# ~/.liam, the config and the master key, fetches the embedding model, installs
+# and starts the launchd job, and records the install receipt. Setup fetches the
+# model before it installs the job, because a daemon whose weights are missing
+# does not fail visibly: launchd retries it, and a client that connects just
+# waits. Failing during an install the user is watching is the only version of
+# that failure anyone can act on.
 #
 # Options:
 #   --prefix DIR    where the binaries go (default ~/.local/bin)
 #   --skip-models   install everything but do not download weights
-#   --no-launchd    install everything but do not register the daemon
 set -eu
 
 PREFIX="${HOME}/.local/bin"
 SKIP_MODELS=0
-NO_LAUNCHD=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -36,7 +36,6 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         --skip-models) SKIP_MODELS=1; shift ;;
-        --no-launchd)  NO_LAUNCHD=1; shift ;;
         -h|--help)
             # Prints the header block above: skip the shebang and the SPDX
             # line, strip the comment marker, stop at the first line of real
@@ -52,22 +51,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# A relative prefix has to become absolute HERE, before it reaches the plist.
-# launchd resolves a relative ProgramArguments path against WorkingDirectory,
-# which the plist pins to ~/.liam, so `--prefix bin` would install to
-# ./bin/liamd and then tell launchd to run ~/.liam/bin/liamd. With RunAtLoad
-# false there is no symptom at install time: this script prints "done", and the
-# daemon simply never spawns when a client finally connects.
+# A relative prefix has to become absolute HERE, before it reaches the install
+# receipt and the launchd job. `liam setup` records the binary folder it is
+# given, and a relative one would resolve against whatever directory later runs
+# start in, so `--prefix bin` would be remembered as a folder that does not
+# exist from anywhere else.
 case "$PREFIX" in
     /*) ;;
     *)  PREFIX="$(pwd)/${PREFIX}" ;;
 esac
 
 SRC="$(cd "$(dirname "$0")" && pwd)"
-LIAM_HOME="${HOME}/.liam"
-CONFIG="${LIAM_HOME}/liam.toml"
-PLIST_LABEL="dev.protocortex.liamd"
-PLIST="${HOME}/Library/LaunchAgents/${PLIST_LABEL}.plist"
 
 # v1 ships one target. Refusing here beats letting the user discover it from
 # a "bad CPU type in executable" three steps later.
@@ -90,9 +84,7 @@ for binary in liamd liam; do
     }
 done
 
-# `mkdir -p ~/.liam` is not tidiness: it has to exist before launchd binds the
-# socket inside it and before the job's WorkingDirectory resolves.
-mkdir -p "$LIAM_HOME/logs" "$PREFIX"
+mkdir -p "$PREFIX"
 
 # Printed resolved rather than as typed, so a relative --prefix shows where it
 # actually landed.
@@ -107,54 +99,17 @@ for binary in liamd liam; do
     xattr -d com.apple.quarantine "${PREFIX}/${binary}" 2>/dev/null || true
 done
 
-# Never clobber a config someone has edited. An upgrade that silently reset
-# model choices, retention, or the socket path would be far worse than an
-# upgrade that leaves a stale key behind.
-if [ -f "$CONFIG" ]; then
-    echo "keeping your existing ${CONFIG}"
-    echo "  (compare it against ${SRC}/liam.toml if this is an upgrade)"
-    # A v0.1 config can still set keys v0.2 refuses to load, and the model
-    # fetch below reads the config under `set -e`. This keeps a copy of the old
-    # file, drops only those keys and leaves the rest as written. It does not
-    # touch the store: `liam upgrade` does that.
-    "${PREFIX}/liam" upgrade --config-only --config "$CONFIG"
-else
-    install -m 0644 "${SRC}/liam.toml" "$CONFIG"
-    echo "wrote ${CONFIG}"
-fi
-
+# Setup keeps an existing config and key, and is safe to run on top of an
+# earlier install.
 if [ "$SKIP_MODELS" -eq 1 ]; then
-    echo "skipping model download; run '${PREFIX}/liam fetch-models --config ${CONFIG}' before starting the daemon"
+    echo "skipping the model download"
+    "${PREFIX}/liam" setup --receipt script --bin-dir "$PREFIX" --no-model
 else
-    echo "fetching models; the first run downloads the embedding model and loads it to verify it"
-    "${PREFIX}/liam" fetch-models --config "$CONFIG"
+    echo "setting up; the first run downloads the embedding model and loads it to verify it"
+    "${PREFIX}/liam" setup --receipt script --bin-dir "$PREFIX"
 fi
-
-if [ "$NO_LAUNCHD" -eq 1 ]; then
-    echo "skipping launchd registration"
-    echo "done. Start the daemon yourself with '${PREFIX}/liamd --config ${CONFIG} serve'."
-    exit 0
-fi
-
-mkdir -p "$(dirname "$PLIST")"
-# Two substitutions, most specific first. launchd expands neither `~` nor
-# environment variables inside SockPathName or ProgramArguments, so every path
-# has to be literal by the time launchd reads the file. The first expression
-# also redirects the binary path when --prefix moved it.
-sed -e "s|__HOME__/.local/bin/liamd|${PREFIX}/liamd|g" \
-    -e "s|__HOME__|${HOME}|g" \
-    "${SRC}/${PLIST_LABEL}.plist" > "$PLIST"
-
-# Reinstalling over a registered job: launchd refuses to bootstrap a label it
-# already holds, and would leave the old plist live. Booting it out first is
-# what makes this script safe to run twice. It fails when nothing is loaded,
-# which is the normal first-install case, hence `|| true`.
-launchctl bootout "gui/$(id -u)/${PLIST_LABEL}" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 echo
 echo "done. The daemon starts on demand, on the first client connection."
-echo "  socket: ${LIAM_HOME}/liamd.sock"
-echo "  log:    ${LIAM_HOME}/logs/liamd.log"
 echo
-echo "Point an MCP client at it with:  ${PREFIX}/liamd --config ${CONFIG} proxy"
+echo "Point an MCP client at it with:  ${PREFIX}/liamd proxy"

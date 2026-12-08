@@ -675,14 +675,6 @@ fn take_keys(value: &mut toml::Value, paths: &[&[&str]]) -> Vec<String> {
         .collect()
 }
 
-/// Removes every key a v0.2 config no longer accepts or uses, the ones that
-/// stop the load and the ones that are ignored, and returns their dotted names.
-pub fn strip_removed_keys(value: &mut toml::Value) -> Vec<String> {
-    let mut stripped = take_keys(value, &REMOVED_MODEL_KEYS);
-    stripped.extend(take_ignored_tuning_keys(value));
-    stripped
-}
-
 /// The warning for a removed key that is still set. Its value is never read:
 /// the key only has to load, since `deny_unknown_fields` would reject it.
 fn removed_key(value: &Option<toml::Value>, warning: &'static str) -> Option<&'static str> {
@@ -717,32 +709,6 @@ mod tests {
 
         // Assert
         assert_eq!(source, PathBuf::from("/home/ada/.liam/liam.toml"));
-    }
-
-    #[test]
-    fn stripping_removes_the_keys_that_stop_the_load_and_the_ignored_ones() {
-        // Arrange
-        let mut value: toml::Value = toml::from_str(
-            "embedding_dims = 8\n[extraction]\nprovider = \"local\"\nport = 9\n\
-             [summary]\nprovider = \"local\"\n[hosted]\nkey = 1\n",
-        )
-        .unwrap();
-
-        // Act
-        let stripped = strip_removed_keys(&mut value);
-
-        // Assert
-        assert_eq!(
-            stripped,
-            [
-                "hosted",
-                "extraction.provider",
-                "summary.provider",
-                "extraction.port"
-            ]
-        );
-        let config: Config = value.try_into().expect("the stripped file loads");
-        assert_eq!(config.embedding_dims, 8);
     }
 
     fn load_text(text: &str, home: &str) -> anyhow::Result<Config> {
