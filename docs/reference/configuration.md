@@ -2,8 +2,8 @@
 
 [Back to the docs index](../README.md)
 
-The daemon reads `liam.toml` from the working directory. Override the path with
-`LIAM_CONFIG=/path/to/file`. A missing file or key falls back to the default; an
+The daemon reads `~/.liam/liam.toml`, which `liam setup` creates. Override the path with
+`--config PATH` or `LIAM_CONFIG=/path/to/file`. A missing file or key falls back to the default; an
 unknown key fails loudly.
 
 | Key | Default | Meaning |
@@ -22,7 +22,7 @@ unknown key fails loudly.
 | `gc.run_on_start` | `false` | Sweep once at boot. |
 | `gc.max_resynth_per_tick` | `5` | Ceiling on entity pages rebuilt per maintenance tick. |
 | `embedder.provider` | `mock` | `local` for the in-process arctic ONNX model, or `mock` for tests and dev. The shipped `liam.toml` sets `local`; the built-in default is `mock`. Part of the embedder fingerprint. |
-| `embedder.model` | `Snowflake/snowflake-arctic-embed-m-v2.0` | The embedding model, and the only one: Snowflake arctic-embed-m-v2.0 as an int8 ONNX file (311 MB, Apache-2.0) on the CPU, with CLS pooling, the `query: ` prefix on queries and 512 input tokens. It is pinned to one revision and `liam fetch-models` checks its size and sha256. Its native width is 768 and `embedding_dims` (384 by default) cuts it and normalises again. Leave the key out. Any other value stops the daemon at start with a message that names it, see [ADR 0016](../adr/0016-arctic-is-the-only-embedder.md). A store built with another model is refused at start until `liam rebuild`. Part of the embedder fingerprint. |
+| `embedder.model` | `Snowflake/snowflake-arctic-embed-m-v2.0` | The embedding model, and the only one: Snowflake arctic-embed-m-v2.0 as an int8 ONNX file (311 MB, Apache-2.0) on the CPU, with CLS pooling, the `query: ` prefix on queries and 512 input tokens. It is pinned to one revision and the download checks its size and sha256. Its native width is 768 and `embedding_dims` (384 by default) cuts it and normalises again. Leave the key out. Any other value stops the daemon at start with a message that names it, see [ADR 0016](../adr/0016-arctic-is-the-only-embedder.md). A store built with another model is refused at start until `liam rebuild`. Part of the embedder fingerprint. |
 | `embedder.cache_dir` | `~/.liam/models` | Files for the embedder, each model under its own `models--Org--Name` subdirectory. |
 | `socket_path` | `~/.liam/liamd.sock` | Where `serve` listens and `proxy` connects. |
 | `max_connections` | `16` | Concurrent socket sessions. A client over the cap gets an error that names `max_connections` and is closed. `0` is treated as `1`. |
@@ -36,7 +36,7 @@ unknown key fails loudly.
 | `consolidation.probe_count` | `20` | Most probes drawn from the store to gate a run. From `1` to `1000`. |
 | `consolidation.snapshot_dir` | `<database stem>.snapshots` beside the database | Where runs keep their snapshots. `~` is expanded, and a relative path is taken from the database's directory. Must not be empty. |
 | `encryption.master_key` | unset | Where the master key lives: `keychain` (the macOS login keychain) or `file`. Unset means `keychain` on macOS and `file` elsewhere. The log is always encrypted, and there is no setting that turns it off. A plaintext log is not opened: run `liamd encrypt-log`. |
-| `encryption.key_file` | unset | The master key file for `master_key = "file"`. Unset uses `~/.liam/master.key` where `file` is the default. `~` is expanded. Only its owner may read it. Not allowed with `keychain`. |
+| `encryption.key_file` | unset | The master key file for `master_key = "file"`. Unset uses `~/.liam/liam.key` where `file` is the default. `~` is expanded. Only its owner may read it. Not allowed with `keychain`. |
 | `deletion.deadline_days` | `30` | Days a delete job has before it is reported as overdue. At least `1`. |
 | `deletion.secure_delete` | `true` | Zero the database pages a delete frees. |
 | `admin.producers` | empty | Producers that may call the `delete` and `consolidate` tools. Empty refuses everyone. |

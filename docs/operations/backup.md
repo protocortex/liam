@@ -31,11 +31,13 @@ the log without the key restores nothing.
 
 ## Where the key lives
 
-- macOS: the login keychain, item `liam` / `log-master-key`. The first start
-  makes it. If the keychain is locked, `liamd` stops at once and tells you to
-  unlock it. It does not retry.
-- Elsewhere: the file `~/.liam/master.key`, or the file `encryption.key_file`
-  names. The first start makes it with mode 0600.
+- macOS: the login keychain, item `liam` / `log-master-key`. `liam setup`
+  makes it through `/usr/bin/security`. If the keychain is locked, `liamd`
+  stops and tells you why. It does not retry.
+- Elsewhere, or when `liam setup` falls back to a file: `~/.liam/liam.key`, or
+  the file `encryption.key_file` names, with mode 0600.
+
+`liam key move --to file` or `--to keychain` moves the key between the two.
 
 The key is made once and never replaced. If a log already has a key registry
 and the key is missing, `liamd` stops and does not make a new key, because a

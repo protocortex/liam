@@ -47,7 +47,7 @@ below.
 | Page | What it covers |
 |---|---|
 | [Garbage collection](operations/garbage-collection.md) | How a sweep is logged and what it blocks. |
-| [Upgrading from v0.1](operations/upgrading.md) | `liam upgrade`, the plaintext backup, rerunning it and recovering. |
+| [Upgrading](operations/upgrading.md) | `liam upgrade`, `brew upgrade liam`, uninstalling, and moving on from v0.1. |
 | [Backing up the key](operations/backup.md) | Exporting the master key and why losing it loses the data. |
 | [Deleting a subject](operations/deleting-a-subject.md) | Encryption, `liamd delete`, its limits, and the log archive. |
 | [Metrics and alerts](operations/metrics-and-alerts.md) | The `metrics` tool, every metric, and the alert rules. |

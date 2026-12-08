@@ -20,9 +20,37 @@ All notable changes to LIAM are recorded here. The format follows
   See [Degraded replies](docs/reference/tools.md#degraded-replies).
 - Summaries are written again and are on by default (`summary.enabled = true`). Each one is the sentence of its
   cluster nearest the cluster's centroid, so no model writes them and none is called. See [Summaries](docs/concepts/summaries.md).
-- `liam upgrade` moves a v0.1 store to v0.2. It backs up the store and config to `~/.liam/backup-v0.1/`, drops the
-  removed config keys, seals the plaintext log and rebuilds the database on arctic. `liamd` refuses to start on a
-  log that holds v0.1 plaintext and names `liam upgrade`. See [Upgrading from v0.1](docs/operations/upgrading.md).
+- `liam setup` makes liam ready to use. It creates `~/.liam`, the config and the master key, downloads the arctic
+  model, installs and starts the launchd job, waits until the daemon answers, and adds the Claude Code plugin when
+  `claude` is installed. It is safe to rerun and undoes what it created if a step fails. `liamd proxy` and the
+  `liam` commands `stats`, `rebuild`, `consolidate` and `key` run a shorter setup automatically when liam is not set up. It creates the folder, config, key and launchd job only, fetches no model, installs no plugin, and runs only with the default config path. `liam setup` adds the model and the plugin, and manages `~/.liam/liam.toml` only.
+  See [Install](docs/getting-started/install.md).
+- `liam uninstall` removes the launchd job, the plugin, the binaries a script install put down and what liam
+  generated under `~/.liam`. It keeps your data, `liam.toml` and the key, and asks whether to purge (default No, and
+  No without a terminal). `liam uninstall --purge` deletes the data, the key and `~/.liam` with no question. On
+  Homebrew, run `brew uninstall liam` afterwards to remove the binaries.
+  See [Upgrading and uninstalling](docs/operations/upgrading.md#uninstalling).
+- `liam upgrade` finds the latest release, asks, downloads it, checks it against `SHA256SUMS`, swaps the binaries,
+  migrates the store and restarts the job. It rolls back the binaries and the store if a step fails. On a Homebrew
+  install it leaves the binaries to `brew upgrade liam`. The checksum protects against a corrupt download, not
+  against a compromised release.
+- `liam key move --to file|keychain` moves the master key between the key file and the login keychain, points
+  `liam.toml` at the new place and removes the old copy.
+- A Claude Code plugin, installed with `/plugin marketplace add protocortex/liam` and then
+  `/plugin install liam@protocortex`. It runs
+  `liamd proxy` and carries server instructions that say when to call `recall` and `remember`.
+- `install.sh` is published with each release, so
+  `curl -fsSL https://github.com/protocortex/liam/releases/latest/download/install.sh | sh` installs liam. It
+  downloads the release, checks it, places the binaries and runs `liam setup`. `--skip-models` passes `--no-model`
+  to setup.
+- One folder holds the state: `~/.liam` has `liam.toml`, `liamd.sock`, `liam.key` (file source only),
+  `setup.lock`, `install.toml` and the folders `data/`, `models/` and `logs/`. With no `--config` and no
+  `LIAM_CONFIG`, liam reads `~/.liam/liam.toml`.
+- `liam doctor` and the setup check now pass only when the daemon answers an MCP `initialize` and `ping` over its
+  socket. `daemon: ready` means that, not just that a process exists.
+- `liamd` starts before the arctic model is downloaded. `recall` is keyword-only until the download ends, then
+  `liamd` loads the model and embeds what it stored in the meantime. `liam doctor` warns while the model is
+  missing.
 - `liam doctor` checks the store, the key, the config and the daemon, and writes nothing to the store.
 - Closed log partitions are archived by default, under `[archive]`.
 - Extraction runs its rules pass with no model, so turning it on (`extraction.enabled = true`, off by default)
@@ -33,10 +61,12 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- The Keychain item is now read, written and removed through `/usr/bin/security`, so neither `liamd` nor `liam`
+  triggers a password prompt, on first install or after an update. The `security-framework` calls are gone.
 - **Breaking:** the event log is encrypted by default. The first start makes the master key (in the macOS
-  login keychain, or in `~/.liam/master.key` where there is no keychain) and never replaces it. There is no
+  login keychain, or in `~/.liam/liam.key` where there is no keychain) and never replaces it. There is no
   setting that turns encryption off, and an unset `[encryption]` section now means the platform default
-  instead of a plaintext log. `liamd` refuses a log that already holds plaintext records from v0.1 and names `liam upgrade`, which
+  instead of a plaintext log. `liamd` refuses a log that already holds plaintext records and points to `liamd encrypt-log`, which
   seals it. A locked keychain stops the start at once
   with the fix named and no retry. `liamd encrypt-log` no longer needs `[encryption]`. Back the key up with
   `liam key export`. See [Backing up the key](docs/operations/backup.md).
@@ -49,7 +79,7 @@ All notable changes to LIAM are recorded here. The format follows
   - Summaries are no longer written by a model. See Added for the sentence writer that replaces it.
   - `liam devices` is removed, because nothing chooses a device any more: the embedder runs on the CPU. The
     `docs/reference/devices.md` page is gone with it.
-  - `liam fetch-models` fetches the arctic embedder only.
+  - `liam setup` downloads the arctic embedder, the only model.
   - `~/.liam/models` may hold the folder `models--Qwen--Qwen2.5-1.5B-Instruct-GGUF`, the old generation model.
     LIAM no longer reads it, and you may delete it. The same goes for the GGUF file of the old extraction model.
     Keep the embedder's own folder. LIAM deletes nothing itself.
@@ -107,8 +137,7 @@ All notable changes to LIAM are recorded here. The format follows
   any label is stored", instead of the raw
   `failed to deserialize parameters` text. What the tools accept is unchanged.
 - `liamd` now logs one info line before it downloads a model that is not in the cache, naming the model, the
-  directory and, where known, the size, and pointing to `liam fetch-models` (`liam fetch-models` itself leaves
-  that hint out). It checks for the files the model loads, in `HF_HOME` when that is set, so a download that was
+  directory and, where known, the size, and pointing to `liam setup`. It checks for the files the model loads, in `HF_HOME` when that is set, so a download that was
   interrupted gets the notice again. Nothing is logged when the files are already there.
 - A clean shutdown no longer waits up to 3 seconds and logs `compaction was still queued at exit`. Closed
   segments that were not compacted yet stay as WAL files, and the next start compacts them. A compaction that
@@ -156,8 +185,8 @@ All notable changes to LIAM are recorded here. The format follows
 
 - **Breaking:** the local generation model (Qwen2.5 1.5B on llama.cpp) and llama.cpp itself. See the entry in
   Changed and [ADR 0019](docs/adr/0019-remove-the-local-generation-model.md).
-- **Breaking:** the `llama-server` extraction sidecar, its GGUF model and its config keys. `liam fetch-models`
-  fetches the arctic embedder only. Keys that chose a model stop the config load and name every such key. The
+- **Breaking:** the `llama-server` extraction sidecar, its GGUF model and its config keys. `liam setup`
+  downloads the arctic embedder only. Keys that chose a model stop the config load and name every such key. The
   old extraction tuning keys load with one warning. See [ADR 0020](docs/adr/0020-arctic-is-the-only-model.md).
 - **Breaking:** the `ask` tool and the `synthesis_unavailable` degraded reason are removed. Use `recall`. See
   [ADR 0017](docs/adr/0017-remove-the-ask-tool.md).
@@ -191,15 +220,14 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Upgrading
 
-- An existing store is refused at its first start on this version until you run `liam rebuild
-  --database PATH` with `liamd` stopped. Stores written before the event log have no log, so
-  `liamd` first copies their rows into a new one, then refuses the start and names the rebuild
-  command. The copy and the rebuild both read every row, so a large store takes a while: the
-  rebuild re-embeds every live node with the configured embedder.
-- The embedder fingerprint check refuses a store built with another embedder or width at start, because the
-  embedder is now arctic at 384 dimensions (`embedding_dims`). `liam upgrade` runs the rebuild for a v0.1 store.
-  See [Upgrading from v0.1](docs/operations/upgrading.md). You can also run `liam rebuild --database PATH` with
-  `liamd` stopped.
+- There is no automatic migration from v0.1. v0.2 does not keep compatibility with v0.1 stores, configs or paths.
+  To move on, export what you need from v0.1, then remove v0.1 by hand: run
+  `launchctl bootout gui/$(id -u)/dev.protocortex.liamd`, delete
+  `~/Library/LaunchAgents/dev.protocortex.liamd.plist`, delete the `liam` and `liamd` binaries (`brew uninstall liam`
+  or the files in `~/.local/bin`) and delete `~/.liam`. Then install v0.2 and run `liam setup`. Later upgrades use
+  `liam upgrade`. See [Upgrading and uninstalling](docs/operations/upgrading.md#moving-on-from-v01).
+- A store built with another embedder or width is refused at start, because the embedder is now arctic at 384
+  dimensions (`embedding_dims`). Run `liam rebuild --database PATH` with `liamd` stopped.
 - The event schema is now version 7.
 - Do not delete `<database>.embedder.json` to get past the refusal. The old vectors would stay
   mixed with the new ones.

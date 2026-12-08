@@ -2,9 +2,30 @@
 
 [Back to the docs index](../README.md)
 
+After [Install](install.md), `liam setup` has started the daemon as a launchd
+job and your MCP client can connect. From a clone of this repo you can also run
+the binary directly:
+
 ```sh
 cargo run -p liam-daemon         # builds and runs the `liamd` binary
 ```
+
+## Connect an agent
+
+In Claude Code, add the marketplace and install the plugin:
+
+```text
+/plugin marketplace add protocortex/liam
+/plugin install liam@protocortex
+```
+
+`liam setup` runs these for you when `claude` is installed. The plugin points
+Claude Code at `liamd proxy` and adds short instructions on when to call
+`recall` and `remember`. For any other MCP client, add the proxy by hand as
+shown under [One daemon, many agents](#one-daemon-many-agents). That JSON is
+the fallback for clients without a plugin.
+
+## The modes of `liamd`
 
 `liamd` has three modes. Running it with no subcommand is the original one, so
 existing MCP client configs keep working unchanged.
@@ -23,13 +44,14 @@ Running `liamd` per client gives each one its own process, and only one of them
 can hold the database: the others fail to start on the store lock. Use the daemon
 instead when more than one agent needs the same memory.
 
-Start it once:
+`liam setup` installs the daemon as a launchd job, so it is already
+available. To run it yourself, for example from a clone, start it once:
 
 ```sh
 liamd serve
 ```
 
-Then point every MCP client at the proxy rather than at `liamd` directly:
+Point every MCP client at the proxy rather than at `liamd` directly:
 
 ```json
 { "command": "liamd", "args": ["proxy"] }
@@ -40,9 +62,9 @@ bytes untouched and the daemon reads the name from the client's own MCP
 handshake. Map those names to stable producer ids in `[producers.clients]`, and
 every fact records who wrote it.
 
-On macOS, launchd can own the socket and start the daemon on the first
-connection, so nothing has to run `liamd serve` by hand. See
-`packaging/dev.protocortex.liamd.plist` for the job and its install steps.
+The launchd job `dev.protocortex.liamd` owns the socket and starts the daemon
+on the first connection, so nothing has to run `liamd serve` by hand. If liam
+is not set up yet, `liamd proxy` runs a shorter setup first, then connects. That setup creates the folder, the config, the key and the launchd job, but fetches no model and installs no plugin, and it runs only with the default config path. Run `liam setup` to add the model and the plugin.
 
 ## The socket
 
@@ -54,8 +76,10 @@ already listening, and replaces the socket only when it is stale.
 
 ## Where LIAM keeps its files
 
-The state lives under `~/.liam`: the database, the event log, the socket and the
-model cache. The event log is encrypted, but the database is not, so
+The state lives under `~/.liam`: `liam.toml`, the socket `liamd.sock`,
+`liam.key` (only when the key lives in a file), `setup.lock`, `install.toml`,
+and the folders `data/` (the database and the event log), `models/` and
+`logs/`. See [Install](install.md#what-lives-in-liam) for each one. The event log is encrypted, but the database is not, so
 `liamd` and the `liam` command set the process umask to 077 as their first step,
 and create their directories as owner-only (0700) and their files as owner-only
 (0600) whatever the umask was. That includes the database, which the store
@@ -95,24 +119,37 @@ that names the path it looked for. Pass `--config <path>` or set `LIAM_CONFIG`.
 The tools a client sees, with their fields, are listed in
 [Tools](../reference/tools.md).
 
-The shipped `liam.toml` uses the local embedder (`Snowflake/snowflake-arctic-embed-m-v2.0` as an int8 ONNX model on the CPU, cut to
-384 dimensions; it is the only embedder). With
-`provider = "mock"` the embedder is a hash-derived placeholder, so retrieval
-leans on full-text and graph signals; that is for tests and dev.
+## The model and recall
 
-## Try it with a real embedder
+The shipped `liam.toml` uses the local embedder: `Snowflake/snowflake-arctic-embed-m-v2.0`
+as an int8 ONNX model on the CPU, cut to 384 dimensions. It is the only
+embedder. `liamd` starts
+before the model is downloaded. Until the download finishes, `recall` is
+keyword-only. When the model is loaded, `liamd` switches to vector recall and
+embeds the memories it stored in the meantime. To fetch the model without
+starting the daemon, run `liam setup`. See the
+[Configuration table](../reference/configuration.md) for the rest of the keys.
+With `provider = "mock"` the embedder is a hash-derived placeholder, so recall
+leans on full-text and graph signals. Use it for tests and dev only.
 
-From your clone of this repo, build, switch the config to the `local`
-provider if it is not already, then start the daemon as described under
-[One daemon, many agents](#one-daemon-many-agents):
+## Check that it works
 
 ```sh
-cargo build -p liam-daemon
+liam doctor
 ```
 
-Set `embedder.provider = "local"` in `liam.toml`; the first start downloads the model, or run `liam fetch-models` first (see the [Configuration table](../reference/configuration.md)
-for the rest of the keys). Run `liamd` as shown above, then call
-`recall` from your MCP client. The vector channel now carries real semantic
-similarity instead of the mock embedder's hash-derived placeholder, so
-results ranked mainly by meaning (not just shared words) start showing up
-alongside the full-text and graph signals `recall` always blends in.
+`liam doctor` checks that the config loads, the store opens, the key is
+reachable and the log decrypts. It also asks the daemon over its socket. The
+line `daemon: ready` means the daemon opened its store and answered an MCP
+`initialize` and `ping` over the socket. A daemon that is only running, but
+has not opened its store, fails the check.
+
+While the model is missing or downloading, `liam doctor` prints a warning named
+`arctic`. It is a warning, not a failure: the daemon serves keyword recall
+until the download ends.
+
+## Remove liam
+
+`liam uninstall` removes the job and the generated files and keeps your data
+and key. `liam uninstall --purge` removes everything. Uninstall refuses a `HOME` that is not your real home folder. It still removes the launchd job, and with `--purge` the key, when `~/.liam` is already missing. See
+[Upgrading](../operations/upgrading.md#uninstalling).
