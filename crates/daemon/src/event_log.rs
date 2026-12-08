@@ -24,8 +24,8 @@ use crate::config::{EncryptionConfig, MasterKeySource};
 use crate::storelock::StoreLock;
 
 /// Where the keychain keeps the master key.
-const KEYCHAIN_SERVICE: &str = "liam";
-const KEYCHAIN_ACCOUNT: &str = "log-master-key";
+pub(crate) const KEYCHAIN_SERVICE: &str = "liam";
+pub(crate) const KEYCHAIN_ACCOUNT: &str = "log-master-key";
 /// The key file used when the platform default is a file and none is named.
 const DEFAULT_KEY_FILE: &str = "~/.liam/liam.key";
 
@@ -405,12 +405,7 @@ pub fn move_master_key(
     tracing::info!(step = "read", "moving the master key");
     let master = master_key(encryption, keychain, true)?;
     tracing::info!(step = "check", "checking the key against the registry");
-    KeyRegistry::open(store.log_dir, Arc::clone(&master)).with_context(|| {
-        format!(
-            "the master key does not open the key registry in {}",
-            store.log_dir.display()
-        )
-    })?;
+    check_master_key(store.log_dir, Arc::clone(&master))?;
     tracing::info!(step = "write", "writing the new copy of the master key");
     write_new_key_copy(master.as_ref(), keychain, target)?;
     tracing::info!(step = "config", "pointing liam.toml at the new copy");
@@ -432,6 +427,20 @@ pub fn move_master_key(
     )
 }
 
+/// Checks `master` against the fingerprint in the key registry of `log_dir`.
+pub(crate) fn check_master_key(
+    log_dir: &Path,
+    master: Arc<dyn MasterKeyProvider>,
+) -> anyhow::Result<()> {
+    KeyRegistry::open(log_dir, master).with_context(|| {
+        format!(
+            "the master key does not open the key registry in {}",
+            log_dir.display()
+        )
+    })?;
+    Ok(())
+}
+
 impl MoveTarget {
     fn source(&self) -> MasterKeySource {
         match self {
@@ -442,7 +451,7 @@ impl MoveTarget {
 }
 
 impl MasterKeySource {
-    fn describe(self) -> &'static str {
+    pub(crate) fn describe(self) -> &'static str {
         match self {
             Self::File => "key file",
             Self::Keychain => "keychain",

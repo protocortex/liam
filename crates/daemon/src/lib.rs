@@ -41,6 +41,7 @@ pub mod recall;
 pub mod receipt;
 pub mod retrieval_eval;
 pub mod service;
+pub mod setup;
 pub mod state_dir;
 pub mod store_open;
 pub mod storelock;

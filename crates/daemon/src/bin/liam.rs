@@ -15,12 +15,13 @@
 //! config or model paths. See `lib.rs` for why that matters.
 
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use async_trait::async_trait;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use liam_log::crypto::KeychainItems;
 use liam_log::wal::{WalConfig, MANIFEST_NAME, PARQUET_EXTENSION, SEGMENT_EXTENSION};
 use liam_log::LogWriter;
@@ -29,16 +30,19 @@ use liam_store::{
     RebuildMode, RebuildReport, SharedLog,
 };
 
-use liam_daemon::config::{resolve_config_source, Config};
+use liam_daemon::config::{resolve_config_source, Config, MasterKeySource};
 use liam_daemon::consolidation::manifest::RunOutcome;
 use liam_daemon::consolidation::offline::{print_status, run_offline};
 use liam_daemon::doctor::{self, DaemonCheck};
 use liam_daemon::embedder_fingerprint::{self, EmbedderFingerprint};
 use liam_daemon::event_log;
-use liam_daemon::models::{self, StoreEmbedder};
+use liam_daemon::models::{self, EmbedderLoader, StoreEmbedder};
+use liam_daemon::receipt::InstallMethod;
 use liam_daemon::retrieval_eval::{
     run_embedder_bench, run_retrieval_eval, BenchReport, EvalReport,
 };
+use liam_daemon::service::launchd::SystemRunner;
+use liam_daemon::setup::{self, ProbeReadiness, SetupEnv, SetupOptions, SetupReport, LOCK_WAIT};
 use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
 use liam_daemon::telemetry;
@@ -93,6 +97,30 @@ enum Command {
     /// Check that the config loads, the store opens, the key is reachable, the
     /// log decrypts and the daemon answers.
     Doctor,
+    /// Make liam ready to use: create ~/.liam, the config and the master key,
+    /// fetch the embedding model, and install and start the launchd job. Safe
+    /// to rerun, and undoes what it created if a step fails.
+    Setup(SetupArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct SetupArgs {
+    /// Skip the embedding model download.
+    #[arg(long)]
+    no_model: bool,
+
+    /// Record how liam was installed instead of detecting it. Used by install.sh.
+    #[arg(long, value_enum, requires = "bin_dir")]
+    receipt: Option<ReceiptKind>,
+
+    /// The folder the liam binaries were installed to, for `--receipt`.
+    #[arg(long, value_name = "DIR", requires = "receipt")]
+    bin_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ReceiptKind {
+    Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -229,6 +257,14 @@ struct RebuildArgs {
     force: bool,
 }
 
+/// Whether `command` loads the config before it runs.
+fn needs_config(command: &Command) -> bool {
+    !matches!(
+        command,
+        Command::Upgrade(_) | Command::Doctor | Command::Setup(_)
+    )
+}
+
 fn main() -> anyhow::Result<()> {
     // Before any thread starts: the mask is process-wide, and it keeps what
     // `rebuild` and `fetch-models` create owner-only from the first byte.
@@ -242,12 +278,15 @@ fn main() -> anyhow::Result<()> {
     // Without a subscriber the store's own warnings, such as why a node could
     // not be embedded, are dropped.
     telemetry::init("warn");
-    // These two read the config themselves: an old config that no longer loads
-    // is what they exist to fix or report.
-    match &cli.command {
-        Command::Upgrade(args) => return upgrade(args, &config_path),
-        Command::Doctor => return doctor(&config_path),
-        _ => {}
+    // These read the config themselves, or make it: an old config that no
+    // longer loads is what upgrade and doctor exist to fix or report.
+    if !needs_config(&cli.command) {
+        return match &cli.command {
+            Command::Upgrade(args) => upgrade(args, &config_path),
+            Command::Doctor => doctor(&config_path),
+            Command::Setup(args) => setup(args, &config_path),
+            _ => unreachable!("needs_config named every other command"),
+        };
     }
     let config = Config::load(&config_path)?;
 
@@ -293,7 +332,9 @@ fn main() -> anyhow::Result<()> {
             &event_log::system_keychain(),
             &mut std::io::stdout(),
         ),
-        Command::Upgrade(_) | Command::Doctor => unreachable!("handled before the config loads"),
+        Command::Upgrade(_) | Command::Doctor | Command::Setup(_) => {
+            unreachable!("handled before the config loads")
+        }
         Command::Eval(EvalArgs {
             command: EvalCommand::Retrieval(args),
         }) => {
@@ -404,6 +445,105 @@ fn upgrade(args: &UpgradeArgs, config_path: &Path) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(upgrade::run(&options, &env, &mut std::io::stdout()))?;
     Ok(())
+}
+
+/// The setup options a `liam setup` invocation asks for. A person ran it, so
+/// a Keychain failure may fall back to the key file.
+/// launchd expands nothing, so a relative `--bin-dir` is refused.
+fn setup_options(args: &SetupArgs) -> anyhow::Result<SetupOptions> {
+    if let Some(dir) = &args.bin_dir {
+        anyhow::ensure!(
+            dir.is_absolute(),
+            "--bin-dir must be an absolute path, got {}",
+            dir.display()
+        );
+    }
+    Ok(SetupOptions {
+        fetch_model: !args.no_model,
+        explicit: true,
+        key_source: MasterKeySource::Keychain,
+        receipt: match (&args.receipt, &args.bin_dir) {
+            (Some(ReceiptKind::Script), Some(dir)) => Some((InstallMethod::Script, dir.clone())),
+            _ => None,
+        },
+    })
+}
+
+/// Setup manages `~/.liam/liam.toml` only, so a config named elsewhere is refused.
+fn ensure_default_config(config_path: &Path, home: &Path) -> anyhow::Result<()> {
+    let default = resolve_config_source(None, None, &home.to_string_lossy());
+    anyhow::ensure!(
+        config_path == default,
+        "liam setup only manages {}, but the config is {}; drop --config and LIAM_CONFIG",
+        default.display(),
+        config_path.display()
+    );
+    Ok(())
+}
+
+/// Loads the arctic embedder from the config setup has just written, since the
+/// config does not exist when the environment is built.
+struct SetupLoader {
+    config_path: PathBuf,
+}
+
+impl EmbedderLoader for SetupLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn liam_model::Embedder>> {
+        let config = Config::load(&self.config_path)?;
+        models::ArcticLoader::from_config(&config)?.load()
+    }
+}
+
+/// Runs `liam setup` against the real home, Keychain and launchd.
+fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    ensure_default_config(config_path, &home)?;
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .context("could not find the path of this liam binary")?;
+    let uid = std::fs::metadata(&home)
+        .with_context(|| format!("could not read {}", home.display()))?
+        .uid();
+    let service = liam_daemon::service::launchd::Launchd::new(
+        SystemRunner,
+        format!("gui/{uid}"),
+        home.join("Library/LaunchAgents"),
+    );
+    let loader = SetupLoader {
+        config_path: config_path.to_path_buf(),
+    };
+    let out = Mutex::new(std::io::stdout());
+    let env = SetupEnv {
+        home: &home,
+        exe: &exe,
+        version: env!("CARGO_PKG_VERSION"),
+        service: &service,
+        keychain: &event_log::system_keychain(),
+        loader: &loader,
+        readiness: &ProbeReadiness,
+        model_cached: &models::arctic_files_cached,
+        out: &out,
+        lock_wait: LOCK_WAIT,
+    };
+    match setup::setup(&env, &setup_options(args)?) {
+        Ok(report) => {
+            println!("{}", setup_summary(&report));
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// One line saying what setup created, or that nothing was left to do.
+fn setup_summary(report: &SetupReport) -> String {
+    if report.created.is_empty() {
+        return "liam is already set up".to_owned();
+    }
+    let steps: Vec<String> = report.created.iter().map(ToString::to_string).collect();
+    format!("liam is set up; created: {}", steps.join(", "))
 }
 
 /// Runs `liam doctor`. Exits non zero when a check fails.
@@ -1054,6 +1194,181 @@ mod tests {
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("arguments must parse")
+    }
+
+    #[test]
+    fn setup_parses_with_no_options() {
+        // Arrange / Act
+        let cli = parse(&["liam", "setup"]);
+
+        // Assert
+        assert_eq!(
+            cli.command,
+            Command::Setup(SetupArgs {
+                no_model: false,
+                receipt: None,
+                bin_dir: None
+            })
+        );
+    }
+
+    #[test]
+    fn setup_parses_no_model() {
+        // Arrange / Act
+        let cli = parse(&["liam", "setup", "--no-model"]);
+
+        // Assert
+        let Command::Setup(args) = cli.command else {
+            panic!("expected setup");
+        };
+        assert!(args.no_model);
+    }
+
+    #[test]
+    fn setup_parses_a_script_receipt_with_its_bin_dir() {
+        // Arrange / Act
+        let cli = parse(&["liam", "setup", "--receipt", "script", "--bin-dir", "/x"]);
+
+        // Assert
+        let Command::Setup(args) = cli.command else {
+            panic!("expected setup");
+        };
+        assert_eq!(args.receipt, Some(ReceiptKind::Script));
+        assert_eq!(args.bin_dir, Some(PathBuf::from("/x")));
+    }
+
+    #[test]
+    fn setup_rejects_a_bin_dir_without_a_receipt() {
+        // Arrange / Act
+        let result = Cli::try_parse_from(["liam", "setup", "--bin-dir", "/x"]);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn setup_rejects_a_receipt_without_a_bin_dir() {
+        // Arrange / Act
+        let result = Cli::try_parse_from(["liam", "setup", "--receipt", "script"]);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn setup_rejects_a_receipt_other_than_script() {
+        // Arrange / Act
+        let result =
+            Cli::try_parse_from(["liam", "setup", "--receipt", "homebrew", "--bin-dir", "/x"]);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn setup_runs_before_the_config_loads() {
+        // Arrange
+        let setup = parse(&["liam", "setup"]).command;
+        let fetch = parse(&["liam", "fetch-models"]).command;
+
+        // Act / Assert
+        assert!(!needs_config(&setup));
+        assert!(needs_config(&fetch));
+    }
+
+    #[test]
+    fn setup_options_default_to_an_explicit_run_that_fetches_the_model() {
+        // Arrange
+        let args = SetupArgs {
+            no_model: false,
+            receipt: None,
+            bin_dir: None,
+        };
+
+        // Act
+        let options = setup_options(&args).unwrap();
+
+        // Assert
+        assert!(options.fetch_model);
+        assert!(options.explicit);
+        assert!(options.receipt.is_none());
+    }
+
+    #[test]
+    fn setup_options_skip_the_model_with_no_model() {
+        // Arrange
+        let args = SetupArgs {
+            no_model: true,
+            receipt: None,
+            bin_dir: None,
+        };
+
+        // Act
+        let options = setup_options(&args).unwrap();
+
+        // Assert
+        assert!(!options.fetch_model);
+    }
+
+    #[test]
+    fn setup_options_carry_a_script_receipt() {
+        // Arrange
+        let args = SetupArgs {
+            no_model: false,
+            receipt: Some(ReceiptKind::Script),
+            bin_dir: Some(PathBuf::from("/x")),
+        };
+
+        // Act
+        let options = setup_options(&args).unwrap();
+
+        // Assert
+        assert_eq!(
+            options.receipt,
+            Some((InstallMethod::Script, PathBuf::from("/x")))
+        );
+    }
+
+    #[test]
+    fn setup_options_refuse_a_relative_bin_dir() {
+        // Arrange
+        let args = SetupArgs {
+            no_model: false,
+            receipt: Some(ReceiptKind::Script),
+            bin_dir: Some(PathBuf::from("bin")),
+        };
+
+        // Act
+        let error = setup_options(&args).unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("absolute"), "{error}");
+    }
+
+    #[test]
+    fn setup_accepts_the_default_config_and_refuses_another() {
+        // Arrange
+        let home = Path::new("/home/me");
+
+        // Act
+        let default = ensure_default_config(Path::new("/home/me/.liam/liam.toml"), home);
+        let other = ensure_default_config(Path::new("/elsewhere/liam.toml"), home);
+
+        // Assert
+        assert!(default.is_ok());
+        let message = other
+            .expect_err("another config must be refused")
+            .to_string();
+        assert!(message.contains("/home/me/.liam/liam.toml"), "{message}");
+    }
+
+    #[test]
+    fn setup_summary_says_when_nothing_was_left_to_do() {
+        // Arrange / Act
+        let text = setup_summary(&SetupReport::default());
+
+        // Assert
+        assert_eq!(text, "liam is already set up");
     }
 
     #[test]
