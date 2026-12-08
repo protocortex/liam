@@ -567,7 +567,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test -p liam-log --lib -- --ignored --exact \
-            crypto::master::tests::the_system_keychain_stores_and_removes_an_item \
+            crypto::security_tool::tests::the_real_security_tool_stores_and_removes_an_item \
             --nocapture 2>&1 | tee keychain.log
           grep -q ' 1 passed' keychain.log
       - name: Upgrade under the real launchd and keychain

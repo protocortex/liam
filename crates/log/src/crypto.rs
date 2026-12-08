@@ -19,11 +19,11 @@ use zeroize::Zeroizing;
 
 mod master;
 mod registry;
+#[cfg(unix)]
+mod security_tool;
 
 #[cfg(not(target_os = "macos"))]
 pub use master::NoKeychain;
-#[cfg(target_os = "macos")]
-pub use master::SystemKeychain;
 pub use master::{
     write_recovery_file, FileMaster, KeychainItems, KeychainMaster, MasterKeyProvider,
     MemoryKeychain, Wrapped,
@@ -31,6 +31,8 @@ pub use master::{
 #[cfg(any(test, feature = "test-support"))]
 pub use master::{LockedKeychain, TestMaster};
 pub use registry::{KeyLookup, KeyMaterial, KeyRegistry, KeyState, REGISTRY_FILE};
+#[cfg(unix)]
+pub use security_tool::{SecurityToolKeychain, DEFAULT_TIMEOUT, SECURITY_TOOL};
 
 /// Bytes in a data key, a dedup key, and a master key.
 pub const KEY_LEN: usize = 32;

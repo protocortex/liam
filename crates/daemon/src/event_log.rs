@@ -39,7 +39,10 @@ pub fn open_writer(log_dir: &Path, wal: WalConfig) -> anyhow::Result<WalWriter<S
 pub fn system_keychain() -> Arc<dyn KeychainItems> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(liam_log::crypto::SystemKeychain)
+        Arc::new(liam_log::crypto::SecurityToolKeychain::new(
+            liam_log::crypto::SECURITY_TOOL.into(),
+            liam_log::crypto::DEFAULT_TIMEOUT,
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {

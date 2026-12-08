@@ -1998,7 +1998,6 @@ dependencies = [
  "object_store",
  "parquet",
  "postcard",
- "security-framework",
  "serde",
  "sha2",
  "tempfile",
