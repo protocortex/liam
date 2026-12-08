@@ -11,6 +11,7 @@ use liam_daemon::doctor::{run, DaemonCheck, Report};
 use liam_daemon::encrypt_log::encrypt_log;
 use liam_log::crypto::{KeychainItems, LockedKeychain, MemoryKeychain};
 use support::v011::V011Store;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
 const KEYCHAIN_SOURCE: &str = "[encryption]\nmaster_key = \"keychain\"\n";
@@ -121,20 +122,82 @@ async fn a_missing_store_is_reported_as_new_not_created() {
     assert!(!store.log_dir.exists());
 }
 
+/// A listener that accepts connections and holds them without ever answering.
+fn silent_listener(socket: &Path) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    })
+}
+
+/// A listener that answers every request that carries an id with an empty
+/// result, which is all the health probe's handshake needs.
+fn ready_listener(socket: &Path) -> tokio::task::JoinHandle<()> {
+    let listener = UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if let Some(id) = request.get("id") {
+                        let reply = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}});
+                        let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+                    }
+                }
+            });
+        }
+    })
+}
+
 #[tokio::test]
-async fn the_daemon_check_fails_without_a_socket_and_passes_with_a_listener() {
+async fn the_daemon_check_fails_without_a_socket() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let store = V011Store::build(dir.path(), 0, "").await;
-    let without = run(&store.config_path, &memory_keychain(), DaemonCheck::Probe).await;
-    let _listener = UnixListener::bind(dir.path().join("liamd.sock")).unwrap();
 
     // Act
-    let with = run(&store.config_path, &memory_keychain(), DaemonCheck::Probe).await;
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Probe).await;
 
     // Assert
-    assert_eq!(failed(&without), ["daemon"]);
-    assert!(with.passed(), "{}", with.render());
+    assert_eq!(failed(&report), ["daemon"]);
+}
+
+#[tokio::test]
+async fn the_daemon_check_fails_against_a_listener_that_never_answers() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let store = V011Store::build(dir.path(), 0, "").await;
+    let _listener = silent_listener(&dir.path().join("liamd.sock"));
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Probe).await;
+
+    // Assert
+    assert_eq!(failed(&report), ["daemon"], "{}", report.render());
+}
+
+#[tokio::test]
+async fn the_daemon_check_reports_ready_against_a_server_that_answers() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let store = V011Store::build(dir.path(), 0, "").await;
+    let _listener = ready_listener(&dir.path().join("liamd.sock"));
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Probe).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    assert!(
+        report.render().contains("daemon: ready"),
+        "{}",
+        report.render()
+    );
 }
 
 #[tokio::test]

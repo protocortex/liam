@@ -574,7 +574,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p liam-daemon --test upgrade_system -- --ignored --exact \
+          cargo test -p liam-daemon --test lifecycle_system -- --ignored --exact \
             an_upgrade_restarts_the_launchd_job_and_the_daemon_reads_the_key_it_made \
-            --nocapture 2>&1 | tee upgrade-system.log
-          grep -q ' 1 passed' upgrade-system.log
+            --nocapture 2>&1 | tee lifecycle-system.log
+          grep -q ' 1 passed' lifecycle-system.log
