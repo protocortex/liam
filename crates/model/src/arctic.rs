@@ -50,7 +50,7 @@ pub struct ArcticEmbedder {
 impl ArcticEmbedder {
     /// Load the model into `cache_dir`, producing vectors `dims` wide.
     pub fn load(dims: usize, cache_dir: &str, caller: NoticeCaller) -> Result<Self> {
-        crate::embedder::validate_dims(EMBEDDER_MODEL_ID, dims, NATIVE_DIMS)?;
+        Self::validate_dims(dims)?;
         let model = load_session(
             cache_dir,
             caller,
@@ -61,6 +61,28 @@ impl ArcticEmbedder {
         Ok(Self {
             model: std::sync::Arc::new(tokio::sync::Mutex::new(model)),
             dims,
+        })
+    }
+}
+
+impl ArcticEmbedder {
+    /// Checks `dims` against the model's native width, the rule `load` applies
+    /// before touching the cache.
+    pub fn validate_dims(dims: usize) -> Result<()> {
+        crate::embedder::validate_dims(EMBEDDER_MODEL_ID, dims, NATIVE_DIMS)
+    }
+
+    /// Whether every pinned model file is already in `cache_dir`, so `load`
+    /// needs no download.
+    pub fn files_cached(cache_dir: &str) -> bool {
+        let pinned = &ARCTIC_EMBED_M_V2;
+        pinned.files().into_iter().all(|file| {
+            download_notice::hub_file_cached(
+                cache_dir,
+                pinned.repo,
+                pinned.revision,
+                file.remote_path,
+            )
         })
     }
 }

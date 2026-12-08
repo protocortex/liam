@@ -39,7 +39,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use liam_daemon::consolidation::shared_store::SharedStore;
-use liam_model::{Embedder, TextKind};
+#[cfg(test)]
+use liam_model::Embedder;
+use liam_model::TextKind;
 use liam_store::types::{EpisodeEdge, EpisodeRef};
 use liam_store::{
     relation, DefaultGraph, EventRef, EventRole, Millis, NewNode, NodeId, Query, Vocabulary,
@@ -385,7 +387,8 @@ pub struct MemoryServer {
     /// Shared with the consolidation job, whose rollback swaps the store in the
     /// slot: reach it through `store()`, never keeping the guard across calls.
     store: Arc<SharedStore>,
-    embedder: Arc<dyn Embedder>,
+    /// Empty until the embedder files are fetched; see `embed_document`.
+    embedder: Arc<liam_daemon::models::EmbedderSlot>,
     /// Wall-clock deadline for one batch of entity-page builds (embedding the
     /// mentions and the page); see `config::Config::ask_timeout_secs`, whose
     /// name predates the removal of `ask`.
@@ -504,6 +507,20 @@ impl MemoryServer {
     }
 }
 
+/// Attaches a vector to a node when there is one.
+trait WithOptionalEmbedding: Sized {
+    fn pipe_embedding(self, embedding: Option<Vec<f32>>) -> Self;
+}
+
+impl WithOptionalEmbedding for NewNode {
+    fn pipe_embedding(self, embedding: Option<Vec<f32>>) -> Self {
+        match embedding {
+            Some(vector) => self.with_embedding(vector),
+            None => self,
+        }
+    }
+}
+
 /// Adds each present reason to `reply`, in order.
 fn with_reasons(
     reply: ToolReply,
@@ -517,9 +534,22 @@ fn with_reasons(
 
 #[tool_router]
 impl MemoryServer {
+    #[cfg(test)]
     pub fn new(
         store: Arc<DefaultGraph>,
         embedder: Arc<dyn Embedder>,
+        synthesis_timeout_secs: u64,
+    ) -> Self {
+        let slot = Arc::new(liam_daemon::models::EmbedderSlot::filled(embedder));
+        Self::with_embedder_slot(store, slot, synthesis_timeout_secs)
+    }
+
+    /// A server whose embedder may arrive later through `slot`. While the slot
+    /// is empty, `remember` stores without a vector and `recall` searches by
+    /// keyword and says so.
+    pub fn with_embedder_slot(
+        store: Arc<DefaultGraph>,
+        embedder: Arc<liam_daemon::models::EmbedderSlot>,
         synthesis_timeout_secs: u64,
     ) -> Self {
         Self {
@@ -763,12 +793,12 @@ impl MemoryServer {
         }
 
         let Some(episode) = args.episode else {
-            let embedding = match self.embedder.embed(&args.content, TextKind::Document).await {
+            let embedding = match self.embed_document(&args.content).await {
                 Ok(v) => v,
                 Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
             };
             let node = NewNode::now(args.kind, args.label, args.content)
-                .with_embedding(embedding)
+                .pipe_embedding(embedding)
                 .with_producer(self.producer());
             let has_subject = args.subject.is_some();
             let node = apply_optional_fields(
@@ -831,7 +861,7 @@ impl MemoryServer {
         // build the combined node list in order: index 0 is the top-level
         // fact, 1..=fact_count is episode.facts, and
         // 1+fact_count..1+fact_count+entity_count is episode.entities.
-        let embedding = match self.embedder.embed(&args.content, TextKind::Document).await {
+        let embedding = match self.embed_document(&args.content).await {
             Ok(v) => v,
             Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
         };
@@ -843,7 +873,7 @@ impl MemoryServer {
         // `MAX_EPISODE_ITEMS`.
         let scope = args.scope;
         let top = NewNode::now(args.kind, args.label, args.content)
-            .with_embedding(embedding)
+            .pipe_embedding(embedding)
             .with_producer(self.producer());
         let top = apply_optional_fields(
             top,
@@ -856,12 +886,12 @@ impl MemoryServer {
         nodes.push(top);
 
         for fact in episode.facts {
-            let embedding = match self.embedder.embed(&fact.content, TextKind::Document).await {
+            let embedding = match self.embed_document(&fact.content).await {
                 Ok(v) => v,
                 Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
             };
             let node = NewNode::now(fact.kind, fact.label, fact.content)
-                .with_embedding(embedding)
+                .pipe_embedding(embedding)
                 .with_producer(self.producer());
             let node = apply_optional_fields(
                 node,
@@ -1105,10 +1135,9 @@ impl MemoryServer {
             let embedding = match stored {
                 Some(vector) => vector,
                 None => self
-                    .embedder
-                    .embed(&text, TextKind::Document)
-                    .await
-                    .map_err(|e| e.to_string())?,
+                    .embed_document(&text)
+                    .await?
+                    .ok_or_else(|| "the embedder is not loaded yet".to_string())?,
             };
             mentions.push(entity_page::Mention {
                 id: row.id.clone(),
@@ -1146,6 +1175,29 @@ impl MemoryServer {
             .to_string()
     }
 
+    /// Embeds `text` as a query; an error while the embedder is not loaded.
+    pub(crate) async fn embed_query(&self, text: &str) -> liam_model::Result<Vec<f32>> {
+        match self.embedder.get() {
+            Some(embedder) => embedder.embed(text, TextKind::Query).await,
+            None => Err(liam_model::ModelError::Embed(
+                "the embedder is not loaded yet".to_string(),
+            )),
+        }
+    }
+
+    /// Embeds `text` as a document. `None` while the embedder is not loaded,
+    /// so the caller stores the node without a vector.
+    async fn embed_document(&self, text: &str) -> Result<Option<Vec<f32>>, String> {
+        match self.embedder.get() {
+            Some(embedder) => embedder
+                .embed(text, TextKind::Document)
+                .await
+                .map(Some)
+                .map_err(|e| e.to_string()),
+            None => Ok(None),
+        }
+    }
+
     /// Embeds `text` as a query. An embedder error is logged and reported as
     /// `EmbedFailed`, and the search then runs on keywords alone.
     async fn embed_or_degrade(
@@ -1154,7 +1206,7 @@ impl MemoryServer {
         text: &str,
     ) -> (Option<Vec<f32>>, Option<Degraded>) {
         let started = self.stage_start();
-        let embedded = self.embedder.embed(text, TextKind::Query).await;
+        let embedded = self.embed_query(text).await;
         self.stage_end(Stage::Embed, started);
         match embedded {
             Ok(vector) => (Some(vector), None),

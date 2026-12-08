@@ -24,6 +24,7 @@ mod remember;
 mod remember_episode;
 mod remember_episode_entities;
 mod removed_ask;
+mod serve_without_embedder;
 mod store_swap;
 mod timing_samples;
 

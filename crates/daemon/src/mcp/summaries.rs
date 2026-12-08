@@ -4,13 +4,13 @@
 //! model-written, so every one is rendered with its inferred label and the
 //! events it rests on.
 
-use liam_model::TextKind;
 use liam_store::{validate_scope, ChildKind, DefaultGraph, NodeId, Summary, SummaryEntry};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::reply::ToolReply;
 use super::MemoryServer;
+use crate::degraded::Degraded;
 use crate::render;
 use crate::summary::as_retrieved;
 use crate::summary::tree::cosine;
@@ -60,39 +60,44 @@ fn rank(entries: Vec<SummaryEntry>, question: &[f32], min_similarity: f32) -> Ve
 
 pub(super) async fn read(server: &MemoryServer, args: SummariesArgs) -> ToolReply {
     match run(server, args).await {
-        Ok(text) => ToolReply::ok(text),
+        Ok((text, None)) => ToolReply::ok(text),
+        Ok((text, Some(reason))) => ToolReply::ok(text).with_degraded(reason),
         Err(reason) => ToolReply::failed(format!("summaries failed: {reason}")),
     }
 }
 
-async fn run(server: &MemoryServer, args: SummariesArgs) -> Result<String, String> {
+/// The reply text, with the reason it is degraded when it is.
+type Listing = (String, Option<Degraded>);
+
+async fn run(server: &MemoryServer, args: SummariesArgs) -> Result<Listing, String> {
     let scope = validate_scope(&args.scope).map_err(|error| error.to_string())?;
     let cap = server.max_basis_ids_rendered;
     if let Some(id) = &args.id {
         let store = server.store().await.map_err(|error| error.to_string())?;
-        return walk_down(&store, id, cap).await;
+        return Ok((walk_down(&store, id, cap).await?, None));
     }
     let limit = args
         .limit
         .unwrap_or(DEFAULT_SUMMARIES_LIMIT)
         .min(MAX_SUMMARIES_LIMIT);
     if limit == 0 {
-        return Ok(NO_SUMMARIES.to_string());
+        return Ok((NO_SUMMARIES.to_string(), None));
     }
     let query = args
         .query
         .as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty());
+    let embedder_loaded = server.embedder.get().is_some();
+    let degraded = (query.is_some() && !embedder_loaded).then_some(Degraded::EmbedFailed);
     let question = match query {
-        Some(text) => Some(
+        Some(text) if embedder_loaded => Some(
             server
-                .embedder
-                .embed(text, TextKind::Query)
+                .embed_query(text)
                 .await
                 .map_err(|error| format!("the query could not be embedded: {error}"))?,
         ),
-        None => None,
+        _ => None,
     };
     let store = server.store().await.map_err(|error| error.to_string())?;
     let entries = store
@@ -105,13 +110,13 @@ async fn run(server: &MemoryServer, args: SummariesArgs) -> Result<String, Strin
     };
     summaries.truncate(limit);
     if summaries.is_empty() {
-        return Ok(NO_SUMMARIES.to_string());
+        return Ok((NO_SUMMARIES.to_string(), degraded));
     }
     let mut rendered = Vec::new();
     for summary in &summaries {
         rendered.push(render_summary(&store, summary, cap).await?);
     }
-    Ok(rendered.join("\n\n"))
+    Ok((rendered.join("\n\n"), degraded))
 }
 
 async fn render_summary(

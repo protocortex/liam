@@ -442,7 +442,16 @@ impl Consolidator {
         match merged {
             Ok(report) => {
                 tracing::info!(?report, "consolidation: near-duplicates merged");
-                manifest.dedup_resume_from = report.resume_from;
+                if report.candidates == 0 && report.unembedded > 0 {
+                    // Nothing could be embedded, so no node was compared: the
+                    // cursor stays put and the next run covers them.
+                    tracing::info!(
+                        unembedded = report.unembedded,
+                        "consolidation: no embedder is loaded yet, the dedup pass is skipped"
+                    );
+                } else {
+                    manifest.dedup_resume_from = report.resume_from;
+                }
                 Ok(StepOutcome::Done)
             }
             Err(error) => Ok(StepOutcome::Failed(format!(

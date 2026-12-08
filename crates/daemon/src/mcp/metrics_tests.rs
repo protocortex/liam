@@ -225,7 +225,9 @@ async fn degraded_recalls_are_counted_by_tool_and_reason() {
     // Arrange
     let (metrics, _sink) = recorder();
     let recalling = MemoryServer {
-        embedder: Arc::new(ErroringEmbedder::new(DIMS)),
+        embedder: Arc::new(liam_daemon::models::EmbedderSlot::filled(Arc::new(
+            ErroringEmbedder::new(DIMS),
+        ))),
         ..server(Some(metrics.clone())).await
     };
     seed_facts(&recalling).await;
@@ -283,7 +285,9 @@ async fn a_deadline_failure_and_a_cancel_are_not_counted() {
     // Arrange
     let (metrics, _sink) = recorder();
     let slow = MemoryServer {
-        embedder: Arc::new(SleepingEmbedder),
+        embedder: Arc::new(liam_daemon::models::EmbedderSlot::filled(Arc::new(
+            SleepingEmbedder,
+        ))),
         ..server(Some(metrics)).await
     };
     let cancelled = CancellationToken::new();
@@ -306,7 +310,9 @@ async fn a_server_without_metrics_replies_the_same_for_a_degraded_recall() {
     // Arrange
     let (metrics, _sink) = recorder();
     let with = MemoryServer {
-        embedder: Arc::new(ErroringEmbedder::new(DIMS)),
+        embedder: Arc::new(liam_daemon::models::EmbedderSlot::filled(Arc::new(
+            ErroringEmbedder::new(DIMS),
+        ))),
         ..server(Some(metrics)).await
     };
     let without = MemoryServer {
