@@ -170,8 +170,8 @@ jobs:
       # than that together.
       #
       # Named `liam-` rather than `liamd-` because the tarball is no longer
-      # just the daemon. No release has ever been published, so nothing
-      # depends on the old name.
+      # just the daemon. Every published release, from v0.1.1 on, uses this
+      # name, and the Homebrew tap's bump-formula.sh builds the same one.
       - name: Package netinstall artifact
         run: |
           set -euo pipefail
