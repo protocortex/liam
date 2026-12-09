@@ -133,6 +133,45 @@ fn a_failing_claude_during_remove_only_warns() {
 }
 
 #[test]
+fn a_missing_claude_during_remove_prints_nothing() {
+    // Arrange
+    let claude = FakeClaude::with(Behavior::NotFound);
+
+    // Act
+    let said = run_remove(&claude);
+
+    // Assert
+    assert_eq!(claude.lines(), ["claude plugin uninstall liam"]);
+    assert_eq!(said, "");
+}
+
+struct BrokenPipe;
+
+impl Write for BrokenPipe {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn an_output_that_cannot_be_written_does_not_stop_the_removal() {
+    // Arrange
+    let claude = FakeClaude::with(Behavior::Fail);
+    let sink = Mutex::new(BrokenPipe);
+    let out: &Mutex<dyn Write + Send> = &sink;
+
+    // Act
+    remove(&claude, out);
+
+    // Assert
+    assert_eq!(claude.lines(), ["claude plugin uninstall liam"]);
+}
+
+#[test]
 fn a_timed_out_claude_warns() {
     // Arrange
     let claude = FakeClaude::with(Behavior::TimeOut);
