@@ -1192,6 +1192,9 @@ mod tests {
     use liam_log::dedup::BloomConfig;
     use liam_store::{Backend, DefaultBackend, NewNode, FOREVER};
 
+    const KEYCHAIN_SERVICE: &str = "liam";
+    const KEYCHAIN_ACCOUNT: &str = "log-master-key";
+
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("arguments must parse")
     }
@@ -1372,6 +1375,35 @@ mod tests {
     }
 
     #[test]
+    fn setup_summary_lists_what_was_created() {
+        // Arrange
+        let report = SetupReport {
+            created: vec![setup::Step::Config, setup::Step::Key],
+        };
+
+        // Act
+        let text = setup_summary(&report);
+
+        // Assert
+        assert_eq!(text, "liam is set up; created: config, key");
+    }
+
+    #[test]
+    fn the_setup_loader_fails_when_the_config_cannot_be_loaded() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("liam.toml");
+        std::fs::write(&config_path, "this is = not [valid").unwrap();
+        let loader = SetupLoader { config_path };
+
+        // Act
+        let result = loader.load();
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn fetch_models_is_selected_by_its_subcommand() {
         assert_eq!(
             parse(&["liam", "fetch-models"]).command,
@@ -1439,6 +1471,165 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains(recovery.to_str().unwrap()), "{text}");
         assert!(again.is_err(), "an existing file must not be replaced");
+    }
+
+    /// A store whose log is sealed with the key file in `dir`, and a config
+    /// that names that file as the master key.
+    fn key_file_store(dir: &Path) -> (Config, PathBuf) {
+        let key_file = dir.join("master.key");
+        liam_log::crypto::FileMaster::generate(&key_file).unwrap();
+        let database = dir.join("liam.db");
+        let mut config = Config {
+            database_path: database.to_str().unwrap().to_owned(),
+            ..Config::default()
+        };
+        let log_dir = models::resolve_log_dir(&config, &database).unwrap();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        liam_log::crypto::KeyRegistry::open(
+            &log_dir,
+            Arc::new(liam_log::crypto::FileMaster::open(&key_file).unwrap()),
+        )
+        .unwrap();
+        let config_path = dir.join("liam.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[encryption]\nmaster_key = \"file\"\nkey_file = \"{}\"\n",
+                key_file.display()
+            ),
+        )
+        .unwrap();
+        config.encryption.master_key = Some(liam_daemon::config::MasterKeySource::File);
+        config.encryption.key_file = Some(key_file.to_str().unwrap().to_owned());
+        (config, config_path)
+    }
+
+    #[test]
+    fn key_move_to_the_keychain_stores_the_key_and_says_so() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (config, config_path) = key_file_store(dir.path());
+        let keychain: Arc<dyn KeychainItems> =
+            Arc::new(liam_log::crypto::MemoryKeychain::default());
+        let args = KeyMoveArgs {
+            to: KeyHome::Keychain,
+        };
+        let mut out = Vec::new();
+
+        // Act
+        key_move(&args, &config, &config_path, &keychain, &mut out).unwrap();
+
+        // Assert
+        assert_eq!(
+            String::from_utf8(out).unwrap().trim(),
+            "the master key now lives in the keychain"
+        );
+        let text = std::fs::read_to_string(&config_path).unwrap();
+        assert!(text.contains("master_key = \"keychain\""), "{text}");
+    }
+
+    #[test]
+    fn key_move_to_the_source_it_is_already_in_is_refused() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (config, config_path) = key_file_store(dir.path());
+        let keychain: Arc<dyn KeychainItems> =
+            Arc::new(liam_log::crypto::MemoryKeychain::default());
+        let args = KeyMoveArgs { to: KeyHome::File };
+
+        // Act
+        let error = key_move(&args, &config, &config_path, &keychain, &mut Vec::new());
+
+        // Assert
+        assert!(error.unwrap_err().to_string().contains("already kept"));
+    }
+
+    #[test]
+    fn key_move_to_a_file_writes_the_key_there_and_says_where() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let mut config = Config {
+            database_path: database.to_str().unwrap().to_owned(),
+            ..Config::default()
+        };
+        let log_dir = models::resolve_log_dir(&config, &database).unwrap();
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let keychain: Arc<dyn KeychainItems> =
+            Arc::new(liam_log::crypto::MemoryKeychain::default());
+        let master = liam_log::crypto::KeychainMaster::open_or_create(
+            &keychain,
+            KEYCHAIN_SERVICE,
+            KEYCHAIN_ACCOUNT,
+        )
+        .unwrap();
+        liam_log::crypto::KeyRegistry::open(&log_dir, Arc::new(master)).unwrap();
+        let key_file = dir.path().join("moved.key");
+        let config_path = dir.path().join("liam.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                "[encryption]\nmaster_key = \"keychain\"\nkey_file = \"{}\"\n",
+                key_file.display()
+            ),
+        )
+        .unwrap();
+        config.encryption.master_key = Some(liam_daemon::config::MasterKeySource::Keychain);
+        config.encryption.key_file = Some(key_file.to_str().unwrap().to_owned());
+        let args = KeyMoveArgs { to: KeyHome::File };
+        let mut out = Vec::new();
+
+        // Act
+        key_move(&args, &config, &config_path, &keychain, &mut out).unwrap();
+
+        // Assert
+        assert!(key_file.is_file());
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(key_file.to_str().unwrap()), "{text}");
+        assert!(keychain
+            .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn fetch_models_on_the_mock_provider_names_a_config_that_does_not_exist() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("liam.toml");
+        let mut config = Config::default();
+        config.embedder.provider = models::MOCK_PROVIDER.to_owned();
+
+        // Act
+        let error = fetch_models(&config, &missing).unwrap_err();
+
+        // Assert
+        let message = error.to_string();
+        assert!(message.contains("nothing to fetch"), "{message}");
+        assert!(message.contains("does not exist"), "{message}");
+    }
+
+    #[test]
+    fn key_move_is_refused_while_the_store_is_locked() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (config, config_path) = key_file_store(dir.path());
+        let keychain: Arc<dyn KeychainItems> =
+            Arc::new(liam_log::crypto::MemoryKeychain::default());
+        let _held =
+            liam_daemon::storelock::StoreLock::acquire(&dir.path().join("liam.db")).unwrap();
+        let args = KeyMoveArgs {
+            to: KeyHome::Keychain,
+        };
+
+        // Act
+        let error = key_move(&args, &config, &config_path, &keychain, &mut Vec::new());
+
+        // Assert
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("could not take the store lock"));
     }
 
     fn retrieval_args(cli: Cli) -> RetrievalArgs {

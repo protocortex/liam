@@ -518,4 +518,61 @@ mod tests {
         // Assert
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
+
+    #[test]
+    fn a_command_that_exits_is_reported_by_its_status() {
+        // Arrange / Act
+        let succeeded = SystemRunner.run("true", &[], Duration::from_secs(5));
+        let failed = SystemRunner.run("false", &[], Duration::from_secs(5));
+
+        // Assert
+        assert!(succeeded.unwrap());
+        assert!(!failed.unwrap());
+    }
+
+    #[test]
+    fn load_and_unload_run_launchctl_and_fail_when_it_refuses() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let accepting = FakeRunner::ok();
+        let refusing = FakeRunner::new(|_| Ok(false));
+
+        // Act
+        launchd(&accepting, agents.path()).load().unwrap();
+        launchd(&accepting, agents.path()).unload().unwrap();
+        let load_error = launchd(&refusing, agents.path()).load().unwrap_err();
+        let unload_error = launchd(&refusing, agents.path()).unload().unwrap_err();
+
+        // Assert
+        assert_eq!(verbs(&accepting), ["bootstrap", "bootout"]);
+        assert!(load_error.to_string().contains("could not start"));
+        assert!(unload_error.to_string().contains("could not stop"));
+    }
+
+    #[test]
+    fn a_launchctl_failure_other_than_not_installed_is_an_error() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new(|_| Err(io::ErrorKind::PermissionDenied.into()));
+
+        // Act
+        let error = launchd(&runner, agents.path()).is_loaded().unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("could not run launchctl"));
+    }
+
+    #[test]
+    fn remove_fails_when_the_plist_cannot_be_deleted() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        std::fs::create_dir(agents.path().join("dev.protocortex.liamd.plist")).unwrap();
+        let runner = FakeRunner::new(|_| Ok(false));
+
+        // Act
+        let error = launchd(&runner, agents.path()).remove().unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("could not delete"));
+    }
 }
