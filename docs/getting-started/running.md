@@ -7,7 +7,7 @@ job and your MCP client can connect. From a clone of this repo you can also run
 the binary directly:
 
 ```sh
-cargo run -p liam-daemon         # builds and runs the `liamd` binary
+cargo run -p liam-daemon --bin liamd   # builds and runs the `liamd` binary
 ```
 
 ## Connect an agent
@@ -113,8 +113,7 @@ one warning when the directory is readable by others, and you can fix it with
 `liam.toml` is your file, so LIAM never changes its mode. It holds paths and
 settings and no secrets, and a key written into `liam.toml` is rejected.
 
-If `liam.toml` is not found, `liamd` runs with mock models and logs one warning
-that names the path it looked for. Pass `--config <path>` or set `LIAM_CONFIG`.
+If `liam.toml` is not found, `liamd` runs with the built-in default config, which uses the local embedder, and logs one warning that names the path it looked for. Pass `--config <path>` or set `LIAM_CONFIG`.
 
 The tools a client sees, with their fields, are listed in
 [Tools](../reference/tools.md).

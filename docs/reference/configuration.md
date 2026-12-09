@@ -81,7 +81,7 @@ The store runs in WAL mode, so libSQL keeps `liam.db-wal` and `liam.db-shm` next
 to the database. Anything that copies or backs up the store by path needs all
 three: the `.db` file alone can be missing recently committed data.
 
-Tiering (`tiering.enabled`) is the one feature that is off by default. It lowers
+Tiering (`tiering.enabled`) and extraction (`extraction.enabled`) are off by default. Tiering lowers
 multilingual recall: with half the memories demoted, the mean multilingual
 nDCG@10 falls to about 0.75 from a baseline of 0.95. See [Tiering](../concepts/tiering.md)
 for every `tiering.*` key.

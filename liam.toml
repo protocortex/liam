@@ -110,10 +110,12 @@ run_deadline_secs              = 600     # bounds the tier step of one run
 # first start and never replaced. Losing the master key or the key registry
 # loses all log content: run `liam key export` and see docs/operations/backup.md.
 # Unset uses the macOS login keychain on macOS and a key file elsewhere. A log
-# that holds plaintext from v0.1 is not opened: run `liam upgrade`.
+# that holds plaintext is not opened: run `liamd encrypt-log`.
 [encryption]
+# `liam setup` writes master_key here once it has made the key. Until then the
+# platform default applies.
 # master_key = "keychain"       # "keychain" (macOS login keychain) or "file"
-# key_file   = "~/.liam/master.key"   # for master_key = "file"; owner-readable only
+# key_file   = "~/.liam/liam.key"     # for master_key = "file"; owner-readable only
 
 # How `liamd delete` treats the data it destroys.
 [deletion]

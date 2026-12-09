@@ -37,7 +37,8 @@ true out of the box, with no extra work.
 ## Data model
 
 ```
-nodes(id, kind, label, content, attributes JSON, valid_from, valid_until, tx_from, tx_to)
+nodes(id, kind, label, content, producer, derivation, attributes JSON, scope, subject,
+      confidence, valid_from, valid_until, tx_from, tx_to)
 edges(id, src, dst, type, attributes JSON, tx_from, tx_to)
 ```
 

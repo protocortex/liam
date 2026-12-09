@@ -8,9 +8,9 @@ it serves anything, and replays any event the database has not applied yet, such
 as one left by a crash between the two. The maintenance tick does the same
 before each sweep.
 
-The log lives in `log.dir`, which defaults to `<database stem>.log` beside the
-database (`~/.liam/liam.db` logs to `~/.liam/liam.log`). Back it up with the
-database: it is the source of truth that `liam rebuild` reads.
+The log lives in `log.dir`. The default config sets it to `~/.liam/data/log`,
+beside the database at `~/.liam/data/liam.db`. With `log.dir` unset, the log is
+`<database stem>.log` beside the database. Back it up with the database: it is the source of truth that `liam rebuild` reads.
 
 `liamd` compacts each closed WAL segment into a Parquet file in the background
 and finishes the ones a crash left behind at startup. A segment is closed by the

@@ -4,7 +4,7 @@
 
 ## Status
 
-LIAM is pre-1.0. The last release is v0.1.1 (macOS on Apple Silicon); `main`
+LIAM is pre-1.0. The latest release is v0.2.0 (macOS on Apple Silicon); `main`
 carries more since. It re-extracts the memory core of the retired v0 (the
 archived `liam-archive` repo, a larger code-intelligence engine), rebuilt
 smaller with RRF fusion and a full bitemporal model.
@@ -24,7 +24,7 @@ What is built:
   sentence nearest its cluster centroid, so no text is generated.
 
 What is checked: the workspace builds, `cargo test --workspace` is green, the
-`local` build compiles against fastembed v5, and the community-detection
+workspace compiles against fastembed 5, and the community-detection
 wrapper in `cluster.rs` is covered by tests against `leiden-rs` 0.8.1. The
 real-model tests are gated and run on demand, not in the default test run.
 

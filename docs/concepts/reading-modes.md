@@ -8,7 +8,7 @@ derivations:
 - `recorded`: text a client wrote through `remember`.
 - `extracted`: rows the extractor took out of recorded content.
 - `inferred`: text that is not a client's own record: entity pages, which are
-  cut from recorded memories without a model, and summaries, which a model wrote.
+  cut from recorded memories without a model, and summaries, which a rule quotes from the cluster and no model writes. Both are labelled inferred.
 
 Reads come in two modes. `strict` returns what was recorded or extracted and
 never text a model wrote; the one inferred item it shows is an entity page,

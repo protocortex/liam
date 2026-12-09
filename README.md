@@ -1,7 +1,7 @@
 # LIAM
 
 Layered Intelligent Agent Memory. Local-first and bitemporal, for AI agents. It
-runs as one process, stores to a single file, and speaks the Model Context
+runs as one process, stores to one database file plus an event log folder, and speaks the Model Context
 Protocol (MCP) so an agent reads and writes long-term memory.
 
 Agents forget between sessions, and a plain vector database loses history and
@@ -74,7 +74,7 @@ The full index is in [docs/README.md](docs/README.md).
 
 ## Status
 
-LIAM is pre-1.0. The last release is v0.1.1 (macOS on Apple Silicon); `main`
+LIAM is pre-1.0. The latest release is v0.2.0 (macOS on Apple Silicon); `main`
 carries more since. See [Status and roadmap](docs/development/status-and-roadmap.md).
 
 ## License

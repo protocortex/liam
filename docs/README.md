@@ -27,7 +27,7 @@ below.
 |---|---|
 | [Tools](reference/tools.md) | The eleven MCP tools, with the field tables for `remember`, `recall`, `timeline` and `relate`. |
 | [Configuration](reference/configuration.md) | Every `liam.toml` key, its default and its meaning. |
-| [Feature flags](reference/feature-flags.md) | The Cargo features of `liam-store` and `liam-daemon`. |
+| [Feature flags](reference/feature-flags.md) | The Cargo features of `liam-store` and `liam-log`. |
 
 ## Concepts
 
@@ -58,7 +58,7 @@ below.
 | Page | What it covers |
 |---|---|
 | [Workspace](development/workspace.md) | The four crates and how they fit together. |
-| [Build and test](development/build-and-test.md) | Building and testing the workspace, and the opt-in model stack. |
+| [Build and test](development/build-and-test.md) | Building and testing the workspace, and the ignored real-model tests. |
 | [Evaluating retrieval](development/evaluating-retrieval.md) | `liam eval retrieval`, its golden set and how to read the report. |
 | [Status and roadmap](development/status-and-roadmap.md) | What is built, what is checked, and what comes next. |
 

@@ -67,10 +67,7 @@ Arbitration applies to single-valued predicates only, and decides at write time:
 
 Many-valued predicates never destroy each other.
 
-This is a scoped departure from ADR-0006. That decision keys a fact's identity
-on subject, scope and producer so a producer never closes another's fact. The
-`facts` table has no producer column and arbitrates by trust instead. `nodes`
-keeps the ADR-0006 rules.
+This differs from `nodes`. A node's identity is keyed on subject, scope and producer, so a producer never closes another's node. The `facts` table has no producer column and arbitrates by trust instead.
 
 The store keys facts on the subject exactly as written, so the extractor trims and
 lower-cases every subject, as the `facts` tool does for its query. Without that, a fact stored as `Iris Pinto` would never be found by `iris pinto`.
