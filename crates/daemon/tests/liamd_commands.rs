@@ -515,7 +515,7 @@ fn a_config_file_that_does_not_exist_is_said_to_mean_mock_models() {
     // Built-in defaults would seal the log under the real keychain, so the log
     // directory holds a stray file: the start is refused before any key is
     // read, and no run of this test can open the real keychain.
-    let log_dir = scratch.path().join(".liam").join("data").join("liam.log");
+    let log_dir = scratch.path().join(".liam").join("data").join("log");
     std::fs::create_dir_all(&log_dir).unwrap();
     std::fs::write(log_dir.join("stray"), b"not a log").unwrap();
 

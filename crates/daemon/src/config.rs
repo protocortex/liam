@@ -438,6 +438,10 @@ pub const DEFAULT_DATABASE_PATH: &str = "~/.liam/data/liam.db";
 /// The folder under the home directory that holds liam's config and state.
 pub const LIAM_DIR: &str = ".liam";
 
+/// The `liam.toml` that `liam setup` writes when none exists, compiled in so
+/// the installed binary needs no file beside it.
+pub const DEFAULT_CONFIG_TOML: &str = include_str!("default_config.toml");
+
 /// The config file name read from [`LIAM_DIR`] when neither `--config` nor
 /// `LIAM_CONFIG` says otherwise.
 pub const DEFAULT_CONFIG: &str = "liam.toml";
@@ -484,10 +488,9 @@ impl Config {
             )
         })?;
         if !exists {
-            return Ok(Self {
-                missing_file: Some(path.to_path_buf()),
-                ..Self::default()
-            });
+            let mut config = Self::from_value(toml::from_str(DEFAULT_CONFIG_TOML)?, home)?;
+            config.missing_file = Some(path.to_path_buf());
+            return Ok(config);
         }
         let text = std::fs::read_to_string(path)?;
 
@@ -986,6 +989,44 @@ mod tests {
 
         // Assert
         assert_eq!(c.recall_timeout_secs, 3);
+    }
+
+    #[test]
+    fn the_compiled_in_default_loads_and_selects_the_local_embedder() {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("liam.toml");
+        std::fs::write(&path, DEFAULT_CONFIG_TOML).unwrap();
+
+        // Act
+        let c = Config::load_with_home(&path, "/home/alice").expect("the default must load");
+
+        // Assert
+        assert_eq!(c.embedder.provider, "local");
+        assert_eq!(c.database_path, DEFAULT_DATABASE_PATH);
+        assert_eq!(c.log.dir.as_deref(), Some("~/.liam/data/log"));
+        assert!(c.missing_file.is_none());
+        assert!(!DEFAULT_CONFIG_TOML.contains("mock"));
+    }
+
+    #[test]
+    fn a_missing_config_file_loads_the_same_paths_as_the_compiled_in_default() {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        let present = home.path().join("liam.toml");
+        std::fs::write(&present, DEFAULT_CONFIG_TOML).unwrap();
+        let absent = home.path().join("absent.toml");
+
+        // Act
+        let from_file = Config::load_with_home(&present, "/home/alice").unwrap();
+        let from_missing = Config::load_with_home(&absent, "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(from_missing.log.dir, from_file.log.dir);
+        assert_eq!(from_missing.database_path, from_file.database_path);
+        assert_eq!(from_missing.socket_path, from_file.socket_path);
+        assert_eq!(from_missing.log_file, from_file.log_file);
+        assert_eq!(from_missing.missing_file, Some(absent));
     }
 
     #[test]

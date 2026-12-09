@@ -42,8 +42,8 @@ pub async fn run_offline(
 ) -> anyhow::Result<RunOutcome> {
     anyhow::ensure!(
         config_path.exists(),
-        "the config file {} does not exist, so the built-in defaults would run the job with the \
-         mock embedder; pass --config or set LIAM_CONFIG",
+        "the config file {} does not exist, so the built-in defaults would choose the embedder \
+         instead of the config this store was built with; pass --config or set LIAM_CONFIG",
         config_path.display()
     );
     let log_dir = models::resolve_log_dir(config, database)?;

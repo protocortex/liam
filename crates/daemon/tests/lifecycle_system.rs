@@ -15,12 +15,13 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use liam_daemon::health::{probe_health, Health};
+use liam_daemon::service::launchd::render;
+use liam_daemon::service::Plist;
 use support::v011::{V011Store, REMOVED_KEYS};
 
 const LABEL: &str = "dev.protocortex.liamd";
 const KEYCHAIN_SERVICE: &str = "liam";
 const KEYCHAIN_ACCOUNT: &str = "log-master-key";
-const PLIST_TEMPLATE: &str = include_str!("../../../packaging/dev.protocortex.liamd.plist");
 const NODES: usize = 3;
 /// How long launchd gets to start the daemon on the first connection, and how
 /// often `liam doctor` asks again until it is ready.
@@ -88,12 +89,16 @@ fn plist_path() -> PathBuf {
         .join(format!("{LABEL}.plist"))
 }
 
-/// The shipped plist with `install.sh`'s substitutions, pointed at the test
-/// build of liamd and at `dir` in place of `~/.liam`.
+/// The generated plist, pointed at the test build of liamd and at `dir` in
+/// place of `~/.liam`.
 fn plist_for(dir: &Path) -> String {
-    PLIST_TEMPLATE
-        .replace("__HOME__/.local/bin/liamd", env!("CARGO_BIN_EXE_liamd"))
-        .replace("__HOME__/.liam", dir.to_str().unwrap())
+    render(&Plist {
+        program: PathBuf::from(env!("CARGO_BIN_EXE_liamd")),
+        config: dir.join("liam.toml"),
+        working_dir: dir.to_path_buf(),
+        socket: dir.join("liamd.sock"),
+        boot_log: dir.join("logs/liamd.boot.log"),
+    })
 }
 
 /// Removes the job, its plist and the keychain item when the test ends, pass

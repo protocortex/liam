@@ -1,0 +1,175 @@
+# liam-daemon configuration, written by `liam setup`. Missing file or key falls back to defaults;
+# unknown keys are rejected. Point elsewhere with LIAM_CONFIG=/path, or
+# --config /path, which wins over the environment.
+#
+# All three modes read this file, but they use different parts of it:
+#   liamd          stdio server: everything below except socket_path.
+#   liamd serve    socket daemon: everything, including socket_path.
+#   liamd proxy    stdio-to-socket shuttle: socket_path ONLY. It opens no
+#                  store and loads no model, so database_path, [embedder],
+#                  and [gc] are all ignored.
+
+database_path  = "~/.liam/data/liam.db"
+log_filter     = "info"   # RUST_LOG overrides when set
+log_max_bytes  = 10485760         # the log file rotates before a write past this size
+log_keep_files = 5                # log files kept, the live one included
+log_file       = "~/.liam/logs/liamd.log"  # a relative path is taken from the database's directory; "" logs to stderr
+embedding_dims = 384              # MRL truncation length; fixed at DB creation
+ask_timeout_secs = 30             # one batch of entity-page builds stops past this; the name predates removing ask
+recall_timeout_secs = 10          # recall replies with a timeout if retrieval runs past this
+socket_path    = "~/.liam/liamd.sock"   # multi-client listener; ~ is expanded before binding
+read_pool_size = 4                # independent read connections liam-store holds open
+max_connections = 16              # cap on concurrent socket connections liamd serve holds open
+
+[gc]
+episode_retention_days = 30
+interval_hours         = 6
+reclaim                = true
+run_on_start           = false
+max_resynth_per_tick   = 5      # entity pages rebuilt per maintenance tick, at most
+
+# Every write is recorded in an event log before it reaches the database. The
+# database is a projection of that log and `liam rebuild` can recreate it.
+[log]
+dir = "~/.liam/data/log"        # unset: <database stem>.log beside the database
+#                               # relative: from the database's directory; must be empty or a log
+# The first write after the open WAL segment reaches either limit closes it,
+# and the compactor then turns it into Parquet.
+wal_segment_max_bytes    = 8388608   # size limit of the open WAL segment
+wal_rotate_interval_secs = 300       # age limit of the open WAL segment
+bloom_fpr                = 0.01      # false positive rate of the dedup filter
+
+# Snapshots the store, merges near-duplicates, runs maintenance and commits only
+# if the probe set still recalls what it did before. Not the log's compactor.
+[consolidation]
+probe_recall_margin        = 0.02   # a probe whose recall drops by this much rolls the run back
+dedup_similarity_threshold = 0.95   # cosine similarity at or above which two nodes are linked
+probe_count                = 20     # most probes drawn from the store to gate a run
+# snapshot_dir             = "~/.liam/liam.snapshots"   # default: <database stem>.snapshots beside the database
+
+# Summaries of clusters of recorded nodes, built level by level by the
+# consolidation job. Each summary is the sentence nearest its cluster's centroid.
+[summary]
+enabled                 = true    # false makes the whole hook a no-op
+knn                     = 8       # nearest neighbours considered for each item
+min_similarity          = 0.5     # least cosine similarity at which two items are linked
+time_window_hours       = 720     # items further apart than this are not linked
+min_cluster_size        = 3       # fewest members of a cluster that gets a summary
+max_cluster_size        = 30      # a larger cluster is split
+max_depth               = 3       # levels of summaries above the nodes, at most 3
+recluster_change_ratio  = 0.2     # share of a level that may change before it is clustered again
+recluster_interval_days = 7       # age of the last full build after which a level is clustered again
+min_attach_similarity   = 0.6     # least similarity to a cluster's centroid for a new item to join it
+max_unattached          = 20      # new items that may wait unattached before a level is clustered again
+max_summaries_per_run   = 20      # most summaries one run generates
+run_deadline_secs       = 600     # bounds the generation of one run
+# min_grounded_share    = 0.5     # not used by the sentence writer, ignored with a warning
+# max_summary_failures  = 3       # not used by the sentence writer, ignored with a warning
+min_summary_similarity  = 0.5     # least similarity of a query to a summary for the summaries tool to list it
+dissolve_grace_runs     = 3       # runs a summary whose cluster is gone waits for a replacement
+dissolve_overlap        = 0.5     # share of its items a stored summary must hold to replace it
+max_basis_ids_rendered  = 8       # event ids a provenance line lists before it counts the rest
+
+# Moves items between the hot tier (vectors kept) and the cold tier (vectors
+# dropped, text, edges and a bit signature kept) by how useful they have been.
+# Off until enabled: it lowers multilingual recall, see docs/concepts/tiering.md.
+# Producer trust is read from [extraction.trust].
+[tiering]
+enabled                        = false   # false makes the tier step a no-op and counts nothing
+w1                             = 0.4     # weight of the recent hits term
+w2                             = 0.3     # weight of the recency term
+w3                             = 0.2     # weight of the answer contribution term, left out for an item with no verdicts
+w4                             = 0.1     # weight of the producer trust term
+tau_days                       = 30.0    # days over which the recency term falls to 1/e
+hits_cap                       = 20      # hits in the window at which the hits term reaches 1
+hits_per_producer_item_day_cap = 10      # most hits one producer adds to one item in a day
+hits_per_producer_day_cap      = 100     # most hits one producer adds across items in a day
+unknown_trust_ceiling          = 0.3     # most trust the fallback producer can have, as author and as giver of verdicts
+promote_threshold              = 0.5     # utility at or above which a cold item is promoted
+demote_threshold               = 0.15    # utility below which a hot item is demoted
+min_residency_days             = 7       # days a promoted item is protected from demotion
+min_item_age_days              = 14      # least age of an item for it to be demoted
+max_promotions_per_run         = 50      # most items one run promotes
+max_demotions_per_run          = 50      # most items one run demotes, halved for each rollback in a row
+window_days                    = 30      # days of usage that count, and of observation needed before any demotion
+usage_flush_secs               = 60      # seconds between flushes of the in-memory access counts to the log
+max_tracked_items              = 10000   # items the in-memory counts hold before the oldest is dropped
+feedback_per_producer_per_hour = 60      # verdicts one producer may give per hour
+feedback_item_cap              = 20      # most recent verdicts on one item that the score reads
+feedback_prior_correct         = 1.0     # pseudo-verdicts of "correct" the contribution rate starts from
+feedback_prior_incorrect       = 1.0     # pseudo-verdicts of "incorrect" the contribution rate starts from
+cooldown_runs                  = 3       # runs a lineage moved by a rolled back run is left alone
+cold_probe_pool                = 24      # cold items the probe contributes to one query
+cold_oversample                = 4       # candidates asked of the signature index per item wanted
+cold_max_hamming_ratio         = 0.35    # share of signature bits that may differ for a cold item to be a candidate
+cold_arm_weight                = 0.5     # factor on the cold probe's contribution to a fused score
+run_deadline_secs              = 600     # bounds the tier step of one run
+
+# The log is always encrypted, so a subject can be deleted by destroying its
+# keys. This section only chooses where the master key lives; it is made on the
+# first start and never replaced. Losing the master key or the key registry
+# loses all log content: run `liam key export` and see docs/operations/backup.md.
+# Unset uses the macOS login keychain on macOS and a key file elsewhere. A log
+# that holds plaintext from v0.1 is not opened: run `liam upgrade`.
+[encryption]
+# `liam setup` writes master_key here once it has made the key. Until then the
+# platform default applies.
+# master_key = "keychain"       # "keychain" (macOS login keychain) or "file"
+# key_file   = "~/.liam/liam.key"     # for master_key = "file"; owner-readable only
+
+# How `liamd delete` treats the data it destroys.
+[deletion]
+deadline_days = 30      # days a delete job has before it is reported as overdue
+secure_delete = true    # zero the database pages a delete frees
+
+# Producers that may call the `consolidate` and `delete` tools. A producer name
+# is what a client claims, not an authenticated identity, so this guards against
+# mistakes and not against abuse. Empty refuses everyone.
+[admin]
+producers = []
+
+# Moves closed log partitions to another directory, compressed. Archiving is
+# always on. Nothing is deleted. A partition that is archived and then lost
+# makes a rebuild fail. A sealed log stays sealed in the archive.
+[archive]
+after_days = 90         # archive a closed partition once its newest event is this old
+dir        = "archive"  # created on the first run; a relative path is taken from the database directory
+zstd_level = 3          # 1 to 22; sealed bodies barely compress, so higher mostly costs time
+
+# What the daemon measures about itself and when it raises an alert. The
+# thresholds are starting values, not measured on real data.
+[metrics]
+enabled                    = true      # false keeps no metrics and exposes no readings
+sink                       = "memory"  # "memory", or "log" to also log each active alert
+min_samples                = 5         # samples a metric needs before a relative rule alerts
+delta_pct                  = 20.0      # percent a recall, latency, ece or Bloom rate may move between runs
+rollback_ceiling           = 1.0       # rollbacks at which an alert is raised
+extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at which an alert is raised
+
+[embedder]
+provider  = "local"                      # in-process int8 ONNX (Snowflake arctic-embed-m-v2.0) on the CPU
+cache_dir = "~/.liam/models"       # the embedder's files land here
+
+# Derives subject/predicate/object facts from the log. Off until enabled.
+[extraction]
+enabled              = false     # false makes the whole hook a no-op
+max_events_per_run   = 200
+min_event_chars      = 40
+max_event_chars      = 8192      # the rules read at most this many characters of one event
+max_competing_per_key = 5
+default_trust        = 0.5       # for a source not named below
+
+[extraction.trust]
+# source name = trust score in [0.0, 1.0]
+# backfill = 0.3
+
+[extraction.predicates]
+# predicate = { cardinality = "one" | "many", match = "exact" | "contains", grounding = "text" | "date" }
+# works_at = { cardinality = "many" }
+
+[producers]
+unknown_id = "unknown"     # producer id recorded for a client not named in [producers.clients]
+
+[producers.clients]
+# MCP client name = canonical producer id
+# ai-notetaker = "notetaker"

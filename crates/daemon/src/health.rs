@@ -170,4 +170,80 @@ mod tests {
         // Assert
         assert_eq!(health, Health::NotReady);
     }
+
+    /// Serves `lines` to the first client, then holds the connection open
+    /// until the client hangs up.
+    async fn probe_against_script(lines: Vec<Value>) -> Health {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("probe.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            for line in lines {
+                write
+                    .write_all(format!("{line}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut requests = BufReader::new(read).lines();
+            while let Ok(Some(_)) = requests.next_line().await {}
+        });
+        probe_health(&path, PROBE_WAIT).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_answers_both_requests_is_ready() {
+        // Arrange
+        let script = vec![
+            json!({"jsonrpc": "2.0", "method": "notifications/message"}),
+            json!({"jsonrpc": "2.0", "id": INITIALIZE_ID, "result": {}}),
+            json!({"jsonrpc": "2.0", "id": TOOLS_LIST_ID, "result": {"tools": []}}),
+        ];
+
+        // Act
+        let health = probe_against_script(script).await;
+
+        // Assert
+        assert_eq!(health, Health::Ready);
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_not_json_is_not_ready() {
+        // Arrange
+        let script = vec![Value::String("not a frame".to_owned())];
+
+        // Act
+        let health = probe_against_script(script).await;
+
+        // Assert
+        assert_eq!(health, Health::NotReady);
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_no_result_is_not_ready() {
+        // Arrange
+        let script = vec![json!({"jsonrpc": "2.0", "id": INITIALIZE_ID})];
+
+        // Act
+        let health = probe_against_script(script).await;
+
+        // Assert
+        assert_eq!(health, Health::NotReady);
+    }
+
+    #[tokio::test]
+    async fn a_tool_listing_that_fails_is_not_ready() {
+        // Arrange
+        let script = vec![
+            json!({"jsonrpc": "2.0", "id": INITIALIZE_ID, "result": {}}),
+            json!({"jsonrpc": "2.0", "id": TOOLS_LIST_ID, "error": {"code": 1, "message": "no"}}),
+        ];
+
+        // Act
+        let health = probe_against_script(script).await;
+
+        // Assert
+        assert_eq!(health, Health::NotReady);
+    }
 }

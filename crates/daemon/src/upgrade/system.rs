@@ -2,17 +2,16 @@
 //! The real daemon control, lock, disk probe and file copy `liam upgrade` uses.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use sysinfo::Disks;
 
 use super::{DaemonControl, DiskSpace, FileCopier, StoreLocker};
+use crate::service::launchd::{self as service, CommandRunner, SystemRunner};
+use crate::service::ServiceManager as _;
 use crate::storelock::StoreLock;
 
-/// The launchd job `packaging/install.sh` registers.
-const LAUNCHD_LABEL: &str = "dev.protocortex.liamd";
 /// How long a stopping daemon gets to release the lock, which is its drain
 /// deadline plus a margin.
 const LOCK_WAIT: Duration = Duration::from_secs(25);
@@ -23,47 +22,34 @@ const LOCK_POLL: Duration = Duration::from_millis(250);
 pub struct Launchd;
 
 impl Launchd {
-    fn domain() -> String {
-        // SAFETY: getuid has no preconditions and cannot fail.
-        format!("gui/{}", unsafe { libc::getuid() })
-    }
-
-    fn launchctl(args: &[&str]) -> anyhow::Result<Option<bool>> {
-        match Command::new("launchctl").args(args).output() {
-            Ok(output) => Ok(Some(output.status.success())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).context("could not run launchctl"),
-        }
-    }
-
-    fn plist() -> anyhow::Result<String> {
+    fn service() -> anyhow::Result<service::Launchd<SystemRunner>> {
         let home = std::env::var("HOME").context("HOME is not set")?;
-        Ok(format!("{home}/Library/LaunchAgents/{LAUNCHD_LABEL}.plist"))
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let domain = format!("gui/{}", unsafe { libc::getuid() });
+        Ok(service::Launchd::new(
+            SystemRunner,
+            domain,
+            Path::new(&home).join("Library/LaunchAgents"),
+        ))
     }
 }
 
 impl DaemonControl for Launchd {
     fn stop(&self) -> anyhow::Result<bool> {
-        let target = format!("{}/{LAUNCHD_LABEL}", Self::domain());
-        if Self::launchctl(&["print", &target])? != Some(true) {
-            return Ok(false);
-        }
-        anyhow::ensure!(
-            Self::launchctl(&["bootout", &target])? == Some(true),
-            "launchctl could not stop {LAUNCHD_LABEL}; stop liamd, then rerun"
-        );
-        Ok(true)
+        stop_job(&Self::service()?)
     }
 
     fn start(&self) -> anyhow::Result<()> {
-        let plist = Self::plist()?;
-        anyhow::ensure!(
-            Self::launchctl(&["bootstrap", &Self::domain(), &plist])? == Some(true),
-            "launchctl could not start {LAUNCHD_LABEL} again; run `launchctl bootstrap {} {plist}`",
-            Self::domain()
-        );
-        Ok(())
+        Self::service()?.load()
     }
+}
+
+fn stop_job<R: CommandRunner>(service: &service::Launchd<R>) -> anyhow::Result<bool> {
+    if !service.is_loaded()? {
+        return Ok(false);
+    }
+    service.unload()?;
+    Ok(true)
 }
 
 /// For a daemon the owner runs by hand: the store lock still refuses the
@@ -121,5 +107,99 @@ pub struct StdCopier;
 impl FileCopier for StdCopier {
     fn copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         std::fs::copy(from, to).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    /// Answers every launchctl call with the same exit status.
+    struct FixedRunner(bool);
+
+    impl CommandRunner for FixedRunner {
+        fn run(&self, _program: &str, _args: &[&str], _timeout: Duration) -> io::Result<bool> {
+            Ok(self.0)
+        }
+    }
+
+    fn job(loaded: bool) -> service::Launchd<FixedRunner> {
+        service::Launchd::new(
+            FixedRunner(loaded),
+            "gui/501".to_owned(),
+            std::path::PathBuf::from("/nonexistent"),
+        )
+    }
+
+    #[test]
+    fn a_loaded_job_is_stopped_and_one_that_is_not_loaded_is_left_alone() {
+        // Arrange / Act
+        let stopped = stop_job(&job(true)).unwrap();
+        let idle = stop_job(&job(false)).unwrap();
+
+        // Assert
+        assert!(stopped);
+        assert!(!idle);
+    }
+
+    #[test]
+    fn without_daemon_control_nothing_is_stopped_and_start_succeeds() {
+        // Arrange / Act
+        let stopped = NoDaemonControl.stop().unwrap();
+        let started = NoDaemonControl.start();
+
+        // Assert
+        assert!(!stopped);
+        assert!(started.is_ok());
+    }
+
+    #[test]
+    fn the_locker_retries_until_a_held_lock_is_released() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let held = StoreLock::acquire(&database).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(LOCK_POLL * 2);
+            drop(held);
+        });
+
+        // Act
+        let lock = SystemLocker.lock(&database);
+
+        // Assert
+        release.join().unwrap();
+        assert!(lock.is_ok());
+    }
+
+    #[test]
+    fn the_disk_probe_reports_space_for_an_existing_path_and_fails_for_a_missing_one() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+
+        // Act
+        let present = SystemDisk.available(&dir.path().join("liam.db"));
+        let missing = SystemDisk.available(&dir.path().join("absent/liam.db"));
+
+        // Assert
+        assert!(present.is_ok());
+        assert!(missing.is_err());
+    }
+
+    #[test]
+    fn the_copier_copies_a_file() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        let to = dir.path().join("to");
+        std::fs::write(&from, "data").unwrap();
+
+        // Act
+        StdCopier.copy(&from, &to).unwrap();
+
+        // Assert
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "data");
     }
 }

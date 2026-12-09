@@ -1,0 +1,1045 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use liam_log::crypto::{CryptoError, KeychainItems, MemoryKeychain};
+use liam_model::{Embedder, MockEmbedder};
+use zeroize::Zeroizing;
+
+use super::*;
+use crate::event_log::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
+use crate::service::Plist;
+
+#[derive(Default)]
+struct FakeService {
+    loaded: Mutex<bool>,
+    installs: AtomicUsize,
+    removes: AtomicUsize,
+    fail_install: bool,
+}
+
+impl ServiceManager for FakeService {
+    fn install(&self, _plist: &Plist) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.fail_install, "launchctl refused the job");
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        *self.loaded.lock().unwrap() = true;
+        Ok(())
+    }
+    fn remove(&self) -> anyhow::Result<()> {
+        self.removes.fetch_add(1, Ordering::SeqCst);
+        *self.loaded.lock().unwrap() = false;
+        Ok(())
+    }
+    fn is_loaded(&self) -> anyhow::Result<bool> {
+        Ok(*self.loaded.lock().unwrap())
+    }
+}
+
+#[derive(Default)]
+struct FakeKeychain {
+    inner: MemoryKeychain,
+    adds: AtomicUsize,
+    fail_add: bool,
+}
+
+impl KeychainItems for FakeKeychain {
+    fn read(&self, s: &str, a: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
+        self.inner.read(s, a)
+    }
+    fn add(&self, s: &str, a: &str, secret: &[u8]) -> Result<(), CryptoError> {
+        if self.fail_add {
+            return Err(CryptoError::KeychainLocked);
+        }
+        self.adds.fetch_add(1, Ordering::SeqCst);
+        self.inner.add(s, a, secret)
+    }
+    fn remove(&self, s: &str, a: &str) -> Result<(), CryptoError> {
+        self.inner.remove(s, a)
+    }
+}
+
+#[derive(Default)]
+struct FakeLoader {
+    calls: AtomicUsize,
+    fail: bool,
+    /// A registry file to create before failing, as a daemon that started
+    /// while setup was still running would.
+    plant_registry: Option<PathBuf>,
+    /// A folder to make read-only before failing, so removing what setup
+    /// made there fails too.
+    lock_folder: Option<PathBuf>,
+}
+
+impl EmbedderLoader for FakeLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(registry) = &self.plant_registry {
+            std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+            std::fs::write(registry, "").unwrap();
+        }
+        if let Some(folder) = &self.lock_folder {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        anyhow::ensure!(!self.fail, "the model download failed");
+        Ok(Arc::new(MockEmbedder::new(8)))
+    }
+}
+
+#[derive(Default)]
+struct FakeReadiness {
+    calls: AtomicUsize,
+    fail: bool,
+}
+
+impl Readiness for FakeReadiness {
+    fn wait_ready(&self, _socket: &Path, _timeout: Duration) -> anyhow::Result<()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        anyhow::ensure!(!self.fail, "the daemon did not answer in time");
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Fakes {
+    service: FakeService,
+    keychain: Arc<FakeKeychain>,
+    loader: FakeLoader,
+    readiness: FakeReadiness,
+    model_cached: AtomicBool,
+    out: Mutex<Vec<u8>>,
+}
+
+fn run(home: &Path, fakes: &Fakes, options: &SetupOptions) -> Result<SetupReport, SetupError> {
+    run_waiting(home, fakes, options, Duration::from_secs(20))
+}
+
+fn run_waiting(
+    home: &Path,
+    fakes: &Fakes,
+    options: &SetupOptions,
+    lock_wait: Duration,
+) -> Result<SetupReport, SetupError> {
+    run_as(
+        home,
+        Path::new("/home/ada/.local/bin/liam"),
+        fakes,
+        options,
+        lock_wait,
+    )
+}
+
+fn run_as(
+    home: &Path,
+    exe: &Path,
+    fakes: &Fakes,
+    options: &SetupOptions,
+    lock_wait: Duration,
+) -> Result<SetupReport, SetupError> {
+    let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
+    let out: &Mutex<dyn Write + Send> = &fakes.out;
+    let model_cached = |_: &str| fakes.model_cached.load(Ordering::SeqCst);
+    let env = SetupEnv {
+        home,
+        exe,
+        version: "0.4.0",
+        service: &fakes.service,
+        keychain: &keychain,
+        loader: &fakes.loader,
+        readiness: &fakes.readiness,
+        model_cached: &model_cached,
+        out,
+        lock_wait,
+    };
+    setup(&env, options)
+}
+
+fn options() -> SetupOptions {
+    SetupOptions {
+        fetch_model: true,
+        explicit: true,
+        key_source: MasterKeySource::Keychain,
+        receipt: Some((InstallMethod::Script, PathBuf::from("/home/ada/.local/bin"))),
+    }
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+                files.insert(path.clone(), (std::fs::read(&path).unwrap(), modified));
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn a_fresh_run_creates_the_folder_config_key_receipt_and_job() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+
+    // Act
+    let report = run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    let liam = home.path().join(".liam");
+    assert_eq!(
+        std::fs::metadata(&liam).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let config = std::fs::read_to_string(liam.join("liam.toml")).unwrap();
+    assert!(config.contains("master_key = \"keychain\""), "{config}");
+    assert!(fakes
+        .keychain
+        .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        .unwrap()
+        .is_some());
+    assert!(liam.join("install.toml").is_file());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.readiness.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        report.created,
+        vec![
+            Step::Folder,
+            Step::Config,
+            Step::Key,
+            Step::Receipt,
+            Step::JobInstall
+        ]
+    );
+}
+
+#[test]
+fn a_second_run_changes_nothing() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    fakes.model_cached.store(true, Ordering::SeqCst);
+    let before = snapshot(&home.path().join(".liam"));
+
+    // Act
+    let report = run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert_eq!(snapshot(&home.path().join(".liam")), before);
+    assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 1);
+    assert!(!report.created.contains(&Step::Config));
+    assert!(!report.created.contains(&Step::Key));
+    assert!(!report.created.contains(&Step::JobInstall));
+}
+
+#[test]
+fn without_a_model_fetch_the_loader_is_never_called() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let options = SetupOptions {
+        fetch_model: false,
+        ..options()
+    };
+
+    // Act
+    run(home.path(), &fakes, &options).unwrap();
+
+    // Assert
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn each_failing_step_undoes_what_earlier_steps_created_in_reverse_order() {
+    // Arrange
+    let cases = [
+        Step::Folder,
+        Step::Config,
+        Step::Key,
+        Step::ModelFetch,
+        Step::Receipt,
+        Step::JobInstall,
+        Step::ReadyWait,
+    ];
+    let undoable = [Step::Config, Step::Key, Step::Receipt, Step::JobInstall];
+    for failing in cases {
+        for preexisting_config in [false, true] {
+            if preexisting_config && matches!(failing, Step::Folder | Step::Config) {
+                continue;
+            }
+            let home = tempfile::tempdir().unwrap();
+            let liam = home.path().join(".liam");
+            let config = liam.join("liam.toml");
+            let original = "# mine\n[gc]\n";
+            let mut fakes = Fakes::default();
+            match failing {
+                Step::Folder => std::fs::write(&liam, "in the way").unwrap(),
+                Step::Config => {
+                    std::fs::create_dir(&liam).unwrap();
+                    std::fs::write(liam.join("setup.lock"), "").unwrap();
+                    std::fs::set_permissions(&liam, std::fs::Permissions::from_mode(0o500))
+                        .unwrap();
+                }
+                Step::Key => {
+                    fakes.keychain = Arc::new(FakeKeychain {
+                        fail_add: true,
+                        ..FakeKeychain::default()
+                    })
+                }
+                Step::ModelFetch => fakes.loader.fail = true,
+                Step::Receipt => std::fs::create_dir_all(liam.join("install.toml")).unwrap(),
+                Step::JobInstall => fakes.service.fail_install = true,
+                Step::ReadyWait => fakes.readiness.fail = true,
+            }
+            if preexisting_config {
+                std::fs::create_dir_all(&liam).unwrap();
+                std::fs::write(&config, original).unwrap();
+            }
+            let would_create: Vec<Step> = undoable
+                .iter()
+                .copied()
+                .filter(|step| !(preexisting_config && *step == Step::Config))
+                .collect();
+            let order = [
+                Step::Folder,
+                Step::Config,
+                Step::Key,
+                Step::ModelFetch,
+                Step::Receipt,
+                Step::JobInstall,
+                Step::ReadyWait,
+            ];
+            let failing_at = order.iter().position(|step| *step == failing).unwrap();
+            let mut expected: Vec<Step> = would_create
+                .iter()
+                .copied()
+                .filter(|step| order.iter().position(|s| s == step).unwrap() < failing_at)
+                .collect();
+            expected.reverse();
+
+            // Act
+            let options = SetupOptions {
+                explicit: failing != Step::Key,
+                ..options()
+            };
+            let error = run(home.path(), &fakes, &options).unwrap_err();
+
+            // Assert
+            let label = format!("{failing:?}, preexisting config: {preexisting_config}");
+            assert_eq!(error.step, failing, "{label}");
+            assert!(
+                error.to_string().contains(&format!("{failing:?}")),
+                "{label}"
+            );
+            assert_eq!(error.rolled_back, expected, "{label}");
+            if failing != Step::Folder {
+                assert!(liam.is_dir(), "{label}");
+            }
+            if failing == Step::Config {
+                std::fs::set_permissions(&liam, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            if failing != Step::Folder {
+                assert!(!liam.join("install.toml").is_file(), "{label}");
+                assert!(
+                    fakes
+                        .keychain
+                        .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+                        .unwrap()
+                        .is_none(),
+                    "{label}"
+                );
+                assert!(!*fakes.service.loaded.lock().unwrap(), "{label}");
+                assert_eq!(config.exists(), preexisting_config, "{label}");
+            }
+            if preexisting_config {
+                assert_eq!(
+                    std::fs::read_to_string(&config).unwrap(),
+                    original,
+                    "{label}"
+                );
+            }
+        }
+    }
+}
+
+fn output(fakes: &Fakes) -> String {
+    String::from_utf8(fakes.out.lock().unwrap().clone()).unwrap()
+}
+
+fn failing_keychain() -> Arc<FakeKeychain> {
+    Arc::new(FakeKeychain {
+        fail_add: true,
+        ..FakeKeychain::default()
+    })
+}
+
+/// Seeds the registry in `data/log` with the key in `keychain`, as a daemon
+/// that ran earlier would have.
+fn seed_registry(home: &Path, keychain: &Arc<dyn KeychainItems>) {
+    let log_dir = home.join(".liam/data/log");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let master =
+        KeychainMaster::open_or_create(keychain, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
+    liam_log::crypto::KeyRegistry::open(&log_dir, Arc::new(master)).unwrap();
+}
+
+fn stored_key(fakes: &Fakes) -> Option<Vec<u8>> {
+    fakes
+        .keychain
+        .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        .unwrap()
+        .map(|key| key.to_vec())
+}
+
+#[test]
+fn an_existing_keychain_item_that_matches_the_registry_is_adopted() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
+    seed_registry(home.path(), &keychain);
+    let before = stored_key(&fakes);
+    let adds = fakes.keychain.adds.load(Ordering::SeqCst);
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert_eq!(stored_key(&fakes), before);
+    assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), adds);
+    let config = std::fs::read_to_string(home.path().join(".liam/liam.toml")).unwrap();
+    assert!(config.contains("master_key = \"keychain\""), "{config}");
+}
+
+#[test]
+fn an_existing_keychain_item_that_does_not_match_the_registry_is_refused() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let other: Arc<dyn KeychainItems> = Arc::new(MemoryKeychain::default());
+    seed_registry(home.path(), &other);
+    let own: Arc<dyn KeychainItems> = fakes.keychain.clone();
+    KeychainMaster::open_or_create(&own, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
+    let before = stored_key(&fakes);
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert_eq!(stored_key(&fakes), before);
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 0);
+    assert!(!home.path().join(".liam/liam.toml").exists());
+}
+
+#[test]
+fn a_key_file_that_matches_the_registry_is_adopted_and_one_that_does_not_is_refused() {
+    // Arrange
+    let file_options = SetupOptions {
+        key_source: MasterKeySource::File,
+        ..options()
+    };
+    for matching in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let fakes = Fakes::default();
+        let liam = home.path().join(".liam");
+        let log_dir = liam.join("data/log");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let key_path = liam.join("liam.key");
+        FileMaster::generate(&key_path).unwrap();
+        let sealed_with = if matching {
+            key_path.clone()
+        } else {
+            let other = home.path().join("other.key");
+            FileMaster::generate(&other).unwrap();
+            other
+        };
+        liam_log::crypto::KeyRegistry::open(
+            &log_dir,
+            Arc::new(FileMaster::open(&sealed_with).unwrap()),
+        )
+        .unwrap();
+        let before = std::fs::read(&key_path).unwrap();
+
+        // Act
+        let result = run(home.path(), &fakes, &file_options);
+
+        // Assert
+        assert_eq!(result.is_ok(), matching);
+        assert_eq!(std::fs::read(&key_path).unwrap(), before);
+        assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 0);
+        let config = std::fs::read_to_string(liam.join("liam.toml")).ok();
+        assert_eq!(
+            config.is_some_and(|text| text.contains("master_key = \"file\"")),
+            matching
+        );
+    }
+}
+
+#[test]
+fn a_leftover_key_with_no_store_is_refused_and_nothing_is_written() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let own: Arc<dyn KeychainItems> = fakes.keychain.clone();
+    KeychainMaster::open_or_create(&own, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
+    let before = stored_key(&fakes);
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(
+        format!("{:#}", error.source).contains("liam uninstall --purge"),
+        "{:#}",
+        error.source
+    );
+    assert_eq!(stored_key(&fakes), before);
+    assert!(!home.path().join(".liam/liam.toml").exists());
+    assert!(!home.path().join(".liam/install.toml").exists());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_explicit_setup_with_a_failing_keychain_falls_back_to_the_key_file() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        keychain: failing_keychain(),
+        ..Fakes::default()
+    };
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    let liam = home.path().join(".liam");
+    let config = std::fs::read_to_string(liam.join("liam.toml")).unwrap();
+    assert!(config.contains("master_key = \"file\""), "{config}");
+    assert!(liam.join("liam.key").is_file());
+    assert!(output(&fakes).contains("falling back to the key file"));
+}
+
+#[test]
+fn an_automatic_setup_with_a_failing_keychain_fails_and_writes_no_key() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        keychain: failing_keychain(),
+        ..Fakes::default()
+    };
+    let options = SetupOptions {
+        explicit: false,
+        ..options()
+    };
+
+    // Act
+    let error = run(home.path(), &fakes, &options).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(
+        format!("{:#}", error.source).contains("liam setup"),
+        "{:#}",
+        error.source
+    );
+    assert!(!home.path().join(".liam/liam.key").exists());
+    assert!(stored_key(&fakes).is_none());
+}
+
+#[test]
+fn setup_says_that_any_process_of_the_user_can_read_the_key_in_both_sources() {
+    // Arrange
+    let sources = [MasterKeySource::Keychain, MasterKeySource::File];
+    for key_source in sources {
+        let home = tempfile::tempdir().unwrap();
+        let fakes = Fakes::default();
+        let options = SetupOptions {
+            key_source,
+            ..options()
+        };
+
+        // Act
+        run(home.path(), &fakes, &options).unwrap();
+
+        // Assert
+        assert!(
+            output(&fakes).contains("Any process running as your user can read the master key"),
+            "{key_source:?}"
+        );
+    }
+}
+
+#[test]
+fn two_threads_setting_up_at_once_make_one_key_and_one_config() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let barrier = std::sync::Barrier::new(2);
+
+    // Act
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    run(home.path(), &fakes, &options())
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    // Assert
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 1);
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    let created_configs = results
+        .iter()
+        .filter(|r| r.as_ref().unwrap().created.contains(&Step::Config))
+        .count();
+    let created_keys = results
+        .iter()
+        .filter(|r| r.as_ref().unwrap().created.contains(&Step::Key))
+        .count();
+    assert_eq!((created_configs, created_keys), (1, 1));
+}
+
+#[test]
+fn a_lock_held_past_the_wait_fails_the_waiter_and_writes_nothing() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let held = SetupLock::acquire(home.path(), Duration::from_secs(5)).unwrap();
+    let before = snapshot(&home.path().join(".liam"));
+
+    // Act
+    let error =
+        run_waiting(home.path(), &fakes, &options(), Duration::from_millis(150)).unwrap_err();
+
+    // Assert
+    assert!(error.to_string().contains("setup in progress"), "{error}");
+    assert_eq!(snapshot(&home.path().join(".liam")), before);
+    assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 0);
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[test]
+fn a_lock_file_replaced_while_waiting_is_detected_and_the_lock_retaken() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let lock_path = home.path().join(".liam").join("setup.lock");
+    let held = SetupLock::acquire(home.path(), Duration::from_secs(5)).unwrap();
+
+    // Act
+    let (waiter, second) = std::thread::scope(|scope| {
+        let waiter =
+            scope.spawn(|| SetupLock::acquire(home.path(), Duration::from_secs(10)).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::write(&lock_path, "").unwrap();
+        drop(held);
+        let waiter = waiter.join().unwrap();
+        // The waiter must hold the new file, so a third taker has to wait.
+        let second = SetupLock::acquire(home.path(), Duration::from_millis(150));
+        (waiter, second)
+    });
+
+    // Assert
+    let error = second.unwrap_err();
+    assert!(error.to_string().contains("setup in progress"), "{error}");
+    drop(waiter);
+}
+
+#[test]
+fn a_rollback_keeps_a_key_the_daemon_already_registered() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        loader: FakeLoader {
+            fail: true,
+            plant_registry: Some(home.path().join(".liam/data/log").join(REGISTRY_FILE)),
+            ..FakeLoader::default()
+        },
+        ..Fakes::default()
+    };
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::ModelFetch);
+    assert!(stored_key(&fakes).is_some());
+    assert!(output(&fakes).contains("keeping the master key in the keychain"));
+}
+
+#[test]
+fn a_fallback_key_file_does_not_duplicate_a_configured_key_file() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let liam = home.path().join(".liam");
+    std::fs::create_dir_all(&liam).unwrap();
+    let key_path = home.path().join("keys/mine.key");
+    std::fs::write(
+        liam.join("liam.toml"),
+        format!("[encryption]\nkey_file = \"{}\"\n", key_path.display()),
+    )
+    .unwrap();
+    let fakes = Fakes {
+        keychain: failing_keychain(),
+        ..Fakes::default()
+    };
+    std::fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    let text = std::fs::read_to_string(liam.join("liam.toml")).unwrap();
+    let table: toml::Table = toml::from_str(&text).expect(&text);
+    let encryption = table["encryption"].as_table().unwrap();
+    assert_eq!(encryption["master_key"].as_str(), Some("file"));
+    assert_eq!(
+        encryption["key_file"].as_str(),
+        Some(key_path.to_str().unwrap())
+    );
+    assert!(key_path.is_file());
+    assert!(!liam.join("liam.key").exists());
+}
+
+#[test]
+fn a_step_is_named_in_plain_words() {
+    // Arrange / Act
+    let names: Vec<String> = STEPS.iter().map(ToString::to_string).collect();
+
+    // Assert
+    assert_eq!(
+        names,
+        [
+            "folder",
+            "config",
+            "key",
+            "model download",
+            "install receipt",
+            "launchd job",
+            "daemon start"
+        ]
+    );
+}
+
+fn write_config(home: &Path, text: &str) -> PathBuf {
+    let liam = home.join(".liam");
+    std::fs::create_dir_all(&liam).unwrap();
+    let path = liam.join("liam.toml");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn the_probe_gives_up_with_the_socket_named_when_nothing_listens() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("liamd.sock");
+
+    // Act
+    let error = ProbeReadiness
+        .wait_ready(&socket, PROBE_INTERVAL + Duration::from_millis(50))
+        .unwrap_err();
+
+    // Assert
+    assert!(
+        error.to_string().contains("no ready answer from"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("liamd.sock"), "{error}");
+}
+
+#[test]
+fn a_log_with_no_key_anywhere_is_refused_and_no_new_key_is_made() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let log_dir = home.path().join(".liam/data/log");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(log_dir.join(REGISTRY_FILE), "").unwrap();
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(
+        format!("{:#}", error.source).contains("its key is missing"),
+        "{:#}",
+        error.source
+    );
+    assert_eq!(stored_key(&fakes), None);
+}
+
+#[test]
+fn a_key_file_that_cannot_be_read_is_refused_when_a_log_exists() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let liam = home.path().join(".liam");
+    std::fs::create_dir_all(liam.join("data/log")).unwrap();
+    std::fs::write(liam.join("data/log").join(REGISTRY_FILE), "").unwrap();
+    std::fs::write(liam.join("liam.key"), "too short").unwrap();
+    let file_options = SetupOptions {
+        key_source: MasterKeySource::File,
+        ..options()
+    };
+
+    // Act
+    let error = run(home.path(), &fakes, &file_options).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(
+        format!("{error:#}").contains("could not read the key file"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_keychain_the_config_chose_does_not_fall_back_to_a_file() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        keychain: failing_keychain(),
+        ..Fakes::default()
+    };
+    write_config(home.path(), "[encryption]\nmaster_key = \"keychain\"\n");
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(!home.path().join(".liam/liam.key").exists());
+    assert!(
+        format!("{:#}", error.source).contains("could not store the master key"),
+        "{:#}",
+        error.source
+    );
+}
+
+#[test]
+fn a_key_file_that_cannot_be_written_fails_the_key_step() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    write_config(
+        home.path(),
+        "[encryption]\nmaster_key = \"file\"\nkey_file = \"~/missing/liam.key\"\n",
+    );
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(
+        format!("{:#}", error.source).contains("could not write the key file"),
+        "{:#}",
+        error.source
+    );
+}
+
+#[test]
+fn a_config_that_cannot_be_rewritten_removes_the_key_made_for_it() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let config = write_config(home.path(), "[gc]\n");
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Key);
+    assert!(
+        format!("{:#}", error.source).contains("could not write"),
+        "{:#}",
+        error.source
+    );
+    assert_eq!(stored_key(&fakes), None);
+}
+
+#[test]
+fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let mut fakes = Fakes::default();
+    let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
+    seed_registry(home.path(), &keychain);
+    let config = write_config(home.path(), "[gc]\n");
+    fakes.readiness.fail = true;
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::ReadyWait);
+    assert_eq!(
+        error.rolled_back,
+        [Step::JobInstall, Step::Receipt, Step::Key]
+    );
+    assert_eq!(std::fs::read_to_string(config).unwrap(), "[gc]\n");
+}
+
+#[test]
+fn a_rollback_restores_the_receipt_that_was_there_before() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let mut fakes = Fakes::default();
+    fakes.service.fail_install = true;
+    let old = Receipt {
+        method: InstallMethod::Script,
+        bin_dir: PathBuf::from("/home/ada/old/bin"),
+        version: "0.1.0".to_owned(),
+    };
+    std::fs::create_dir_all(home.path().join(".liam")).unwrap();
+    receipt::write(home.path(), &old).unwrap();
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::JobInstall);
+    assert_eq!(receipt::read(home.path()).unwrap().receipt, Some(old));
+}
+
+#[test]
+fn a_cellar_install_writes_a_homebrew_receipt_without_an_override() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let exe = Path::new("/opt/homebrew/Cellar/liam/0.4.0/bin/liam");
+    let detected = SetupOptions {
+        receipt: None,
+        ..options()
+    };
+
+    // Act
+    run_as(home.path(), exe, &fakes, &detected, Duration::from_secs(20)).unwrap();
+
+    // Assert
+    let written = receipt::read(home.path()).unwrap().receipt.unwrap();
+    assert_eq!(written.method, InstallMethod::Homebrew);
+    assert_eq!(written.bin_dir, PathBuf::from(HOMEBREW_BIN_DIR));
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_unmanaged_binary_writes_no_receipt_and_installs_the_job_beside_it() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let unmanaged = SetupOptions {
+        receipt: None,
+        ..options()
+    };
+
+    // Act
+    let report = run(home.path(), &fakes, &unmanaged).unwrap();
+
+    // Assert
+    assert!(!report.created.contains(&Step::Receipt));
+    assert!(!home.path().join(".liam/install.toml").exists());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_line_the_output_cannot_take_is_dropped() {
+    // Arrange
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let out: Mutex<Broken> = Mutex::new(Broken);
+
+    // Act
+    say(&out, "hello");
+
+    // Assert
+    assert!(out.lock().is_ok());
+}
+
+#[test]
+fn removing_a_path_that_cannot_be_removed_names_it() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+
+    // Act
+    let missing = remove_file(&dir.path().join("absent"));
+    let error = remove_file(dir.path()).unwrap_err();
+
+    // Assert
+    assert!(missing.is_ok());
+    assert!(error.to_string().contains("could not remove"), "{error}");
+}
+
+#[test]
+fn a_config_without_a_final_newline_gets_the_encryption_section_on_its_own_line() {
+    // Arrange / Act
+    let text = with_master_key("[gc]", MasterKeySource::Keychain);
+
+    // Assert
+    assert_eq!(text, "[gc]\n[encryption]\nmaster_key = \"keychain\"\n");
+}
+
+#[test]
+fn a_tilde_key_file_needs_a_home_to_expand_against() {
+    // Arrange
+    let text = "[encryption]\nkey_file = \"~/liam.key\"\n";
+
+    // Act
+    let error = encryption_of(text, Path::new("liam.toml"), "").unwrap_err();
+
+    // Assert
+    assert!(error.to_string().contains("HOME is not set"), "{error}");
+}
+
+#[test]
+fn a_rollback_that_cannot_remove_a_file_says_so_and_goes_on() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let liam = home.path().join(".liam");
+    let mut fakes = Fakes::default();
+    fakes.loader.fail = true;
+    fakes.loader.lock_folder = Some(liam.clone());
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+    std::fs::set_permissions(&liam, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Assert
+    assert_eq!(error.step, Step::ModelFetch);
+    assert_eq!(error.rolled_back, [Step::Key]);
+    assert!(
+        output(&fakes).contains("could not undo the config step, remove it by hand"),
+        "{}",
+        output(&fakes)
+    );
+}
