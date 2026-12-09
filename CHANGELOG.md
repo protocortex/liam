@@ -210,13 +210,20 @@ All notable changes to LIAM are recorded here. The format follows
   `liamd` tightens an existing `~/.liam`, the snapshot directory and the database files that are wider, never through
   a symbolic link or a `..` out of `~/.liam`, and only warns for a directory you pointed it at. The umask applies to the whole process, so a file `liam` writes to a
   path you choose (for example `--vectors-out`) is created owner-only, and child processes inherit it.
-- `liamd` now logs one warning at start when `liam.toml` is not found, naming the path and saying that mock models
-  are in use. Before, it ran with mock models and said nothing.
+- `liamd` now logs one warning at start when `liam.toml` is not found, naming the path and saying that it runs with
+  the built-in default config. Before, it ran with mock models and said nothing.
 - The daemon now refuses a `gc.episode_retention_days` outside 1 to 36500 and a `gc.interval_hours` outside 1 to 8760
   at config load. Before, `0` days deleted every episode at the next sweep and `0` hours stopped maintenance. A
   maintenance task that ends abnormally is now logged at error level at shutdown.
 - Batch embedding with the default embedder failed above 16 texts. The default embedder now embeds one text per
   call, so a text gets the same vector alone or in a batch.
+- Consolidation's mention repair now does linear work per run. It used to walk each version chain once per new
+  version, so 2,000 versions of one subject took about 60 seconds. They now take under 0.1 seconds, and 12,000 take
+  about half a second.
+- `liamd` now empties the SQLite write-ahead log at the end of every consolidation run, including a failed one, and at
+  a clean stop, unless a reader still holds it. Each connection also sets `journal_size_limit`, so a checkpoint trims
+  the file to 64 MiB. Before, the file kept the largest size it had reached until the daemon stopped. See
+  [disk and retention](docs/operations/disk-and-retention.md).
 
 ### Upgrading
 

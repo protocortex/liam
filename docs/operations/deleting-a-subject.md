@@ -45,7 +45,8 @@ What to know before you rely on it:
   needs each name deleted.
 - `secure_delete` lowers the risk that freed pages keep text, and does not
   remove it on an SSD or a copy-on-write file system.
-- Nothing is deleted by age unless the owner sets a retention policy.
+- Only episodes expire by age, after `gc.episode_retention_days`. Facts, entities
+  and their old versions stay until you delete the subject.
 
 `liamd encrypt-log` seals an existing plaintext log in place, with the daemon
 stopped.
