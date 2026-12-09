@@ -64,3 +64,19 @@ async fn promoting_a_lineage_that_is_already_hot_is_stale_and_embeds_nothing() {
     assert_eq!(report.failed, 0);
     assert_eq!(embedder.calls(), 0);
 }
+
+#[test]
+fn every_embedder_double_reports_the_width_it_wraps() {
+    // Arrange
+    let scripted = || ScriptedEmbedder::new(DIMS, &[]);
+
+    // Act
+    let widths = [
+        scripted().dims(),
+        CountingEmbedder::new(scripted()).dims(),
+        FailOnNthEmbedder::new(scripted(), 1).dims(),
+    ];
+
+    // Assert
+    assert_eq!(widths, [DIMS; 3]);
+}

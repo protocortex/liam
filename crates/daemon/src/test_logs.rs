@@ -49,3 +49,24 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for ThreadCapture {
         ThreadCapture
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn flushing_the_capture_keeps_what_was_written() {
+        // Arrange
+        capture();
+        let mut writer = ThreadCapture;
+
+        // Act
+        writer.write_all(b"a line").expect("write");
+        writer.flush().expect("flush");
+
+        // Assert
+        assert_eq!(captured(), "a line");
+    }
+}

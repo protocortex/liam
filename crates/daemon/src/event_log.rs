@@ -460,7 +460,7 @@ impl MasterKeySource {
 }
 
 /// One place a master key copy lives.
-enum KeyLocation {
+pub(crate) enum KeyLocation {
     File(PathBuf),
     Keychain,
 }
@@ -500,7 +500,10 @@ fn write_new_key_copy(
     }
 }
 
-fn remove_key_copy(location: KeyLocation, keychain: &Arc<dyn KeychainItems>) -> anyhow::Result<()> {
+pub(crate) fn remove_key_copy(
+    location: KeyLocation,
+    keychain: &Arc<dyn KeychainItems>,
+) -> anyhow::Result<()> {
     match location {
         KeyLocation::File(path) => std::fs::remove_file(&path)
             .with_context(|| format!("could not remove the key file {}", path.display())),
