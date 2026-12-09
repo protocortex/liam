@@ -74,6 +74,31 @@ pub(crate) fn hub_file_cached(cache_dir: &str, repo: &str, revision: &str, file:
         .is_some()
 }
 
+/// Whether a `.part` file of `repo` under `cache_dir` was written within
+/// `within`. hf-hub streams a download into one and renames it when done, so a
+/// stale one is the debris of a stopped download, not a live one.
+pub(crate) fn hub_download_in_progress(
+    cache_dir: &str,
+    repo: &str,
+    within: std::time::Duration,
+) -> bool {
+    let blobs = hf_hub::Cache::new(PathBuf::from(cache_dir))
+        .repo(hf_hub::Repo::new(repo.to_string(), hf_hub::RepoType::Model))
+        .blob_path("");
+    let Ok(entries) = std::fs::read_dir(blobs) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.path().extension().is_some_and(|ext| ext == "part")
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age <= within)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

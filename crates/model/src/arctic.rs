@@ -50,7 +50,7 @@ pub struct ArcticEmbedder {
 impl ArcticEmbedder {
     /// Load the model into `cache_dir`, producing vectors `dims` wide.
     pub fn load(dims: usize, cache_dir: &str, caller: NoticeCaller) -> Result<Self> {
-        crate::embedder::validate_dims(EMBEDDER_MODEL_ID, dims, NATIVE_DIMS)?;
+        Self::validate_dims(dims)?;
         let model = load_session(
             cache_dir,
             caller,
@@ -62,6 +62,34 @@ impl ArcticEmbedder {
             model: std::sync::Arc::new(tokio::sync::Mutex::new(model)),
             dims,
         })
+    }
+}
+
+impl ArcticEmbedder {
+    /// Checks `dims` against the model's native width, the rule `load` applies
+    /// before touching the cache.
+    pub fn validate_dims(dims: usize) -> Result<()> {
+        crate::embedder::validate_dims(EMBEDDER_MODEL_ID, dims, NATIVE_DIMS)
+    }
+
+    /// Whether every pinned model file is already in `cache_dir`, so `load`
+    /// needs no download.
+    pub fn files_cached(cache_dir: &str) -> bool {
+        let pinned = &ARCTIC_EMBED_M_V2;
+        pinned.files().into_iter().all(|file| {
+            download_notice::hub_file_cached(
+                cache_dir,
+                pinned.repo,
+                pinned.revision,
+                file.remote_path,
+            )
+        })
+    }
+
+    /// Whether a download into `cache_dir` wrote to a partial file within the
+    /// last `within`.
+    pub fn download_in_progress(cache_dir: &str, within: std::time::Duration) -> bool {
+        download_notice::hub_download_in_progress(cache_dir, ARCTIC_EMBED_M_V2.repo, within)
     }
 }
 
@@ -309,5 +337,60 @@ mod tests {
                 512
             ))
         );
+    }
+
+    /// Writes a partial download the way hf-hub leaves one, last touched
+    /// `age` ago.
+    fn partial_download(cache: &std::path::Path, age: std::time::Duration) {
+        let blobs = cache
+            .join("models--Snowflake--snowflake-arctic-embed-m-v2.0")
+            .join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let part = std::fs::File::create(blobs.join("abc123.part")).unwrap();
+        part.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+
+    #[test]
+    fn a_recently_written_partial_file_is_a_download_in_progress() {
+        // Arrange
+        let cache = tempfile::tempdir().unwrap();
+        partial_download(cache.path(), std::time::Duration::from_secs(5));
+
+        // Act
+        let in_progress =
+            super::ArcticEmbedder::download_in_progress(cache.path().to_str().unwrap(), WINDOW);
+
+        // Assert
+        assert!(in_progress);
+    }
+
+    #[test]
+    fn a_stale_partial_file_is_not_a_download_in_progress() {
+        // Arrange
+        let cache = tempfile::tempdir().unwrap();
+        partial_download(cache.path(), std::time::Duration::from_secs(3600));
+
+        // Act
+        let in_progress =
+            super::ArcticEmbedder::download_in_progress(cache.path().to_str().unwrap(), WINDOW);
+
+        // Assert
+        assert!(!in_progress);
+    }
+
+    #[test]
+    fn an_empty_cache_has_no_download_in_progress() {
+        // Arrange
+        let cache = tempfile::tempdir().unwrap();
+
+        // Act
+        let in_progress =
+            super::ArcticEmbedder::download_in_progress(cache.path().to_str().unwrap(), WINDOW);
+
+        // Assert
+        assert!(!in_progress);
     }
 }

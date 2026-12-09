@@ -259,6 +259,46 @@ async fn the_tool_ranks_by_a_query_and_drops_what_is_not_close() {
 }
 
 #[tokio::test]
+async fn a_query_lists_unranked_and_degraded_while_no_embedder_is_loaded() {
+    // Arrange
+    let store = Arc::new(
+        DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+            .await
+            .unwrap(),
+    );
+    let seeding = MemoryServer::new(Arc::clone(&store), Arc::new(MockEmbedder::new(DIMS)), 30);
+    let near = seed(&seeding, Seed::default()).await;
+    let far = seed(
+        &seeding,
+        Seed {
+            text: "an unrelated note about holiday rotas",
+            children: vec![("other".to_string(), ChildKind::Node)],
+            ..Seed::default()
+        },
+    )
+    .await;
+    let slot = Arc::new(liam_daemon::models::EmbedderSlot::empty());
+    let server = MemoryServer::with_embedder_slot(store, slot, 30)
+        .with_min_summary_similarity(STRICT_SIMILARITY);
+
+    // Act
+    let reply = read(
+        &server,
+        SummariesArgs {
+            query: Some(QUESTION.to_string()),
+            ..tool_args()
+        },
+    )
+    .await;
+
+    // Assert
+    assert!(!reply.is_error(), "{}", reply.text());
+    assert!(reply.text().contains(&near), "{}", reply.text());
+    assert!(reply.text().contains(&far), "{}", reply.text());
+    assert_eq!(reply.degraded(), [Degraded::EmbedFailed]);
+}
+
+#[tokio::test]
 async fn one_summary_is_walked_down_to_its_children_derivations_and_closure() {
     // Arrange
     let server = server().await;

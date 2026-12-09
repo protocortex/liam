@@ -1104,6 +1104,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_replays_into_a_store_whose_embedder_slot_is_still_empty() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        drop(start(dir.path()).await.expect("first start"));
+        append_unapplied_node(&log_dir_in(dir.path()), "late-node", "from a crash");
+        let slot = Arc::new(liam_daemon::models::EmbedderSlot::empty());
+        let empty: Arc<dyn Embedder> = Arc::new(liam_daemon::models::SlotEmbedder::new(slot, DIMS));
+
+        // Act
+        let started = open_store_with_log(
+            &config_in(dir.path()),
+            &database_in(dir.path()),
+            &log_dir_in(dir.path()),
+            empty,
+            &Shutdown::default(),
+        )
+        .await
+        .expect("an empty slot must not stop the store opening");
+
+        // Assert: the node is replayed and waits for a vector
+        assert!(has_node(&started.store, "late-node").await);
+        let left = started.store.reembed_missing().await.unwrap();
+        assert_eq!(left.failed, 1);
+    }
+
+    #[tokio::test]
     async fn startup_embeds_the_nodes_it_replays() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();

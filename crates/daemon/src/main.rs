@@ -9,6 +9,7 @@ mod clusters;
 mod consolidation_job;
 mod degraded;
 mod deletion;
+mod embedder_backfill;
 mod entity_page;
 mod extraction;
 mod log_startup;
@@ -52,7 +53,8 @@ use consolidation_job::{ConsolidationJob, JobSetup};
 use liam_daemon::consolidation::maintenance::standard_steps;
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::models::{
-    build_embedder, resolve_config_path, resolve_log_dir, resolve_snapshot_dir,
+    arctic_files_cached, build_embedder, embedder_start, resolve_config_path, resolve_log_dir,
+    resolve_snapshot_dir, ArcticLoader, EmbedderSlot, EmbedderStart, SlotEmbedder, TokioSleeper,
 };
 use liam_daemon::{embedder_fingerprint, state_dir, storelock, telemetry};
 use liam_log::compactor::CompactorTask;
@@ -73,6 +75,27 @@ const USAGE_FLUSH_DEADLINE: Duration = Duration::from_secs(2);
 const STORED_DATA_RISK: &str = "other local users may be able to read the memory stored in it";
 const SOCKET_RISK: &str =
     "the socket is owner-only from creation, but others can still see its name in this directory";
+
+/// How long a daemon waits for blocking tasks (an arctic download) to finish
+/// once `run` has returned, kept well under launchd's 20 s ExitTimeOut.
+const BLOCKING_TASK_GRACE: Duration = Duration::from_secs(5);
+
+/// How the runtime is torn down after `run` returns.
+#[derive(Debug, PartialEq, Eq)]
+enum RuntimeExit {
+    /// Do not wait for blocking tasks at all.
+    Abandon,
+    /// Wait for blocking tasks, but no longer than the given grace.
+    Bounded(Duration),
+}
+
+fn runtime_exit(is_proxy: bool) -> RuntimeExit {
+    if is_proxy {
+        RuntimeExit::Abandon
+    } else {
+        RuntimeExit::Bounded(BLOCKING_TASK_GRACE)
+    }
+}
 
 fn main() -> anyhow::Result<()> {
     // Before any thread starts: the mask is process-wide, and it closes the
@@ -99,18 +122,21 @@ fn main() -> anyhow::Result<()> {
         tracing::error!("liamd stopped: {error:#}");
     }
 
-    if is_proxy {
-        // The proxy's stdin reader sits in a blocking read that cannot be
-        // cancelled, and dropping a runtime WAITS for blocking tasks that
-        // have already started. So when the daemon closes the session first,
-        // a plain drop here hangs forever on a read for input nobody will
-        // ever consume, which is the whole failure `transport::proxy` works
-        // to avoid. Measured: without this the proxy never exits after the
-        // daemon goes away.
-        //
-        // Safe to drop on the floor precisely because the proxy owns no
-        // state worth unwinding: no store, no lock, no socket of its own.
-        runtime.shutdown_background();
+    match runtime_exit(is_proxy) {
+        RuntimeExit::Abandon => {
+            // The proxy's stdin reader sits in a blocking read that cannot be
+            // cancelled, and dropping a runtime WAITS for blocking tasks that
+            // have already started. So when the daemon closes the session first,
+            // a plain drop here hangs forever on a read for input nobody will
+            // ever consume, which is the whole failure `transport::proxy` works
+            // to avoid. Measured: without this the proxy never exits after the
+            // daemon goes away.
+            //
+            // Safe to drop on the floor precisely because the proxy owns no
+            // state worth unwinding: no store, no lock, no socket of its own.
+            runtime.shutdown_background();
+        }
+        RuntimeExit::Bounded(grace) => runtime.shutdown_timeout(grace),
     }
 
     result
@@ -257,7 +283,23 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     if let Some(warning) = config.missing_config_warning() {
         tracing::warn!("{warning}");
     }
-    let embedder = build_embedder(&config)?;
+    let slot = Arc::new(EmbedderSlot::empty());
+    let fetch = match embedder_start(&config, arctic_files_cached)? {
+        EmbedderStart::Ready => {
+            slot.set(build_embedder(&config)?);
+            None
+        }
+        EmbedderStart::Deferred => {
+            tracing::info!(
+                "the arctic model is downloading and recall runs keyword-only until it finishes"
+            );
+            Some(Arc::new(ArcticLoader::from_config(&config)?))
+        }
+    };
+    // Replay and the consolidation job go through the slot, so they degrade
+    // while it is empty and use the model once it is filled.
+    let embedder: Arc<dyn liam_model::Embedder> =
+        Arc::new(SlotEmbedder::new(slot.clone(), config.embedding_dims));
     let StartedStore {
         store,
         compactor,
@@ -279,7 +321,11 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     let store = Arc::new(store);
 
     let job_embedder = embedder.clone();
-    let server = MemoryServer::new(store, embedder, config.ask_timeout_secs);
+    let server = MemoryServer::with_embedder_slot(store, slot.clone(), config.ask_timeout_secs);
+    if let Some(loader) = fetch {
+        let fetch = liam_daemon::models::spawn_embedder_fetch(slot, loader, Arc::new(TokioSleeper));
+        embedder_backfill::spawn_backfill_after_fetch(fetch, server.shared_store());
+    }
 
     let usage = config
         .tiering
@@ -803,6 +849,18 @@ mod tests {
     use liam_store::{
         relation, FixedClock, GraphConfig, Millis, NewEdge, NewNode, RetentionPolicy,
     };
+
+    #[test]
+    fn the_proxy_abandons_its_runtime_and_the_daemon_waits_a_bounded_grace() {
+        // Arrange / Act
+        let proxy = runtime_exit(true);
+        let daemon = runtime_exit(false);
+
+        // Assert
+        assert_eq!(proxy, RuntimeExit::Abandon);
+        assert_eq!(daemon, RuntimeExit::Bounded(BLOCKING_TASK_GRACE));
+        assert!(BLOCKING_TASK_GRACE < Duration::from_secs(20));
+    }
 
     /// A compactor with nothing queued whose sender is still alive, as at a
     /// real shutdown: its channel never closes on its own.

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use liam_model::{ArcticEmbedder, Embedder, MockEmbedder, NoticeCaller, TextKind};
+use liam_model::{ArcticEmbedder, Embedder, MockEmbedder, ModelError, NoticeCaller, TextKind};
 use liam_store::{ContentEmbedder, EmbedError};
 
 use crate::config::{self, Config};
@@ -198,14 +198,228 @@ fn build_local_embedder(
     config: &Config,
     caller: NoticeCaller,
 ) -> anyhow::Result<Arc<dyn Embedder>> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cache_dir =
-        resolve_path_with_home("embedder.cache_dir", &config.embedder.cache_dir, &home)?;
+    let cache_dir = local_cache_dir(config)?;
     Ok(Arc::new(ArcticEmbedder::load(
         config.embedding_dims,
         &cache_dir,
         caller,
     )?))
+}
+
+/// Whether the embedder can be built now or must be fetched first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbedderStart {
+    /// Building it needs no download.
+    Ready,
+    /// Its files are not cached, so the daemon serves without it until a
+    /// background fetch fills the slot.
+    Deferred,
+}
+
+/// Decides how the daemon starts for `config`. `is_cached` is given the
+/// resolved cache dir and says whether every pinned model file is there.
+pub fn embedder_start(
+    config: &Config,
+    is_cached: impl Fn(&str) -> bool,
+) -> anyhow::Result<EmbedderStart> {
+    if config.embedder.provider == LOCAL_PROVIDER {
+        // Fail now: a deferred start would otherwise hit this only in the
+        // background fetch and retry it to no avail.
+        ArcticEmbedder::validate_dims(config.embedding_dims)?;
+        let cache_dir = local_cache_dir(config)?;
+        return Ok(if is_cached(&cache_dir) {
+            EmbedderStart::Ready
+        } else {
+            EmbedderStart::Deferred
+        });
+    }
+    if config.embedder.provider == MOCK_PROVIDER {
+        return Ok(EmbedderStart::Ready);
+    }
+    anyhow::bail!(
+        "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}",
+        config.embedder.provider
+    )
+}
+
+/// Whether the pinned arctic files are in the configured cache.
+pub fn arctic_files_cached(cache_dir: &str) -> bool {
+    ArcticEmbedder::files_cached(cache_dir)
+}
+
+pub(crate) fn local_cache_dir(config: &Config) -> anyhow::Result<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    resolve_path_with_home("embedder.cache_dir", &config.embedder.cache_dir, &home)
+}
+
+/// Loads the arctic embedder for the background fetch, downloading what the
+/// cache lacks.
+pub struct ArcticLoader {
+    dims: usize,
+    cache_dir: String,
+}
+
+impl ArcticLoader {
+    pub fn from_config(config: &Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            dims: config.embedding_dims,
+            cache_dir: local_cache_dir(config)?,
+        })
+    }
+}
+
+impl EmbedderLoader for ArcticLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
+        Ok(Arc::new(ArcticEmbedder::load(
+            self.dims,
+            &self.cache_dir,
+            NoticeCaller::Daemon,
+        )?))
+    }
+}
+
+/// Holds the embedder the server serves with, empty until the pinned model
+/// files are fetched, then filled once. Readers take a cheap clone of the
+/// `Arc`, so a request never holds the lock across an embed call.
+#[derive(Default)]
+pub struct EmbedderSlot(std::sync::RwLock<Option<Arc<dyn Embedder>>>);
+
+impl EmbedderSlot {
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    pub fn filled(embedder: Arc<dyn Embedder>) -> Self {
+        Self(std::sync::RwLock::new(Some(embedder)))
+    }
+
+    pub fn get(&self) -> Option<Arc<dyn Embedder>> {
+        self.0.read().expect("embedder slot lock poisoned").clone()
+    }
+
+    pub fn set(&self, embedder: Arc<dyn Embedder>) {
+        *self.0.write().expect("embedder slot lock poisoned") = Some(embedder);
+    }
+}
+
+/// Builds the embedder, fetching its files when they are not cached. It is
+/// synchronous and may block for minutes, so it only ever runs on a blocking
+/// thread.
+pub trait EmbedderLoader: Send + Sync + 'static {
+    fn load(&self) -> anyhow::Result<Arc<dyn Embedder>>;
+}
+
+/// The wait between fetch attempts, behind a trait so tests record the waits
+/// instead of sleeping.
+#[async_trait]
+pub trait Sleeper: Send + Sync + 'static {
+    async fn sleep(&self, wait: std::time::Duration);
+}
+
+/// Wait after the first failed attempt; each later wait doubles. A 100+ MB
+/// download over a flaky link needs room to recover, so start at seconds.
+pub const FETCH_BACKOFF_BASE: std::time::Duration = std::time::Duration::from_secs(5);
+/// Longest wait between two attempts.
+pub const FETCH_BACKOFF_CAP: std::time::Duration = std::time::Duration::from_secs(300);
+/// Attempts before the fetch gives up and the daemon keeps serving by keyword.
+pub const FETCH_MAX_ATTEMPTS: u32 = 8;
+
+/// The wait after the `failed`th failed attempt (1-based).
+fn backoff_after(failed: u32) -> std::time::Duration {
+    let doublings = failed.saturating_sub(1).min(31);
+    FETCH_BACKOFF_BASE
+        .saturating_mul(1u32 << doublings)
+        .min(FETCH_BACKOFF_CAP)
+}
+
+/// How a background embedder fetch ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FetchOutcome {
+    Loaded,
+    GaveUp { attempts: u32, last_error: String },
+}
+
+/// Fetches the embedder in the background and fills `slot` on success,
+/// retrying with exponential backoff up to `FETCH_MAX_ATTEMPTS`.
+pub fn spawn_embedder_fetch(
+    slot: Arc<EmbedderSlot>,
+    loader: Arc<dyn EmbedderLoader>,
+    sleeper: Arc<dyn Sleeper>,
+) -> tokio::task::JoinHandle<FetchOutcome> {
+    tokio::spawn(async move {
+        let mut last_error = String::new();
+        for attempt in 1..=FETCH_MAX_ATTEMPTS {
+            let attempt_loader = Arc::clone(&loader);
+            let error = match tokio::task::spawn_blocking(move || attempt_loader.load()).await {
+                Ok(Ok(embedder)) => {
+                    slot.set(embedder);
+                    tracing::info!(attempt, "the embedder is loaded");
+                    return FetchOutcome::Loaded;
+                }
+                Ok(Err(e)) => format!("{e:#}"),
+                Err(e) => e.to_string(),
+            };
+            tracing::warn!(attempt, max = FETCH_MAX_ATTEMPTS, %error, "the embedder fetch failed");
+            if attempt < FETCH_MAX_ATTEMPTS {
+                sleeper.sleep(backoff_after(attempt)).await;
+            }
+            last_error = error;
+        }
+        tracing::warn!(error = %last_error, "the embedder fetch gave up, serving without vectors");
+        FetchOutcome::GaveUp {
+            attempts: FETCH_MAX_ATTEMPTS,
+            last_error,
+        }
+    })
+}
+
+/// Waits with `tokio::time::sleep`.
+pub struct TokioSleeper;
+
+#[async_trait]
+impl Sleeper for TokioSleeper {
+    async fn sleep(&self, wait: std::time::Duration) {
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// An `Embedder` that forwards to whatever the slot holds, and fails each call
+/// while it is empty. Callers that already tolerate an embed error degrade
+/// instead of blocking on the fetch.
+pub struct SlotEmbedder {
+    slot: Arc<EmbedderSlot>,
+    dims: usize,
+}
+
+impl SlotEmbedder {
+    pub fn new(slot: Arc<EmbedderSlot>, dims: usize) -> Self {
+        Self { slot, dims }
+    }
+
+    fn filled(&self) -> Result<Arc<dyn Embedder>, ModelError> {
+        self.slot
+            .get()
+            .ok_or_else(|| ModelError::Embed("the embedder is not loaded yet".to_string()))
+    }
+}
+
+#[async_trait]
+impl Embedder for SlotEmbedder {
+    fn dims(&self) -> usize {
+        self.dims
+    }
+
+    async fn embed(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, ModelError> {
+        self.filled()?.embed(text, kind).await
+    }
+
+    async fn embed_batch(
+        &self,
+        texts: &[String],
+        kind: TextKind,
+    ) -> Result<Vec<Vec<f32>>, ModelError> {
+        self.filled()?.embed_batch(texts, kind).await
+    }
 }
 
 #[cfg(test)]
@@ -280,6 +494,74 @@ mod tests {
             message.contains("HOME"),
             "error should say what is missing: {message}"
         );
+    }
+
+    fn config_with_provider(provider: &str, cache_dir: &str) -> Config {
+        let mut config = Config::default();
+        config.embedder.provider = provider.to_string();
+        config.embedder.cache_dir = cache_dir.to_string();
+        config
+    }
+
+    #[test]
+    fn the_mock_provider_is_ready_without_asking_the_cache() {
+        // Arrange
+        let config = config_with_provider(MOCK_PROVIDER, "/nowhere");
+
+        // Act
+        let start = embedder_start(&config, |_| panic!("the mock has no cache")).unwrap();
+
+        // Assert
+        assert_eq!(start, EmbedderStart::Ready);
+    }
+
+    #[test]
+    fn the_local_provider_is_ready_when_its_files_are_cached() {
+        // Arrange
+        let config = config_with_provider(LOCAL_PROVIDER, "/abs/models");
+
+        // Act
+        let start = embedder_start(&config, |dir| dir == "/abs/models").unwrap();
+
+        // Assert
+        assert_eq!(start, EmbedderStart::Ready);
+    }
+
+    #[test]
+    fn the_local_provider_is_deferred_when_its_files_are_not_cached() {
+        // Arrange
+        let config = config_with_provider(LOCAL_PROVIDER, "/abs/models");
+
+        // Act
+        let start = embedder_start(&config, |_| false).unwrap();
+
+        // Assert
+        assert_eq!(start, EmbedderStart::Deferred);
+    }
+
+    #[test]
+    fn an_unknown_provider_is_refused_rather_than_deferred() {
+        // Arrange
+        let config = config_with_provider("openai", "/abs/models");
+
+        // Act
+        let error = embedder_start(&config, |_| false).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains("openai"), "{error}");
+    }
+
+    #[test]
+    fn a_too_wide_dims_fails_the_local_start_before_any_cache_check() {
+        // Arrange
+        let mut config = config_with_provider(LOCAL_PROVIDER, "/abs/models");
+        config.embedding_dims = 100_000;
+
+        // Act
+        let error = embedder_start(&config, |_| panic!("no cache check")).unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("embedding_dims"), "{error}");
     }
 
     struct FailingEmbedder;
@@ -620,5 +902,126 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0, f32::max);
         assert!(drift < EMBED_EPSILON, "{drift}");
+    }
+
+    mod fetch_retries {
+        use super::*;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        const DIMS: usize = 4;
+        const FAILURES_BEFORE_SUCCESS: u32 = 2;
+
+        /// Fails the first `failures` loads, then returns a mock embedder.
+        struct FlakyLoader {
+            failures: u32,
+            calls: AtomicU32,
+        }
+
+        impl FlakyLoader {
+            fn new(failures: u32) -> Arc<Self> {
+                Arc::new(Self {
+                    failures,
+                    calls: AtomicU32::new(0),
+                })
+            }
+        }
+
+        impl EmbedderLoader for FlakyLoader {
+            fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
+                let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                if call <= self.failures {
+                    anyhow::bail!("network down on attempt {call}");
+                }
+                Ok(Arc::new(MockEmbedder::new(DIMS)))
+            }
+        }
+
+        #[derive(Default)]
+        struct RecordingSleeper(Mutex<Vec<Duration>>);
+
+        #[async_trait]
+        impl Sleeper for RecordingSleeper {
+            async fn sleep(&self, wait: Duration) {
+                self.0.lock().unwrap().push(wait);
+            }
+        }
+
+        /// The wait after the `n`th failed attempt (1-based): base, doubling, capped.
+        fn expected_wait(n: u32) -> Duration {
+            (FETCH_BACKOFF_BASE * 2u32.pow(n - 1)).min(FETCH_BACKOFF_CAP)
+        }
+
+        #[tokio::test]
+        async fn a_loader_failing_twice_is_retried_and_waits_follow_the_schedule() {
+            // Arrange
+            let slot = Arc::new(EmbedderSlot::empty());
+            let loader = FlakyLoader::new(FAILURES_BEFORE_SUCCESS);
+            let sleeper = Arc::new(RecordingSleeper::default());
+
+            // Act
+            spawn_embedder_fetch(slot.clone(), loader.clone(), sleeper.clone())
+                .await
+                .unwrap();
+
+            // Assert
+            assert_eq!(
+                loader.calls.load(Ordering::SeqCst),
+                FAILURES_BEFORE_SUCCESS + 1
+            );
+            assert!(slot.get().is_some());
+            let expected: Vec<Duration> =
+                (1..=FAILURES_BEFORE_SUCCESS).map(expected_wait).collect();
+            assert_eq!(*sleeper.0.lock().unwrap(), expected);
+        }
+
+        #[tokio::test]
+        async fn a_loader_that_always_fails_stops_after_the_max_attempts_and_gives_up() {
+            // Arrange
+            let slot = Arc::new(EmbedderSlot::empty());
+            let loader = FlakyLoader::new(u32::MAX);
+            let sleeper = Arc::new(RecordingSleeper::default());
+
+            // Act
+            let outcome = spawn_embedder_fetch(slot.clone(), loader.clone(), sleeper.clone())
+                .await
+                .unwrap();
+
+            // Assert
+            assert_eq!(loader.calls.load(Ordering::SeqCst), FETCH_MAX_ATTEMPTS);
+            assert!(slot.get().is_none());
+            let waits = sleeper.0.lock().unwrap().clone();
+            let expected: Vec<Duration> = (1..FETCH_MAX_ATTEMPTS).map(expected_wait).collect();
+            assert_eq!(waits, expected, "no wait follows the last attempt");
+            assert_eq!(
+                outcome,
+                FetchOutcome::GaveUp {
+                    attempts: FETCH_MAX_ATTEMPTS,
+                    last_error: format!("network down on attempt {FETCH_MAX_ATTEMPTS}"),
+                }
+            );
+        }
+
+        #[tokio::test]
+        async fn no_wait_exceeds_the_cap() {
+            // Arrange
+            let slot = Arc::new(EmbedderSlot::empty());
+            let loader = FlakyLoader::new(u32::MAX);
+            let sleeper = Arc::new(RecordingSleeper::default());
+
+            // Act
+            spawn_embedder_fetch(slot, loader, sleeper.clone())
+                .await
+                .unwrap();
+
+            // Assert
+            let waits = sleeper.0.lock().unwrap().clone();
+            assert!(!waits.is_empty());
+            assert!(
+                waits.iter().all(|wait| *wait <= FETCH_BACKOFF_CAP),
+                "{waits:?}"
+            );
+        }
     }
 }

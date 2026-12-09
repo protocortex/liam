@@ -239,3 +239,128 @@ async fn a_passing_check_writes_no_stamp() {
         .join(liam_daemon::event_log::SEALED_STAMP_FILE)
         .exists());
 }
+
+const PINNED_COMMIT: &str = "0123456789abcdef";
+
+/// A store whose config selects the local embedder with `cache` as its cache.
+async fn store_with_local_embedder(dir: &Path, cache: &Path) -> V011Store {
+    let source = format!(
+        "[embedder]\nprovider = \"local\"\ncache_dir = \"{}\"\n",
+        cache.display()
+    );
+    V011Store::build(dir, 0, &source).await
+}
+
+/// Lays out every pinned arctic file the way hf-hub caches it, with no download.
+fn cache_the_pinned_files(cache: &Path) {
+    let pinned = &liam_model::ARCTIC_EMBED_M_V2;
+    let repo = cache.join(format!("models--{}", pinned.repo.replace('/', "--")));
+    std::fs::create_dir_all(repo.join("refs")).unwrap();
+    std::fs::write(repo.join("refs").join(pinned.revision), PINNED_COMMIT).unwrap();
+    for file in pinned.files() {
+        let path = repo
+            .join("snapshots")
+            .join(PINNED_COMMIT)
+            .join(file.remote_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+}
+
+fn warning_texts(report: &Report) -> Vec<String> {
+    report
+        .warnings
+        .iter()
+        .map(|warning| format!("{}: {}", warning.name, warning.found))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_empty_arctic_cache_warns_and_the_doctor_still_passes() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let store = store_with_local_embedder(dir.path(), cache.path()).await;
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    assert_eq!(warning_texts(&report).len(), 1, "{}", report.render());
+    assert!(
+        warning_texts(&report)[0].starts_with("arctic: missing"),
+        "{}",
+        report.render()
+    );
+    assert!(
+        warning_texts(&report)[0].contains("restart liamd if it stays missing"),
+        "{}",
+        report.render()
+    );
+    assert!(
+        report.render().contains("warn  arctic: missing"),
+        "{}",
+        report.render()
+    );
+}
+
+#[tokio::test]
+async fn a_download_under_way_is_reported_as_downloading() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let blobs = cache
+        .path()
+        .join("models--Snowflake--snowflake-arctic-embed-m-v2.0")
+        .join("blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    std::fs::write(blobs.join("abc123.part"), b"x").unwrap();
+    let store = store_with_local_embedder(dir.path(), cache.path()).await;
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    assert!(
+        warning_texts(&report)[0].starts_with("arctic: downloading"),
+        "{}",
+        report.render()
+    );
+}
+
+#[tokio::test]
+async fn cached_arctic_files_give_no_warning() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    cache_the_pinned_files(cache.path());
+    let store = store_with_local_embedder(dir.path(), cache.path()).await;
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    assert!(report.warnings.is_empty(), "{}", report.render());
+}
+
+#[tokio::test]
+async fn the_mock_provider_shows_no_arctic_warning() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let source = format!(
+        "[embedder]\nprovider = \"mock\"\ncache_dir = \"{}\"\n",
+        cache.path().display()
+    );
+    let store = V011Store::build(dir.path(), 0, &source).await;
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    assert!(report.warnings.is_empty(), "{}", report.render());
+}

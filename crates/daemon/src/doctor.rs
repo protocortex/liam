@@ -13,15 +13,20 @@ use std::time::Duration;
 use anyhow::Context;
 use futures_util::StreamExt;
 use liam_log::crypto::{KeychainItems, REGISTRY_FILE};
+use liam_model::ArcticEmbedder;
 
 use crate::config::{Config, DEFAULT_LOG_FILE};
 use crate::health::{probe_health, Health};
-use crate::models::{resolve_config_path, resolve_log_dir};
+use crate::models::{local_cache_dir, resolve_config_path, resolve_log_dir, LOCAL_PROVIDER};
 use crate::{event_log, store_open};
 
 /// How long doctor waits for the MCP handshake, long enough for a
 /// socket-activated cold start.
 const DAEMON_PROBE_WAIT: Duration = Duration::from_secs(5);
+
+/// How recently a partial weights file must have grown to count as a download
+/// under way.
+const DOWNLOAD_RECENT: Duration = Duration::from_secs(120);
 
 /// Where launchd sends the daemon's stderr before its own log opens.
 const BOOT_LOG_FILE: &str = "~/.liam/logs/liamd.boot.log";
@@ -41,9 +46,17 @@ pub struct Check {
     pub result: Result<String, String>,
 }
 
+/// A finding that does not fail the doctor.
+#[derive(Debug)]
+pub struct Warning {
+    pub name: &'static str,
+    pub found: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub checks: Vec<Check>,
+    pub warnings: Vec<Warning>,
 }
 
 impl Report {
@@ -51,15 +64,17 @@ impl Report {
         self.checks.iter().all(|check| check.result.is_ok())
     }
 
-    /// One line per check, failures marked.
+    /// One line per check, failures marked, then one per warning.
     pub fn render(&self) -> String {
-        self.checks
+        let checks = self.checks.iter().map(|check| match &check.result {
+            Ok(found) => format!("ok    {}: {found}\n", check.name),
+            Err(why) => format!("FAIL  {}: {why}\n", check.name),
+        });
+        let warnings = self
+            .warnings
             .iter()
-            .map(|check| match &check.result {
-                Ok(found) => format!("ok    {}: {found}\n", check.name),
-                Err(why) => format!("FAIL  {}: {why}\n", check.name),
-            })
-            .collect()
+            .map(|warning| format!("warn  {}: {}\n", warning.name, warning.found));
+        checks.chain(warnings).collect()
     }
 
     fn record(&mut self, name: &'static str, result: anyhow::Result<String>) {
@@ -101,7 +116,31 @@ pub async fn run(
     if daemon == DaemonCheck::Probe {
         report.record("daemon", check_daemon(&config).await);
     }
+    report.warnings.extend(arctic_warning(&config));
     report
+}
+
+/// Warns when the local embedder's weights are not cached yet. It is a warning
+/// because the daemon fetches them in the background and serves keyword recall
+/// meanwhile. A partial file touched recently is the only sign of a download
+/// under way, so a stale one counts as missing.
+fn arctic_warning(config: &Config) -> Option<Warning> {
+    if config.embedder.provider != LOCAL_PROVIDER {
+        return None;
+    }
+    let cache_dir = local_cache_dir(config).ok()?;
+    if ArcticEmbedder::files_cached(&cache_dir) {
+        return None;
+    }
+    let found = if ArcticEmbedder::download_in_progress(&cache_dir, DOWNLOAD_RECENT) {
+        "downloading, recall is keyword-only until it finishes"
+    } else {
+        "missing, liamd fetches it in the background, restart liamd if it stays missing"
+    };
+    Some(Warning {
+        name: "arctic",
+        found: found.to_owned(),
+    })
 }
 
 async fn check_store(config: &Config) -> anyhow::Result<String> {

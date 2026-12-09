@@ -12,6 +12,7 @@ use serde_json::json;
 mod argument_errors;
 mod as_of_and_round_trips;
 mod clusters_and_timeline;
+mod embedder_swap;
 mod entity_page_build;
 mod entity_pages_and_modes;
 mod entity_pages_in_timeline;
@@ -24,6 +25,7 @@ mod remember;
 mod remember_episode;
 mod remember_episode_entities;
 mod removed_ask;
+mod serve_without_embedder;
 mod store_swap;
 mod timing_samples;
 

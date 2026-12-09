@@ -897,6 +897,57 @@ async fn the_dedup_pass_continues_where_the_last_committed_run_stopped() {
     );
 }
 
+/// An embedder with nothing loaded: every call fails.
+struct EmptySlot;
+
+#[async_trait]
+impl ContentEmbedder for EmptySlot {
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Err("the embedder is not loaded yet".into())
+    }
+}
+
+#[tokio::test]
+async fn a_run_with_no_embedder_commits_and_leaves_the_dedup_cursor_where_it_was() {
+    // Arrange
+    let env = Env::with_embedder(Arc::new(EmptySlot));
+    let shared = env.seeded().await;
+
+    // Act
+    let manifest = env
+        .consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(manifest.outcome, Some(RunOutcome::Committed));
+    let cursor = dedup_cursor::cursor_path_for(&env.database_path());
+    assert_eq!(dedup_cursor::load(&cursor).unwrap(), None);
+}
+
+#[tokio::test]
+async fn nodes_a_run_could_not_embed_are_deduplicated_once_the_embedder_is_loaded() {
+    // Arrange: a first run with nothing loaded, then one with the model
+    let env = Env::with_embedder(Arc::new(EmptySlot));
+    let shared = env.seeded().await;
+    env.consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+    let mut loaded = env.consolidator(maintenance(), honest());
+    loaded.parts.embedder = Arc::new(TopicEmbedder);
+
+    // Act
+    loaded.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert!(
+        !state(&shared).await.1.is_empty(),
+        "the duplicate is linked"
+    );
+}
+
 #[test]
 fn a_leftover_that_cannot_be_removed_is_left_in_place_and_does_not_stop_the_run() {
     // Arrange
