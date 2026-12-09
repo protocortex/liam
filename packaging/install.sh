@@ -92,7 +92,7 @@ done
 
 # `mkdir -p ~/.liam` is not tidiness: it has to exist before launchd binds the
 # socket inside it and before the job's WorkingDirectory resolves.
-mkdir -p "$LIAM_HOME" "$PREFIX"
+mkdir -p "$LIAM_HOME/logs" "$PREFIX"
 
 # Printed resolved rather than as typed, so a relative --prefix shows where it
 # actually landed.
@@ -155,6 +155,6 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo
 echo "done. The daemon starts on demand, on the first client connection."
 echo "  socket: ${LIAM_HOME}/liamd.sock"
-echo "  log:    ${LIAM_HOME}/liamd.log"
+echo "  log:    ${LIAM_HOME}/logs/liamd.log"
 echo
 echo "Point an MCP client at it with:  ${PREFIX}/liamd --config ${CONFIG} proxy"

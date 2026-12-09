@@ -8,11 +8,11 @@ unknown key fails loudly.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `database_path` | `liam.db` | The libSQL file. |
+| `database_path` | `~/.liam/data/liam.db` | The libSQL file. |
 | `log_filter` | `info` | tracing filter. `RUST_LOG` overrides it. |
 | `log_max_bytes` | `10485760` | The log file rotates before a write that would pass this size (10 MB). Must be at least `1`. |
 | `log_keep_files` | `5` | Log files kept, the live one included. The oldest is deleted on rotation. Must be at least `1`. |
-| `log_file` | `liamd.log` | The daemon's log file. A relative path is taken from the database's directory, and `~` is expanded. An empty string logs to stderr. |
+| `log_file` | `~/.liam/logs/liamd.log` | The daemon's log file. A relative path is taken from the database's directory, and `~` is expanded. An empty string logs to stderr. |
 | `embedding_dims` | `384` | Vector width. Fixed when the DB is created; changing it needs `liam rebuild` (see [The embedder fingerprint](../concepts/embedder-fingerprint.md)). |
 | `recall_timeout_secs` | `10` | Seconds `recall` may spend retrieving (embedding and store query). Past it `recall` replies `retrieval took longer than N s`. A value of `0` is read as `1`. |
 | `ask_timeout_secs` | `30` | Seconds one batch of entity-page builds may spend embedding the mentions and the page, which the `remember` call waits for. The key keeps the name it had when `ask` used it, so an existing `liam.toml` still loads. |

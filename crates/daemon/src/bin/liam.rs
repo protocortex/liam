@@ -219,6 +219,7 @@ fn main() -> anyhow::Result<()> {
     let config_path = resolve_config_source(
         cli.config.as_deref(),
         std::env::var("LIAM_CONFIG").ok().as_deref(),
+        &std::env::var("HOME").unwrap_or_default(),
     );
     // Without a subscriber the store's own warnings, such as why a node could
     // not be embedded, are dropped.
@@ -1252,7 +1253,7 @@ mod tests {
         // `global = true` contract the test above pins.
         let cli = parse(&["liam", "--config", "/explicit.toml", "fetch-models"]);
         assert_eq!(
-            resolve_config_source(cli.config.as_deref(), Some("/from-env.toml")),
+            resolve_config_source(cli.config.as_deref(), Some("/from-env.toml"), "/home/ada"),
             PathBuf::from("/explicit.toml")
         );
     }

@@ -25,7 +25,7 @@ pub struct EncryptionConfig {
     /// macOS and a key file elsewhere. A plaintext log from v0.1 is not
     /// opened until `liam upgrade` encrypts it.
     pub master_key: Option<MasterKeySource>,
-    /// The key file for `master_key = "file"`. Unset uses `~/.liam/master.key`
+    /// The key file for `master_key = "file"`. Unset uses `~/.liam/liam.key`
     /// where the default source is a file. Not allowed with the keychain.
     pub key_file: Option<String>,
 }

@@ -26,7 +26,7 @@ use crate::config::{EncryptionConfig, MasterKeySource};
 const KEYCHAIN_SERVICE: &str = "liam";
 const KEYCHAIN_ACCOUNT: &str = "log-master-key";
 /// The key file used when the platform default is a file and none is named.
-const DEFAULT_KEY_FILE: &str = "~/.liam/master.key";
+const DEFAULT_KEY_FILE: &str = "~/.liam/liam.key";
 
 /// Opens the log directory for writing, creating it on first use. The writer
 /// keeps the directory locked until it is dropped.
@@ -644,6 +644,20 @@ mod tests {
             std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn the_default_key_file_is_liam_key_under_the_liam_directory() {
+        // Act
+        let path = crate::models::resolve_path_with_home(
+            "encryption.key_file",
+            DEFAULT_KEY_FILE,
+            "/home/alice",
+        )
+        .unwrap();
+
+        // Assert
+        assert_eq!(path, "/home/alice/.liam/liam.key");
     }
 
     #[test]

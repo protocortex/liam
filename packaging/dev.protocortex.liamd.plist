@@ -105,12 +105,12 @@
 
     <!--
       liamd never logs to stdout, because stdout is the MCP transport in
-      stdio mode. It writes its own rotating liamd.log beside the database;
+      stdio mode. It writes its own rotating liamd.log in ~/.liam/logs;
       stderr catches only output from before that file opens. The boot log name differs from liamd.log on purpose: liamd rotates
       its own log file, and launchd would keep appending to a renamed one.
     -->
     <key>StandardErrorPath</key>
-    <string>__HOME__/.liam/liamd.boot.log</string>
+    <string>__HOME__/.liam/logs/liamd.boot.log</string>
 
     <key>ProcessType</key>
     <string>Interactive</string>
