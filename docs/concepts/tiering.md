@@ -2,8 +2,7 @@
 
 [Back to the docs index](../README.md)
 
-Tiering decides which memories keep their vectors. It is off by default, and it
-is the one feature that is not on by default. It lowers multilingual recall: with
+Tiering decides which memories keep their vectors. It is off by default. It lowers multilingual recall: with
 half the memories demoted, the mean multilingual nDCG@10 falls to about 0.75
 from a baseline of 0.95, past the allowed drop. Cross-language hit@8 stays
 above its floor. Set `tiering.enabled = true` to opt in. A hot
@@ -14,7 +13,7 @@ and by a vector query through a probe of the signatures that adds a few cold
 hits behind the hot ones. Nothing is deleted: the log keeps every record, and a
 `liam rebuild` leaves a cold item cold.
 
-A `tier` step in each consolidation run scores the items, demotes the ones that
+A `tier` step in each of the daemon's scheduled consolidation runs (not in `liam consolidate`) scores the items, demotes the ones that
 have not been useful and promotes the cold ones that have. The int8 form is
 stored but nothing reads it yet. Items are tracked by lineage, the chain of
 versions of one subject, so a new version of an item keeps its usage and its

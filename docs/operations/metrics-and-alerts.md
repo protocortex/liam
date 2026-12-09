@@ -4,8 +4,7 @@
 
 The `metrics` tool shows the latest reading of each metric and the active
 alerts. Pass `metric` for one, and `limit` to cap the readings (200 at most).
-Readings carry only a small fixed set of labels (tier, retrieval arm, provider,
-model) and never a subject, a producer or a lineage key, so keeping them cannot
+Readings carry only a small fixed set of labels (tier, retrieval arm, and the tool and reason of a degraded reply) and never a subject, a producer or a lineage key, so keeping them cannot
 defeat a delete.
 
 | Metric | Meaning |
@@ -26,9 +25,8 @@ defeat a delete.
 | `deletion_backlog_count`, `deletion_backlog_age_days` | Open delete jobs, and the age of the oldest. |
 
 After each consolidation run the readings are compared with the previous run's.
-Three kinds of rule raise an alert, each inclusive of its bound: a relative
-move of `delta_pct` percent (recall, latency, `ece`, Bloom rate), a ceiling
-(rollbacks, extraction backlog, delete job age), and a rate of growth an hour
-(model calls). A first run raises only ceiling alerts. A run that ends in a
+Two kinds of rule raise an alert, each inclusive of its bound: a relative
+move of `delta_pct` percent (recall, latency, `ece`, Bloom rate), and a ceiling
+(rollbacks, extraction backlog, delete job age). A first run raises only ceiling alerts. A run that ends in a
 failed restore is neither judged nor remembered. The previous values live in
 `<database>.metrics-state.json`.

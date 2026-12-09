@@ -606,13 +606,13 @@ impl Config {
     }
 
     /// The warning to log at start when no config file was found, so the
-    /// built-in defaults, which use mock models, are in effect.
+    /// built-in default config is in effect.
     pub fn missing_config_warning(&self) -> Option<String> {
         let path = self.missing_file.as_deref()?;
         let looked_in = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         Some(format!(
-            "no config file at {}, so the built-in defaults are used with mock models: \
-             embeddings are not real. Point at a config with --config <path> \
+            "no config file at {}, so liamd runs with the built-in default config. \
+             Point at a config with --config <path> \
              or the LIAM_CONFIG environment variable",
             looked_in.display()
         ))
@@ -857,7 +857,7 @@ mod tests {
         // Assert
         let warning = config.missing_config_warning().unwrap();
         assert!(warning.contains(&*path.to_string_lossy()), "{warning}");
-        assert!(warning.contains("mock models"), "{warning}");
+        assert!(warning.contains("built-in default config"), "{warning}");
         assert!(warning.contains("--config"), "{warning}");
         assert!(warning.contains("LIAM_CONFIG"), "{warning}");
     }

@@ -1,75 +1,111 @@
-# Upgrading from v0.1
+# Upgrading and uninstalling
 
 [Back to the docs index](../README.md)
 
-`liam upgrade` moves a v0.1 store to v0.2. It encrypts the event log, rebuilds the
-database on the arctic embedder and checks the result. `liamd` refuses to start on a
-v0.1 store that is still plaintext, and the refusal names this command.
+## Upgrade
 
-## Steps
+```sh
+liam upgrade
+```
 
-1. Install the new binaries. `install.sh` keeps your `liam.toml` and migrates it with
-   `liam upgrade --config-only` before it fetches models. That step keeps your old
-   file as `liam.toml.v0.1.bak`, removes the keys v0.2 no longer accepts and reports each
-   one. It does not touch the store. Comments in `liam.toml` are not kept in the new
-   file, so read them in the `.bak` copy.
-2. Run `liam upgrade`. It asks before it rewrites anything, then:
-   1. stops the `liamd` launchd job and takes the store lock;
-   2. reads the master key, so a locked keychain stops it before any file changes;
-   3. checks that the disk has twice the store's size free;
-   4. copies the database and the log to `~/.liam/backup-v0.1/` and checks every file
-      by size and hash. The copy is made in a partial directory and renamed into place
-      once, so `backup-v0.1/` is either complete or absent;
-   5. writes `upgrade-v0.2.marker` beside the database;
-   6. rewrites `liam.toml` through a temporary file;
-   7. encrypts the log, one partition at a time;
-   8. rebuilds the database from the encrypted log with the configured embedder;
-   9. runs the `liam doctor` checks;
-   10. removes the marker and starts `liamd` again.
-3. Run `liam doctor` whenever you want to check the store again.
+What happens depends on how you installed liam.
 
-`--yes` skips the first question. `--no-launchd` leaves the launchd job alone, for a
-`liamd` you run another way. Stop it yourself first: the store lock refuses the
-upgrade while a daemon holds it.
+**Script install.** `liam upgrade` takes the setup lock first and holds it for the whole run, so a setup or an uninstall waits until the upgrade ends. It looks up the latest release and asks before it downloads. `--yes` skips that question. Then it:
 
-## The plaintext backup
+1. downloads the release archive and checks it against the release's
+   `SHA256SUMS`;
+2. stops the launchd job;
+3. snapshots the store, which needs free disk space of twice the database size;
+4. swaps in the new `liam` and `liamd`, keeping the old ones as `.prev` files;
+5. migrates the store with the new binary;
+6. starts the job again and waits until the daemon answers.
 
-The backup in `~/.liam/backup-v0.1/` is plaintext, so it holds your memory readable by
-anyone who can read the file. `liam upgrade` keeps it by default. After `liam doctor`
-passes, it asks a separate question, whether to delete the backup. Only a yes deletes
-it. `--yes` does not answer that question. Keep the backup until you have used v0.2
-for a while, then delete the directory yourself. A later `liam upgrade` on the
-upgraded store asks the same question again, default no, and a yes deletes it.
+If a step after the swap fails, `liam upgrade` stops the job, puts the old
+binaries and the snapshot back, starts the job and reports the original error.
+If something kills the run part way, the next `liam upgrade` or `liam setup` finishes
+the recovery.
 
-Back up the master key too: `liam key export PATH`. See [Backing up the key](backup.md).
+**Homebrew install.** Homebrew owns the binaries, so update them with:
 
-## Running it again
+```sh
+brew upgrade liam
+```
 
-The command is safe to rerun.
+`liam upgrade` on a Homebrew install prints that command and leaves the
+binaries alone. It still migrates the store with the version you run, under the
+setup lock, and restarts the job.
 
-- On an upgraded store with a current config it prints `nothing to upgrade` and
-  changes nothing, except that it asks whether to delete a backup that is still there.
-- If a run stopped part way, `upgrade-v0.2.marker` is still there. The next run
-  resumes. It never makes a second backup and never overwrites `backup-v0.1/`. If the
-  earlier run stopped `liamd` and never started it again, the next run starts it.
-- A failed run starts `liamd` again and releases the store lock. The plaintext copy in
-  the backup is untouched.
+The upgrade checksum protects against a corrupt or truncated download. It does
+not protect against a compromised release: the archive and `SHA256SUMS` both
+come from the same GitHub release, so someone who controls the release controls
+both.
 
-## When something fails
+Back up the master key before an upgrade: `liam key export PATH`. See
+[Backing up the key](backup.md).
 
-| Message | What to do |
-|---------|------------|
-| `not enough free space` | Free space on the volume that holds the store, then rerun. Nothing was changed. |
-| `keychain is locked` | Unlock the login keychain with `security unlock-keychain`, then rerun. Nothing was changed. |
-| `the backup ... was not kept` | The copy did not match its source. Check the disk, then rerun. Nothing was changed. |
-| `the rebuild failed` | Read the cause above it. If it asks for `--force`, run `liam rebuild --force`, then rerun `liam upgrade`. |
-| `liam doctor found problems` | Fix what the check names, then rerun. The backup is kept. |
+## Check the result
 
-## Recovering
+```sh
+liam doctor
+```
 
-To go back to v0.1, stop `liamd`, move the current `liam.db*` files and the log
-directory aside, copy the contents of `~/.liam/backup-v0.1/` back into `~/.liam/`, and
-restore `liam.toml.v0.1.bak` as `liam.toml`. Then install the v0.1 binaries.
+`daemon: ready` means the daemon opened its store and answered. A warning named
+`arctic` means the embedding model is still missing or downloading. Recall is
+keyword-only until it finishes. See [Running LIAM](../getting-started/running.md#check-that-it-works).
 
-A log that already holds sealed records from an earlier opt-in is not touched by
-`liam upgrade`. Seal the rest of it with `liamd encrypt-log`.
+## Move the key
+
+```sh
+liam key move --to file       # keychain to ~/.liam/liam.key
+liam key move --to keychain   # key file to the login keychain
+```
+
+Stop `liamd` first. The command copies the key, points `liam.toml` at the new
+place, then removes the old copy. Any process that runs as your user can read the
+key in both places, so the move changes where it sits, not who can read it.
+
+## Uninstalling
+
+```sh
+liam uninstall
+liam uninstall --purge
+```
+
+`liam uninstall` removes:
+
+- the launchd job and its plist;
+- the Claude Code plugin, when `claude` is installed;
+- the binaries, for a script install (a Homebrew install keeps them);
+- `liamd.sock`, `install.toml`, `models/` and `logs/` under `~/.liam`.
+
+It keeps your data in `data/`, `liam.toml` and the master key, in the keychain or
+in `liam.key`. On a terminal it also asks whether to purge, and the default is
+No. It warns that a purge cannot be undone. With no terminal it takes No.
+
+`liam uninstall --purge` asks nothing. It also deletes the master key and the
+whole `~/.liam` folder. Without the key, no backup of the log can be read, so
+export the key first if you may want it back.
+
+On Homebrew, `liam uninstall` leaves `liam` and `liamd` in place. Run
+`brew uninstall liam` after it. Run `liam uninstall` first: an MCP client that
+starts `liamd proxy` sets liam up again while the binaries exist.
+
+`liam uninstall` refuses a `HOME` that is not your real home folder, so a test `HOME` cannot delete real data. When `~/.liam` is already missing, it still removes the launchd job, and with `--purge` it still removes the key.
+
+Running either command again is safe.
+
+## Moving on from v0.1
+
+v0.2 does not migrate v0.1 stores, configs or paths. There is no automatic
+upgrade. To move on:
+
+1. Export what you need from v0.1, for example with your MCP client's `recall`
+   and `facts` tools. v0.2 starts with an empty store.
+2. Remove v0.1 by hand. `liam uninstall` does not exist in v0.1.
+   1. Stop the job: `launchctl bootout gui/$(id -u)/dev.protocortex.liamd`.
+   2. Delete `~/Library/LaunchAgents/dev.protocortex.liamd.plist`.
+   3. Delete the binaries. For Homebrew run `brew uninstall liam`. For a
+      script install, delete `liam` and `liamd` from `~/.local/bin`.
+   4. Delete `~/.liam`. If you turned on encryption in v0.1, also delete its
+      keychain item: `security delete-generic-password -s liam -a log-master-key`.
+3. Install v0.2 as described in [Install](../getting-started/install.md).

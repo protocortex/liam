@@ -531,7 +531,7 @@ fn a_config_file_that_does_not_exist_is_said_to_mean_mock_models() {
             .expect("the default log file");
     assert!(logged.contains("no config file at"), "{logged}");
     assert!(
-        logged.contains("so the built-in defaults are used with mock models"),
+        logged.contains("so liamd runs with the built-in default config"),
         "{logged}"
     );
 }

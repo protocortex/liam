@@ -29,6 +29,10 @@ documented in the pages linked here:
 | `content` | yes | The text to embed and store. |
 | `scope` | no | Partition by project or agent. Trimmed; ASCII letters, digits, `-`, `_`, `/`; up to 200 characters; no leading/trailing `/` or empty segment (`//`). |
 | `subject` | no | Identity. A new value with the same subject supersedes the old. |
+| `attributes` | no | A JSON object of extra fields the store returns as written. Rejected if it is not an object or is too large. |
+| `valid_from` | no | Backdated "true as of" time, in epoch milliseconds. Omitted means now. |
+| `confidence` | no | A number from 0.0 to 1.0. Omitted means 1.0. |
+| `episode` | no | More facts and the edges between them, written in one step with this fact. |
 
 `recall` retrieves the best matches in store order.
 
@@ -38,6 +42,8 @@ documented in the pages linked here:
 | `kind` | no | Restrict to one kind. |
 | `scope` | no | Restrict to one partition. Same format as `remember`'s `scope`. |
 | `k` | no | How many hits to return (default 8, range 1 to 32; larger values are clamped to 32). Recall fuses a pool of twice `k`, at least 16 and at most 32, then returns the first `k`. |
+| `as_of` | no | Point-in-time recall, in epoch milliseconds. A past time shows the version of each subject that was live then. Omitted means now. |
+| `mode` | no | Only `strict` is supported. `infer` is refused. |
 
 ## Degraded replies
 
@@ -68,6 +74,7 @@ from text a model wrote (see [Reading modes](../concepts/reading-modes.md#entity
 |---|---|---|
 | `entity` | yes | Handle or unambiguous prefix, as shown by `recall`. |
 | `limit` | no | How many mentions to show (default 50, max 200). A capped result ends with an "(more mentions exist)" trailer instead of claiming an exact total. |
+| `mode` | no | Only `strict` is supported. `infer` is refused. |
 
 `relate` records a relationship between two memories.
 

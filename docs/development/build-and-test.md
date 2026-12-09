@@ -25,8 +25,12 @@ ignored test to a job in `model-tests.yml` and raise that job's expected count.
 
 | Group | Tests | Needs | Runs in |
 | --- | --- | --- | --- |
-| arctic embedder | `models::tests::arctic_ranks_the_relevant_document_first`, the multilingual baseline, the cross-language recall baseline, the two `real_embedder_run` tests, the recall bench real tier, the tool eval paraphrase and three `embedder_ranking_regression` cases (10) | arctic weights, 311 MB | `model-tests.yml` `arctic`, Linux |
+| arctic embedder | `models::tests::arctic_ranks_the_relevant_document_first`, the multilingual baseline, the cross-language recall baseline, the two `real_embedder_run` tests, the recall bench real tier, the tool eval paraphrase and three `embedder_ranking_regression` cases (10) | arctic weights, 311 MB | `model-tests.yml` `arctic`, Linux and macOS |
 | scale probe | `retrieval_eval::scale_probe::scale_probe` | nothing, about 3 minutes | `model-tests.yml` `scale-probe`, Linux |
+| RSS | `rss_at_2k` and `rss_at_100k` | arctic weights | `model-tests.yml` steps "RSS at 2k" and "RSS at 100k" |
+| rebuild time | `rebuild_time_1k`, `rebuild_time_10k` and `rebuild_time_100k` | time | `model-tests.yml` step "Rebuild time" |
+| system keychain | `the_real_security_tool_stores_and_removes_an_item` | the macOS keychain | `model-tests.yml` step "System keychain test" |
+| setup and uninstall | `setup_then_uninstall_and_purge_...` | the real launchd and keychain | `model-tests.yml` step "Setup and uninstall under the real launchd and keychain" |
 | soak | the two `graph::tests::soak` tests | time | `log-soak.yml`, `release.yml` |
 
 `model-tests.yml` runs nightly, on demand, and on a pull request that touches

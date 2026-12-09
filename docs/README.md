@@ -27,7 +27,7 @@ below.
 |---|---|
 | [Tools](reference/tools.md) | The eleven MCP tools, with the field tables for `remember`, `recall`, `timeline` and `relate`. |
 | [Configuration](reference/configuration.md) | Every `liam.toml` key, its default and its meaning. |
-| [Feature flags](reference/feature-flags.md) | The Cargo features of `liam-store` and `liam-daemon`. |
+| [Feature flags](reference/feature-flags.md) | The Cargo features of `liam-store` and `liam-log`. |
 
 ## Concepts
 
@@ -47,7 +47,7 @@ below.
 | Page | What it covers |
 |---|---|
 | [Garbage collection](operations/garbage-collection.md) | How a sweep is logged and what it blocks. |
-| [Upgrading from v0.1](operations/upgrading.md) | `liam upgrade`, the plaintext backup, rerunning it and recovering. |
+| [Upgrading](operations/upgrading.md) | `liam upgrade`, `brew upgrade liam`, uninstalling, and moving on from v0.1. |
 | [Backing up the key](operations/backup.md) | Exporting the master key and why losing it loses the data. |
 | [Deleting a subject](operations/deleting-a-subject.md) | Encryption, `liamd delete`, its limits, and the log archive. |
 | [Metrics and alerts](operations/metrics-and-alerts.md) | The `metrics` tool, every metric, and the alert rules. |
@@ -58,7 +58,7 @@ below.
 | Page | What it covers |
 |---|---|
 | [Workspace](development/workspace.md) | The four crates and how they fit together. |
-| [Build and test](development/build-and-test.md) | Building and testing the workspace, and the opt-in model stack. |
+| [Build and test](development/build-and-test.md) | Building and testing the workspace, and the ignored real-model tests. |
 | [Evaluating retrieval](development/evaluating-retrieval.md) | `liam eval retrieval`, its golden set and how to read the report. |
 | [Status and roadmap](development/status-and-roadmap.md) | What is built, what is checked, and what comes next. |
 
