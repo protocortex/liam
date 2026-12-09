@@ -234,6 +234,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::sync::OnceLock;
 
     use super::*;
 
@@ -256,7 +257,7 @@ mod tests {
     /// `find -w` prints, and an `echo_stdin_fail` file makes `-i` echo its input
     /// line to stderr and exit 1.
     const FAKE_SECURITY: &str = r#"#!/bin/sh
-DIR='@DIR@'
+DIR="$(dirname "$0")"
 echo "$@" >> "$DIR/argv.log"
 if [ -f "$DIR/sleep" ]; then exec sleep "$(cat "$DIR/sleep")"; fi
 run() {
@@ -307,14 +308,30 @@ exit $?
         keychain: SecurityToolKeychain,
     }
 
+    /// The fake script, written once per test process. Writing a fresh
+    /// executable per test raced other tests' forks on Linux: a child forked
+    /// while the file was open for writing made the exec fail with ETXTBSY.
+    fn shared_script() -> &'static Path {
+        static SCRIPT: OnceLock<tempfile::TempDir> = OnceLock::new();
+        SCRIPT
+            .get_or_init(|| {
+                let dir = tempfile::tempdir().expect("script dir");
+                let script = dir.path().join("security");
+                fs::write(&script, FAKE_SECURITY).expect("write fake");
+                fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+                    .expect("chmod fake");
+                dir
+            })
+            .path()
+    }
+
     impl Fake {
         fn new() -> Self {
             let dir = tempfile::tempdir().expect("temp dir");
             fs::create_dir(dir.path().join("items")).expect("items dir");
             let program = dir.path().join("security");
-            let script = FAKE_SECURITY.replace("@DIR@", &dir.path().display().to_string());
-            fs::write(&program, script).expect("write fake");
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("chmod fake");
+            std::os::unix::fs::symlink(shared_script().join("security"), &program)
+                .expect("link fake");
             let keychain = SecurityToolKeychain::new(program, CALL_TIMEOUT);
             Self { dir, keychain }
         }
