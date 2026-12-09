@@ -185,6 +185,12 @@ impl Consolidator {
             self.settings.probe_count > 0,
             "probe_count is zero, so the run would have no probes to gate it"
         );
+        let ended = self.run_to_end(shared).await;
+        truncate_wal(shared).await;
+        ended
+    }
+
+    async fn run_to_end(&self, shared: &SharedStore) -> anyhow::Result<RunManifest> {
         let (mut manifest, refused) = self.begin().await?;
         let verdict = if let Some(refused) = refused {
             Verdict::Rollback(refused.to_string())
@@ -193,12 +199,10 @@ impl Consolidator {
         } else {
             self.forward(shared, &mut manifest).await?
         };
-        let ended = match verdict {
+        match verdict {
             Verdict::Commit => self.commit(manifest),
             Verdict::Rollback(reason) => self.roll_back(shared, manifest, &reason).await,
-        };
-        truncate_wal(shared).await;
-        ended
+        }
     }
 
     /// Finishes a rollback that a crash interrupted, so the store is right
@@ -618,9 +622,9 @@ fn remove_dir_if_present(path: &Path) {
     }
 }
 
-/// The run's writes and its snapshot copy leave a large log behind; emptying it
-/// keeps that size off the disk. The next run empties it again, so a failure is
-/// logged and not raised.
+/// The run's writes and its snapshot copy leave a large log behind, whether the
+/// run finished or failed; emptying it keeps that size off the disk. The next
+/// run empties it again, so a failure is logged and not raised.
 async fn truncate_wal(shared: &SharedStore) {
     let truncated = match shared.get().await {
         Ok(store) => store.truncate_wal().await.map_err(anyhow::Error::from),

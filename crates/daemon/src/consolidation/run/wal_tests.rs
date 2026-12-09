@@ -39,24 +39,35 @@ async fn grow_the_wal(database: &Path) {
     }
 }
 
+/// Grows the store's log past [`LARGE_WAL_BYTES`] and returns its path.
+async fn large_wal(env: &Env) -> PathBuf {
+    grow_the_wal(&env.database_path()).await;
+    let wal = wal_of(&env.database_path());
+    assert!(
+        wal_bytes(&wal) >= LARGE_WAL_BYTES,
+        "precondition: the log is large"
+    );
+    wal
+}
+
+/// A missing log counts as empty.
+fn wal_bytes(wal: &Path) -> u64 {
+    std::fs::metadata(wal).map(|m| m.len()).unwrap_or(0)
+}
+
 #[tokio::test]
 async fn a_finished_run_leaves_the_write_ahead_log_empty() {
     // Arrange
     let env = Env::new();
     let shared = env.seeded().await;
-    grow_the_wal(&env.database_path()).await;
-    let wal = wal_of(&env.database_path());
-    assert!(
-        std::fs::metadata(&wal).unwrap().len() >= LARGE_WAL_BYTES,
-        "precondition: the log is large"
-    );
+    let wal = large_wal(&env).await;
     let run = env.consolidator(maintenance(), honest());
 
     // Act
     run.consolidate(&shared).await.unwrap();
 
     // Assert
-    assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
+    assert_eq!(wal_bytes(&wal), 0);
 }
 
 #[tokio::test]
@@ -64,8 +75,7 @@ async fn a_rolled_back_run_leaves_the_write_ahead_log_empty() {
     // Arrange
     let env = Env::new();
     let shared = env.seeded().await;
-    grow_the_wal(&env.database_path()).await;
-    let wal = wal_of(&env.database_path());
+    let wal = large_wal(&env).await;
     let run = env.consolidator(maintenance(), env.regressing());
 
     // Act
@@ -73,7 +83,27 @@ async fn a_rolled_back_run_leaves_the_write_ahead_log_empty() {
 
     // Assert
     assert_eq!(manifest.outcome, Some(RunOutcome::RolledBack));
-    assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0);
+    assert_eq!(wal_bytes(&wal), 0);
+}
+
+#[tokio::test]
+async fn a_failed_run_leaves_the_write_ahead_log_empty() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    let wal = large_wal(&env).await;
+    let mut run = env.consolidator(maintenance(), honest());
+    run.crash_after = Some("dedup");
+
+    // Act
+    let error = run.consolidate(&shared).await.unwrap_err();
+
+    // Assert
+    assert!(
+        error.to_string().contains("simulated crash after dedup"),
+        "{error}"
+    );
+    assert_eq!(wal_bytes(&wal), 0);
 }
 
 #[tokio::test]
