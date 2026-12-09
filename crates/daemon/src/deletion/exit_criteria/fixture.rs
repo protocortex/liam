@@ -453,3 +453,20 @@ pub fn files_under(dir: &Path) -> Vec<PathBuf> {
     found.sort();
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_that_cannot_be_read_holds_no_files() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+
+        // Act
+        let found = files_under(&dir.path().join("absent"));
+
+        // Assert
+        assert!(found.is_empty());
+    }
+}

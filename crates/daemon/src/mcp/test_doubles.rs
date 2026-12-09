@@ -106,3 +106,24 @@ impl Embedder for GatedEmbedder {
         self.inner.embed(text, kind).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_double_reports_the_width_it_was_built_with() {
+        // Arrange
+        let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+
+        // Act
+        let widths = [
+            CountingEmbedder::new(3).dims(),
+            ErroringEmbedder::new(5).dims(),
+            GatedEmbedder::new(7, gate).dims(),
+        ];
+
+        // Assert
+        assert_eq!(widths, [3, 5, 7]);
+    }
+}

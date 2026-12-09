@@ -1404,6 +1404,53 @@ mod tests {
         Compactor::new(dir.path(), Arc::new(FaultyStore { inner, fault }))
     }
 
+    #[tokio::test]
+    async fn a_faulty_store_hands_every_call_but_put_to_the_store_it_wraps() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = FaultyStore {
+            inner: local_store(&dir),
+            fault: PutFault::PanicOnce(AtomicBool::new(false)),
+        };
+        let first = StorePath::from("first");
+        let second = StorePath::from("second");
+        let third = StorePath::from("third");
+
+        // Act
+        let name = store.to_string();
+        store
+            .put(&first, PutPayload::from_static(b"payload"))
+            .await
+            .expect("put");
+        let read = store.get(&first).await.expect("get");
+        let read = read.bytes().await.expect("bytes");
+        let mut upload = store.put_multipart(&second).await.expect("multipart");
+        upload
+            .put_part(PutPayload::from_static(b"parts"))
+            .await
+            .expect("part");
+        upload.complete().await.expect("complete");
+        store.copy(&first, &third).await.expect("copy");
+        let mut listing = store.list(None);
+        let mut listed = 0;
+        while std::future::poll_fn(|cx| futures_core::Stream::poll_next(listing.as_mut(), cx))
+            .await
+            .is_some()
+        {
+            listed += 1;
+        }
+        let delimited = store.list_with_delimiter(None).await.expect("delimited");
+        store.delete(&first).await.expect("delete");
+        let gone = store.head(&first).await;
+
+        // Assert
+        assert_eq!(name, "FaultyStore");
+        assert_eq!(read.as_ref(), b"payload");
+        assert_eq!(listed, 3);
+        assert_eq!(delimited.objects.len(), 3);
+        assert!(gone.is_err());
+    }
+
     struct ClosedSegment {
         sequence: u64,
         path: PathBuf,

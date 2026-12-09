@@ -1129,6 +1129,23 @@ mod tests {
         assert_eq!(rows[0].get_i64(0).unwrap(), 1);
     }
 
+    #[tokio::test]
+    async fn the_vector_statements_clear_and_reset_the_vector_table() {
+        // Arrange
+        let backend = LibsqlBackend::open(":memory:", ARBITRARY_POOL_SIZE)
+            .await
+            .expect("open in-memory backend");
+
+        // Act
+        let clear = backend.vector_clear_sql();
+        let reset = backend.vector_reset_statements(4);
+
+        // Assert
+        assert_eq!(clear, Some(VECTOR_CLEAR_SQL));
+        assert_eq!(reset.len(), 2);
+        assert_eq!(reset[0], VECTOR_DROP_SQL);
+    }
+
     async fn file_backend_at(name: &str, read_pool_size: usize) -> (TempDir, LibsqlBackend) {
         let dir = TempDir::new().expect("create temp dir");
         let path = dir.path().join(name);
