@@ -94,6 +94,8 @@ liam-store = { path = "../store", features = ["test-support"] }
 tempfile = "3"
 # Test log writers implement `LogWriter`, whose `log_id` returns a `Uuid`.
 uuid = { version = "1", default-features = false }
+# The keychain test double returns the key type `KeychainItems::read` names.
+zeroize = "1.9.1"
 # Several tests drive deadlines with a paused clock instead of a real sleep. The `full` feature
 # of the `[dependencies]` tokio entry does not include this; resolver v2 keeps it out of the production build.
 tokio = { version = "1", features = ["test-util"] }

@@ -21,6 +21,7 @@ use liam_log::LogWriter;
 use liam_store::{EventLog, PoisonHook, SharedLog};
 
 use crate::config::{EncryptionConfig, MasterKeySource};
+use crate::storelock::StoreLock;
 
 /// Where the keychain keeps the master key.
 const KEYCHAIN_SERVICE: &str = "liam";
@@ -39,7 +40,10 @@ pub fn open_writer(log_dir: &Path, wal: WalConfig) -> anyhow::Result<WalWriter<S
 pub fn system_keychain() -> Arc<dyn KeychainItems> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(liam_log::crypto::SystemKeychain)
+        Arc::new(liam_log::crypto::SecurityToolKeychain::new(
+            liam_log::crypto::SECURITY_TOOL.into(),
+            liam_log::crypto::DEFAULT_TIMEOUT,
+        ))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -232,6 +236,22 @@ pub fn log_has_records(log_dir: &Path) -> anyhow::Result<bool> {
     Ok(false)
 }
 
+/// Where a key file for `liam key move --to file` goes: the configured
+/// `key_file`, else the default location.
+pub fn key_file_target(encryption: &EncryptionConfig) -> anyhow::Result<PathBuf> {
+    match encryption.key_file.as_deref() {
+        Some(configured) => Ok(PathBuf::from(configured)),
+        None => {
+            let home = std::env::var("HOME").unwrap_or_default();
+            Ok(PathBuf::from(crate::models::resolve_path_with_home(
+                "encryption.key_file",
+                DEFAULT_KEY_FILE,
+                &home,
+            )?))
+        }
+    }
+}
+
 /// The key file of a file source: the configured one, else the default when
 /// the platform default is a file.
 fn key_file_path(encryption: &EncryptionConfig) -> anyhow::Result<PathBuf> {
@@ -322,6 +342,257 @@ pub fn export_master_key(
     };
     write_recovery_file(master.as_ref(), dest)
         .with_context(|| format!("could not write the recovery copy {}", dest.display()))
+}
+
+/// Where `liam key move` puts the master key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveTarget {
+    /// A new key file at this path.
+    File(PathBuf),
+    /// The login keychain.
+    Keychain,
+}
+
+/// The store a key move works on.
+pub struct KeyMoveStore<'a> {
+    /// The `liam.toml` whose `[encryption]` section names the key source.
+    pub config_path: &'a Path,
+    /// The database the daemon locks while it runs.
+    pub database: &'a Path,
+    /// The event log directory holding the key registry.
+    pub log_dir: &'a Path,
+}
+
+/// Moves the master key to `target`: refuses while a daemon holds the store,
+/// checks the key against the registry fingerprint, writes the new copy,
+/// rewrites the `[encryption]` lines of `liam.toml`, and removes the old copy
+/// last. A failure before the config rewrite removes the new copy.
+pub fn move_master_key(
+    store: &KeyMoveStore<'_>,
+    encryption: &EncryptionConfig,
+    keychain: &Arc<dyn KeychainItems>,
+    target: &MoveTarget,
+) -> anyhow::Result<()> {
+    let from = encryption.source();
+    anyhow::ensure!(
+        from != target.source(),
+        "the master key is already kept in the {}",
+        target.source().describe()
+    );
+    let _lock = StoreLock::acquire(store.database).with_context(|| {
+        format!(
+            "could not take the store lock on {}; stop liamd before moving the master key",
+            store.database.display()
+        )
+    })?;
+    tracing::info!(
+        step = "validate",
+        "checking the move before writing anything"
+    );
+    let config_text = rewritten_config_text(store.config_path, target)?;
+    anyhow::ensure!(
+        store.log_dir.join(REGISTRY_FILE).is_file(),
+        "there is no key registry in {}, so there is no key to move",
+        store.log_dir.display()
+    );
+    if let MoveTarget::File(path) = target {
+        anyhow::ensure!(
+            !path.exists(),
+            "the key file {} already exists; it is not replaced",
+            path.display()
+        );
+    }
+    tracing::info!(step = "read", "moving the master key");
+    let master = master_key(encryption, keychain, true)?;
+    tracing::info!(step = "check", "checking the key against the registry");
+    KeyRegistry::open(store.log_dir, Arc::clone(&master)).with_context(|| {
+        format!(
+            "the master key does not open the key registry in {}",
+            store.log_dir.display()
+        )
+    })?;
+    tracing::info!(step = "write", "writing the new copy of the master key");
+    write_new_key_copy(master.as_ref(), keychain, target)?;
+    tracing::info!(step = "config", "pointing liam.toml at the new copy");
+    if let Err(error) = write_config(store.config_path, &config_text) {
+        tracing::warn!(step = "rollback", "removing the new copy of the master key");
+        if let Err(cleanup) = remove_key_copy(target_location(target), keychain) {
+            tracing::warn!(error = %cleanup, "could not remove the new copy of the master key");
+        }
+        return Err(error);
+    }
+    tracing::info!(step = "remove", "removing the old copy of the master key");
+    let old = match from {
+        MasterKeySource::File => KeyLocation::File(key_file_path(encryption)?),
+        MasterKeySource::Keychain => KeyLocation::Keychain,
+    };
+    remove_key_copy(old, keychain).context(
+        "the master key moved and liam.toml is updated, but the old copy could not be removed; \
+         remove it by hand",
+    )
+}
+
+impl MoveTarget {
+    fn source(&self) -> MasterKeySource {
+        match self {
+            Self::File(_) => MasterKeySource::File,
+            Self::Keychain => MasterKeySource::Keychain,
+        }
+    }
+}
+
+impl MasterKeySource {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::File => "key file",
+            Self::Keychain => "keychain",
+        }
+    }
+}
+
+/// One place a master key copy lives.
+enum KeyLocation {
+    File(PathBuf),
+    Keychain,
+}
+
+fn target_location(target: &MoveTarget) -> KeyLocation {
+    match target {
+        MoveTarget::File(path) => KeyLocation::File(path.clone()),
+        MoveTarget::Keychain => KeyLocation::Keychain,
+    }
+}
+
+fn write_new_key_copy(
+    master: &dyn MasterKeyProvider,
+    keychain: &Arc<dyn KeychainItems>,
+    target: &MoveTarget,
+) -> anyhow::Result<()> {
+    match target {
+        MoveTarget::File(path) => {
+            if let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                std::fs::create_dir_all(parent).with_context(|| {
+                    format!("could not make the key directory {}", parent.display())
+                })?;
+            }
+            write_recovery_file(master, path)
+                .with_context(|| format!("could not write the key file {}", path.display()))
+        }
+        MoveTarget::Keychain => keychain
+            .add(
+                KEYCHAIN_SERVICE,
+                KEYCHAIN_ACCOUNT,
+                master.export_secret().as_slice(),
+            )
+            .context("could not add the master key to the keychain"),
+    }
+}
+
+fn remove_key_copy(location: KeyLocation, keychain: &Arc<dyn KeychainItems>) -> anyhow::Result<()> {
+    match location {
+        KeyLocation::File(path) => std::fs::remove_file(&path)
+            .with_context(|| format!("could not remove the key file {}", path.display())),
+        KeyLocation::Keychain => keychain
+            .remove(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+            .context("could not remove the master key from the keychain"),
+    }
+}
+
+const ENCRYPTION_SECTION: &str = "[encryption]";
+const MASTER_KEY_FIELD: &str = "master_key";
+const KEY_FILE_FIELD: &str = "key_file";
+
+fn rewritten_config_text(config_path: &Path, target: &MoveTarget) -> anyhow::Result<String> {
+    let text = std::fs::read_to_string(config_path)
+        .with_context(|| format!("could not read {}", config_path.display()))?;
+    rewrite_encryption_text(&text, target).with_context(|| {
+        format!(
+            "{} has no {MASTER_KEY_FIELD} line under {ENCRYPTION_SECTION}, so it is left as it is",
+            config_path.display()
+        )
+    })
+}
+
+/// Replaces `config_path` with `text`, keeping the file's mode, and syncs the
+/// file and its folder so the new text is on disk before the old key copy goes.
+fn write_config(config_path: &Path, text: &str) -> anyhow::Result<()> {
+    let temp = config_path.with_extension("toml.tmp");
+    write_synced_copy(config_path, &temp, text)
+        .and_then(|()| std::fs::rename(&temp, config_path))
+        .and_then(|()| sync_parent_dir(config_path))
+        .map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
+            anyhow::Error::new(error).context(format!("could not write {}", config_path.display()))
+        })
+}
+
+fn write_synced_copy(original: &Path, temp: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let permissions = std::fs::metadata(original)?.permissions();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(permissions.mode())
+        .open(temp)?;
+    // The open mode is filtered by the umask, so set it again.
+    file.set_permissions(permissions)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+fn sync_parent_dir(path: &Path) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::File::open(parent)?.sync_all()
+}
+
+/// The config text with the `[encryption]` source lines pointing at `target`,
+/// or `None` when that section has no `master_key` line.
+fn rewrite_encryption_text(text: &str, target: &MoveTarget) -> Option<String> {
+    let field = |line: &str| {
+        let line = line.trim_start();
+        line.strip_prefix(MASTER_KEY_FIELD)
+            .map(|rest| ("master", rest))
+            .or_else(|| line.strip_prefix(KEY_FILE_FIELD).map(|rest| ("file", rest)))
+            .filter(|(_, rest)| rest.trim_start().starts_with('='))
+            .map(|(name, _)| name)
+    };
+    let mut in_section = false;
+    let mut replaced = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == ENCRYPTION_SECTION;
+        }
+        match in_section.then(|| field(line)).flatten() {
+            Some("master") => {
+                replaced = true;
+                out.push_str(&master_key_lines(target));
+            }
+            Some(_) => {}
+            None => out.push_str(line),
+        }
+    }
+    replaced.then_some(out)
+}
+
+fn master_key_lines(target: &MoveTarget) -> String {
+    match target {
+        MoveTarget::Keychain => format!("{MASTER_KEY_FIELD} = \"keychain\"\n"),
+        MoveTarget::File(path) => format!(
+            "{MASTER_KEY_FIELD} = \"file\"\n{KEY_FILE_FIELD} = {}\n",
+            toml::Value::String(path.display().to_string())
+        ),
+    }
 }
 
 /// A reader of the log in `log_dir` that opens sealed records when it has
@@ -907,5 +1178,378 @@ mod tests {
 
         // Assert
         assert!(result.is_err());
+    }
+
+    const MOVE_DATABASE: &str = "liam.db";
+    const MOVE_LOG_DIR: &str = "log";
+    const MOVE_CONFIG: &str = "liam.toml";
+    const MOVE_KEY_FILE: &str = "master.key";
+    const OWNER_ONLY: u32 = 0o600;
+    const KEYCHAIN_CONFIG_TEXT: &str = "[encryption]\nmaster_key = \"keychain\"\n";
+
+    fn file_config_text(key_file: &Path) -> String {
+        format!(
+            "[encryption]\nmaster_key = \"file\"\nkey_file = \"{}\"\n",
+            key_file.display()
+        )
+    }
+
+    /// A temp folder with a sealed log, its `liam.toml` and the paths to move
+    /// the key of.
+    struct MoveFixture {
+        dir: tempfile::TempDir,
+    }
+
+    impl MoveFixture {
+        fn new(config_text: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir(dir.path().join(MOVE_LOG_DIR)).unwrap();
+            std::fs::write(dir.path().join(MOVE_CONFIG), config_text).unwrap();
+            Self { dir }
+        }
+
+        fn key_file(&self) -> PathBuf {
+            self.dir.path().join(MOVE_KEY_FILE)
+        }
+
+        fn config_path(&self) -> PathBuf {
+            self.dir.path().join(MOVE_CONFIG)
+        }
+
+        fn log_dir(&self) -> PathBuf {
+            self.dir.path().join(MOVE_LOG_DIR)
+        }
+
+        fn config_text(&self) -> String {
+            std::fs::read_to_string(self.config_path()).unwrap()
+        }
+
+        fn mv(
+            &self,
+            encryption: &EncryptionConfig,
+            items: &Arc<dyn KeychainItems>,
+            target: &MoveTarget,
+        ) -> anyhow::Result<()> {
+            let database = self.dir.path().join(MOVE_DATABASE);
+            let config_path = self.config_path();
+            let log_dir = self.log_dir();
+            let store = KeyMoveStore {
+                config_path: &config_path,
+                database: &database,
+                log_dir: &log_dir,
+            };
+            move_master_key(&store, encryption, items, target)
+        }
+    }
+
+    #[test]
+    fn moving_the_key_from_a_file_to_the_keychain_leaves_one_copy_and_opens_the_store() {
+        // Arrange
+        let fixture = MoveFixture::new("");
+        let key_file = fixture.key_file();
+        std::fs::write(fixture.config_path(), file_config_text(&key_file)).unwrap();
+        let (memory, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &file_config(&key_file), &items).unwrap();
+        let key_before = std::fs::read(&key_file).unwrap();
+
+        // Act
+        fixture
+            .mv(&file_config(&key_file), &items, &MoveTarget::Keychain)
+            .unwrap();
+
+        // Assert
+        assert_eq!(stored_key(&memory), Some(key_before));
+        assert!(!key_file.exists(), "the old key file must be removed");
+        assert_eq!(fixture.config_text(), KEYCHAIN_CONFIG_TEXT);
+        assert!(open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).is_ok());
+    }
+
+    #[test]
+    fn moving_the_key_from_the_keychain_to_a_file_leaves_one_copy_and_opens_the_store() {
+        // Arrange
+        let fixture = MoveFixture::new(KEYCHAIN_CONFIG_TEXT);
+        let key_file = fixture.key_file();
+        let (memory, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).unwrap();
+        let key_before = stored_key(&memory).expect("the keychain holds the key");
+
+        // Act
+        fixture
+            .mv(
+                &keychain_config(),
+                &items,
+                &MoveTarget::File(key_file.clone()),
+            )
+            .unwrap();
+
+        // Assert
+        assert_eq!(std::fs::read(&key_file).unwrap(), key_before);
+        assert_eq!(
+            std::fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+            OWNER_ONLY
+        );
+        assert!(
+            stored_key(&memory).is_none(),
+            "the keychain item must be removed"
+        );
+        assert_eq!(fixture.config_text(), file_config_text(&key_file));
+        assert!(
+            open_key_registry_with(&fixture.log_dir(), &file_config(&key_file), &items).is_ok()
+        );
+    }
+
+    #[test]
+    fn the_rewritten_config_keeps_the_mode_of_the_original() {
+        // Arrange
+        const SHARED_MODE: u32 = 0o640;
+        let fixture = MoveFixture::new(KEYCHAIN_CONFIG_TEXT);
+        std::fs::set_permissions(
+            fixture.config_path(),
+            std::fs::Permissions::from_mode(SHARED_MODE),
+        )
+        .unwrap();
+        let (_, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).unwrap();
+
+        // Act
+        fixture
+            .mv(
+                &keychain_config(),
+                &items,
+                &MoveTarget::File(fixture.key_file()),
+            )
+            .unwrap();
+
+        // Assert
+        let mode = std::fs::metadata(fixture.config_path())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, SHARED_MODE);
+    }
+
+    #[test]
+    fn a_key_that_does_not_match_the_registry_is_refused_and_nothing_changes() {
+        // Arrange
+        let fixture = MoveFixture::new(KEYCHAIN_CONFIG_TEXT);
+        let (memory, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).unwrap();
+        let other = fixture.dir.path().join("other.key");
+        FileMaster::generate(&other).unwrap();
+        let wrong_key = std::fs::read(&other).unwrap();
+        memory.remove(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
+        memory
+            .add(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, &wrong_key)
+            .unwrap();
+        let target = fixture.key_file();
+
+        // Act
+        let result = fixture.mv(
+            &keychain_config(),
+            &items,
+            &MoveTarget::File(target.clone()),
+        );
+
+        // Assert
+        assert!(result.is_err());
+        assert_eq!(fixture.config_text(), KEYCHAIN_CONFIG_TEXT);
+        assert!(!target.exists(), "no key file may be written");
+        assert_eq!(stored_key(&memory), Some(wrong_key));
+    }
+
+    /// A keychain over `MemoryKeychain` that counts `add` calls and can fail them.
+    struct RecordingKeychain {
+        inner: MemoryKeychain,
+        fail_add: bool,
+        add_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RecordingKeychain {
+        fn new(fail_add: bool) -> Arc<Self> {
+            Arc::new(Self {
+                inner: MemoryKeychain::default(),
+                fail_add,
+                add_calls: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn add_calls(&self) -> usize {
+            self.add_calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn holds_key(&self) -> bool {
+            self.inner
+                .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+                .expect("read")
+                .is_some()
+        }
+    }
+
+    impl KeychainItems for RecordingKeychain {
+        fn read(
+            &self,
+            service: &str,
+            account: &str,
+        ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, CryptoError> {
+            self.inner.read(service, account)
+        }
+
+        fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), CryptoError> {
+            self.add_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_add {
+                return Err(CryptoError::Keychain("add refused".to_owned()));
+            }
+            self.inner.add(service, account, secret)
+        }
+
+        fn remove(&self, service: &str, account: &str) -> Result<(), CryptoError> {
+            self.inner.remove(service, account)
+        }
+    }
+
+    /// Seals a log with a fresh key file, then returns the fixture, the key
+    /// file and its bytes.
+    fn file_sealed_fixture(config_text: Option<&str>) -> (MoveFixture, PathBuf, Vec<u8>) {
+        let fixture = MoveFixture::new("");
+        let key_file = fixture.key_file();
+        let text = config_text.map_or_else(|| file_config_text(&key_file), str::to_owned);
+        std::fs::write(fixture.config_path(), text).unwrap();
+        let (_, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &file_config(&key_file), &items).unwrap();
+        let bytes = std::fs::read(&key_file).unwrap();
+        (fixture, key_file, bytes)
+    }
+
+    #[test]
+    fn a_failing_keychain_write_leaves_the_old_key_file_the_config_and_the_keychain_unchanged() {
+        // Arrange
+        let (fixture, key_file, key_before) = file_sealed_fixture(None);
+        let config_before = std::fs::read(fixture.config_path()).unwrap();
+        let recording = RecordingKeychain::new(true);
+        let items: Arc<dyn KeychainItems> = recording.clone();
+
+        // Act
+        let result = fixture.mv(&file_config(&key_file), &items, &MoveTarget::Keychain);
+
+        // Assert
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&key_file).unwrap(), key_before);
+        assert_eq!(std::fs::read(fixture.config_path()).unwrap(), config_before);
+        assert!(!recording.holds_key());
+    }
+
+    #[test]
+    fn a_config_with_no_master_key_line_is_refused_before_a_keychain_write() {
+        // Arrange
+        let (fixture, key_file, key_before) = file_sealed_fixture(Some("[encryption]\n"));
+        let recording = RecordingKeychain::new(false);
+        let items: Arc<dyn KeychainItems> = recording.clone();
+
+        // Act
+        let result = fixture.mv(&file_config(&key_file), &items, &MoveTarget::Keychain);
+
+        // Assert
+        assert!(result.is_err());
+        assert_eq!(recording.add_calls(), 0, "nothing may be written first");
+        assert!(!recording.holds_key());
+        assert_eq!(std::fs::read(&key_file).unwrap(), key_before);
+        assert_eq!(fixture.config_text(), "[encryption]\n");
+    }
+
+    #[test]
+    fn a_config_with_no_master_key_line_is_refused_before_a_key_file_write() {
+        // Arrange
+        let fixture = MoveFixture::new("[encryption]\n");
+        let (memory, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).unwrap();
+        let key_before = stored_key(&memory).expect("the keychain holds the key");
+        let target = fixture.key_file();
+
+        // Act
+        let result = fixture.mv(
+            &keychain_config(),
+            &items,
+            &MoveTarget::File(target.clone()),
+        );
+
+        // Assert
+        assert!(result.is_err());
+        assert!(!target.exists(), "no key file may be written");
+        assert_eq!(stored_key(&memory), Some(key_before));
+        assert_eq!(fixture.config_text(), "[encryption]\n");
+    }
+
+    #[test]
+    fn a_failing_config_write_removes_the_new_copy_and_keeps_the_old_source() {
+        // Arrange
+        let fixture = MoveFixture::new(KEYCHAIN_CONFIG_TEXT);
+        let (memory, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).unwrap();
+        let key_before = stored_key(&memory).expect("the keychain holds the key");
+        std::fs::create_dir(fixture.config_path().with_extension("toml.tmp")).unwrap();
+        let target = fixture.key_file();
+
+        // Act
+        let result = fixture.mv(
+            &keychain_config(),
+            &items,
+            &MoveTarget::File(target.clone()),
+        );
+
+        // Assert
+        assert!(result.is_err());
+        assert!(!target.exists(), "the new key file must be removed");
+        assert_eq!(stored_key(&memory), Some(key_before));
+        assert_eq!(fixture.config_text(), KEYCHAIN_CONFIG_TEXT);
+    }
+
+    #[test]
+    fn a_log_dir_with_no_key_registry_is_refused_and_nothing_is_written() {
+        // Arrange
+        let fixture = MoveFixture::new("");
+        let key_file = fixture.key_file();
+        std::fs::write(fixture.config_path(), file_config_text(&key_file)).unwrap();
+        FileMaster::generate(&key_file).unwrap();
+        let key_before = std::fs::read(&key_file).unwrap();
+        let recording = RecordingKeychain::new(false);
+        let items: Arc<dyn KeychainItems> = recording.clone();
+
+        // Act
+        let result = fixture.mv(&file_config(&key_file), &items, &MoveTarget::Keychain);
+
+        // Assert
+        assert!(result.is_err());
+        assert!(
+            !fixture.log_dir().join(REGISTRY_FILE).exists(),
+            "no registry may be created"
+        );
+        assert_eq!(recording.add_calls(), 0);
+        assert_eq!(std::fs::read(&key_file).unwrap(), key_before);
+        assert_eq!(fixture.config_text(), file_config_text(&key_file));
+    }
+
+    #[test]
+    fn a_target_key_file_that_already_exists_is_refused_and_left_unchanged() {
+        // Arrange
+        let fixture = MoveFixture::new(KEYCHAIN_CONFIG_TEXT);
+        let (memory, items) = memory_keychain();
+        open_key_registry_with(&fixture.log_dir(), &keychain_config(), &items).unwrap();
+        let key_before = stored_key(&memory).expect("the keychain holds the key");
+        let target = fixture.key_file();
+        std::fs::write(&target, b"not the master key").unwrap();
+
+        // Act
+        let result = fixture.mv(
+            &keychain_config(),
+            &items,
+            &MoveTarget::File(target.clone()),
+        );
+
+        // Assert
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"not the master key");
+        assert_eq!(stored_key(&memory), Some(key_before));
+        assert_eq!(fixture.config_text(), KEYCHAIN_CONFIG_TEXT);
     }
 }

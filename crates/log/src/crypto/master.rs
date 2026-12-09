@@ -346,65 +346,6 @@ impl KeychainItems for MemoryKeychain {
     }
 }
 
-/// The macOS login keychain.
-#[cfg(target_os = "macos")]
-pub struct SystemKeychain;
-
-#[cfg(target_os = "macos")]
-impl SystemKeychain {
-    /// `errSecItemNotFound`: the item does not exist, which is not a failure.
-    const ITEM_NOT_FOUND: i32 = -25300;
-    /// `errSecDuplicateItem`: an item with this service and account exists.
-    const DUPLICATE_ITEM: i32 = -25299;
-    /// `errSecInteractionNotAllowed`, `errSecAuthFailed` and `errUserCanceled`:
-    /// the keychain is locked and was not unlocked.
-    const LOCKED: [i32; 3] = [-25308, -25293, -128];
-
-    fn failure(error: &security_framework::base::Error) -> CryptoError {
-        if Self::LOCKED.contains(&error.code()) {
-            CryptoError::KeychainLocked
-        } else {
-            CryptoError::Keychain(error.to_string())
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl KeychainItems for SystemKeychain {
-    fn read(
-        &self,
-        service: &str,
-        account: &str,
-    ) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
-        match security_framework::passwords::get_generic_password(service, account) {
-            Ok(secret) => Ok(Some(Zeroizing::new(secret))),
-            Err(error) if error.code() == Self::ITEM_NOT_FOUND => Ok(None),
-            Err(error) => Err(Self::failure(&error)),
-        }
-    }
-
-    #[allow(deprecated)]
-    fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), CryptoError> {
-        // Not `set_generic_password`, which replaces an existing item.
-        let keychain = security_framework::os::macos::keychain::SecKeychain::default()
-            .map_err(|error| Self::failure(&error))?;
-        keychain
-            .add_generic_password(service, account, secret)
-            .map_err(|error| match error.code() {
-                Self::DUPLICATE_ITEM => CryptoError::KeychainItemExists,
-                _ => Self::failure(&error),
-            })
-    }
-
-    fn remove(&self, service: &str, account: &str) -> Result<(), CryptoError> {
-        match security_framework::passwords::delete_generic_password(service, account) {
-            Ok(()) => Ok(()),
-            Err(error) if error.code() == Self::ITEM_NOT_FOUND => Ok(()),
-            Err(error) => Err(Self::failure(&error)),
-        }
-    }
-}
-
 /// Stands in for the keychain where there is none: every call says so.
 #[cfg(not(target_os = "macos"))]
 pub struct NoKeychain;
@@ -988,33 +929,5 @@ mod tests {
         // Assert
         assert!(matches!(result, Err(CryptoError::Io(_))));
         assert!(!path.exists());
-    }
-
-    /// The one check against the real login keychain. It is ignored so a plain
-    /// test run never touches it; the keychain workflow runs it by hand.
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "uses the real macOS login keychain; run by the keychain workflow"]
-    fn the_system_keychain_stores_and_removes_an_item() {
-        // Arrange
-        let items = SystemKeychain;
-        let service = format!("liam-test-{}", uuid::Uuid::now_v7());
-        let cleanup = || items.remove(&service, "master").expect("remove");
-
-        // Act
-        let missing = items.read(&service, "master").expect("read missing");
-        items.add(&service, "master", &[4u8; KEY_LEN]).expect("add");
-        let stored = items.read(&service, "master").expect("read stored");
-        let duplicate = items.add(&service, "master", &[5u8; KEY_LEN]);
-        let kept = items.read(&service, "master").expect("read kept");
-        cleanup();
-        let gone = items.read(&service, "master").expect("read gone");
-
-        // Assert
-        assert!(missing.is_none());
-        assert_eq!(stored.expect("stored").as_slice(), [4u8; KEY_LEN]);
-        assert!(matches!(duplicate, Err(CryptoError::KeychainItemExists)));
-        assert_eq!(kept.expect("kept").as_slice(), [4u8; KEY_LEN]);
-        assert!(gone.is_none());
     }
 }

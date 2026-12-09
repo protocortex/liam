@@ -126,6 +126,24 @@ enum KeyCommand {
     /// the copy somewhere safe and apart from the store. Refuses to replace an
     /// existing file and never makes a key.
     Export(KeyExportArgs),
+    /// Move the master key between the key file and the login keychain, point
+    /// liam.toml at the new place, then remove the old copy. Stop liamd first.
+    Move(KeyMoveArgs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct KeyMoveArgs {
+    /// Where the key should live.
+    #[arg(long, value_enum)]
+    to: KeyHome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum KeyHome {
+    /// The key file named by `key_file`, else the default one.
+    File,
+    /// The login keychain.
+    Keychain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -263,6 +281,15 @@ fn main() -> anyhow::Result<()> {
         }) => key_export(
             &args,
             &config,
+            &event_log::system_keychain(),
+            &mut std::io::stdout(),
+        ),
+        Command::Key(KeyArgs {
+            command: KeyCommand::Move(args),
+        }) => key_move(
+            &args,
+            &config,
+            &config_path,
             &event_log::system_keychain(),
             &mut std::io::stdout(),
         ),
@@ -410,6 +437,40 @@ fn key_export(
         out,
         "keep it safe and apart from the store: without it the encrypted log cannot be read"
     )?;
+    Ok(())
+}
+
+/// Runs `liam key move`: moves the master key and says where it now lives.
+fn key_move(
+    args: &KeyMoveArgs,
+    config: &Config,
+    config_path: &Path,
+    keychain: &Arc<dyn KeychainItems>,
+    out: &mut dyn Write,
+) -> anyhow::Result<()> {
+    let database = models::resolve_config_path("database_path", &config.database_path)?;
+    let log_dir = models::resolve_log_dir(config, &database)?;
+    let target = match args.to {
+        KeyHome::File => {
+            event_log::MoveTarget::File(event_log::key_file_target(&config.encryption)?)
+        }
+        KeyHome::Keychain => event_log::MoveTarget::Keychain,
+    };
+    let store = event_log::KeyMoveStore {
+        config_path,
+        database: &database,
+        log_dir: &log_dir,
+    };
+    tracing::debug!("key move: moving the master key");
+    event_log::move_master_key(&store, &config.encryption, keychain, &target)?;
+    match &target {
+        event_log::MoveTarget::File(path) => {
+            writeln!(out, "the master key now lives in {}", path.display())?
+        }
+        event_log::MoveTarget::Keychain => {
+            writeln!(out, "the master key now lives in the keychain")?
+        }
+    }
     Ok(())
 }
 
@@ -1000,6 +1061,19 @@ mod tests {
             parse(&["liam", "fetch-models"]).command,
             Command::FetchModels
         );
+    }
+
+    #[test]
+    fn key_move_takes_file_or_keychain() {
+        assert_eq!(
+            parse(&["liam", "key", "move", "--to", "keychain"]).command,
+            Command::Key(KeyArgs {
+                command: KeyCommand::Move(KeyMoveArgs {
+                    to: KeyHome::Keychain
+                })
+            })
+        );
+        assert!(Cli::try_parse_from(["liam", "key", "move", "--to", "other"]).is_err());
     }
 
     #[test]
