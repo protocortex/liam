@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use liam_daemon::health::OVER_CAP_ERROR_CODE;
 use liam_log::private_fs::create_private_dir_all;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
@@ -52,9 +53,6 @@ const MAX_SOCKET_PATH_BYTES: usize = SUN_PATH_CAPACITY - 1;
 /// Longest `accept_loop` waits to deliver the over-cap rejection. A client
 /// that never reads must not hold its connection open indefinitely.
 const REJECT_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// JSON-RPC server error code carried by the over-cap rejection.
-const OVER_CAP_ERROR_CODE: i64 = -32000;
 
 /// Smallest connection cap `accept_loop` will ever honour. A cap of 0 would
 /// reject every client, so a configured `max_connections` of 0 is floored to this
@@ -1127,6 +1125,7 @@ mod tests {
     }
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+    const PROBE_WAIT: Duration = Duration::from_millis(500);
 
     /// Starts an accept loop with `cap` and fills every effective slot with
     /// an idle raw connection, returning the socket path and the held clients.
@@ -1212,18 +1211,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_health_probe_reports_serving_with_a_free_slot() {
-        // Arrange
-        let (path, _held) = loop_at_cap(2).await;
-        drop(_held);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    async fn the_health_probe_reports_ready_from_a_real_mcp_server() {
+        // Arrange: the daemon's own server on a socket with a free slot
+        let path = TestPath::new();
+        let source = bind(&path).await.expect("bind");
+        tokio::spawn(accept_loop(
+            source,
+            test_server().await,
+            2,
+            default_producers(),
+            CancellationToken::new(),
+            shutdown::DEFAULT_DRAIN_DEADLINE,
+        ));
 
         // Act
-        let health = probe_health(&path, Duration::from_millis(300))
-            .await
-            .expect("probe");
+        let health = probe_health(&path, PROBE_WAIT).await.expect("probe");
 
         // Assert
-        assert_eq!(health, Health::Serving);
+        assert_eq!(health, Health::Ready);
+    }
+
+    #[tokio::test]
+    async fn the_health_probe_reports_not_ready_from_a_silent_listener() {
+        // Arrange: a listener that accepts and never answers
+        let path = TestPath::new();
+        let listener = tokio::net::UnixListener::bind(&*path).expect("bind");
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+
+        // Act
+        let health = probe_health(&path, PROBE_WAIT).await.expect("probe");
+
+        // Assert
+        assert_eq!(health, Health::NotReady);
     }
 }

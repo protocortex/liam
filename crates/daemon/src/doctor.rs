@@ -14,13 +14,17 @@ use anyhow::Context;
 use futures_util::StreamExt;
 use liam_log::crypto::{KeychainItems, REGISTRY_FILE};
 
-use crate::config::Config;
+use crate::config::{Config, DEFAULT_LOG_FILE};
 use crate::health::{probe_health, Health};
 use crate::models::{resolve_config_path, resolve_log_dir};
 use crate::{event_log, store_open};
 
-/// How long the daemon gets to answer before it counts as serving.
-const DAEMON_PROBE_WAIT: Duration = Duration::from_millis(500);
+/// How long doctor waits for the MCP handshake, long enough for a
+/// socket-activated cold start.
+const DAEMON_PROBE_WAIT: Duration = Duration::from_secs(5);
+
+/// Where launchd sends the daemon's stderr before its own log opens.
+const BOOT_LOG_FILE: &str = "~/.liam/logs/liamd.boot.log";
 
 /// Whether the daemon is asked to answer. A caller that holds the store lock
 /// has stopped the daemon, so it skips the check.
@@ -143,8 +147,11 @@ async fn check_daemon(config: &Config) -> anyhow::Result<String> {
     let health = probe_health(&socket, DAEMON_PROBE_WAIT)
         .await
         .with_context(|| format!("no daemon answers at {}", socket.display()))?;
-    Ok(match health {
-        Health::Serving => "answering".to_owned(),
-        Health::AtCapacity => "answering, every session slot is taken".to_owned(),
-    })
+    match health {
+        Health::Ready => Ok("ready".to_owned()),
+        Health::NotReady => anyhow::bail!(
+            "accepting connections but not answering MCP; check {BOOT_LOG_FILE} and {DEFAULT_LOG_FILE}"
+        ),
+        Health::AtCapacity => Ok("answering, every session slot is taken".to_owned()),
+    }
 }

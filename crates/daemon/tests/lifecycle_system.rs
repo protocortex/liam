@@ -2,8 +2,9 @@
 //! `liam upgrade` against the real launchd and the real login keychain: the job
 //! `packaging/install.sh` registers, and the keychain item the daemon reads its
 //! master key from. Both names are fixed in liam, so the test uses the real
-//! ones. It is ignored, and it refuses to run where liam is installed. The
-//! keychain job in model-tests.yml runs it on a fresh macOS runner.
+//! ones. It also fails if macOS shows a keychain prompt while it runs. It is
+//! ignored, and it refuses to run where liam is installed. The keychain job in
+//! model-tests.yml runs it on a fresh macOS runner.
 
 #![cfg(target_os = "macos")]
 
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+use liam_daemon::health::{probe_health, Health};
 use support::v011::{V011Store, REMOVED_KEYS};
 
 const LABEL: &str = "dev.protocortex.liamd";
@@ -21,10 +23,16 @@ const KEYCHAIN_ACCOUNT: &str = "log-master-key";
 const PLIST_TEMPLATE: &str = include_str!("../../../packaging/dev.protocortex.liamd.plist");
 const NODES: usize = 3;
 /// How long launchd gets to start the daemon on the first connection, and how
-/// often `liam doctor` asks again until it answers.
+/// often `liam doctor` asks again until it is ready.
 const DAEMON_START_WAIT: Duration = Duration::from_secs(30);
 const DOCTOR_RETRY: Duration = Duration::from_millis(500);
-const DAEMON_ANSWERS: &str = "ok    daemon: answering";
+const DAEMON_READY: &str = "ok    daemon: ready";
+const PROBE_WAIT: Duration = Duration::from_secs(5);
+/// The securityd entry macOS writes when it shows a keychain prompt.
+const KEYCHAIN_PROMPT_PREDICATE: &str =
+    r#"process == "securityd" AND eventMessage CONTAINS "displaying keychain prompt""#;
+/// The time format `log show --start` reads, in local time.
+const LOG_SHOW_TIME_FORMAT: &str = "+%Y-%m-%d %H:%M:%S";
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
@@ -114,13 +122,51 @@ impl Drop for Cleanup {
     }
 }
 
-/// Runs `liam doctor` until the daemon answers or the wait runs out, because
+/// The local time now, in the format `log show --start` reads.
+fn log_show_time() -> String {
+    text(&run("date", &[LOG_SHOW_TIME_FORMAT]).stdout)
+        .trim()
+        .to_owned()
+}
+
+/// Fails the test when macOS showed a keychain prompt since `start`, with the
+/// entry text in the message.
+fn assert_no_keychain_prompt_since(start: &str) {
+    let shown = run(
+        "log",
+        &[
+            "show",
+            "--start",
+            start,
+            "--predicate",
+            KEYCHAIN_PROMPT_PREDICATE,
+        ],
+    );
+    assert!(
+        shown.status.success(),
+        "log show failed: {}",
+        text(&shown.stderr)
+    );
+    // `log show` prints a header line even when nothing matched.
+    let entries = text(&shown.stdout);
+    let prompts: Vec<_> = entries
+        .lines()
+        .filter(|line| line.contains("displaying keychain prompt"))
+        .collect();
+    assert!(
+        prompts.is_empty(),
+        "a keychain prompt was shown during the run:\n{}",
+        prompts.join("\n")
+    );
+}
+
+/// Runs `liam doctor` until the daemon is ready or the wait runs out, because
 /// the first connection is what makes launchd start it.
-fn doctor_until_the_daemon_answers(dir: &Path, config: &Path) -> Output {
+fn doctor_until_the_daemon_is_ready(dir: &Path, config: &Path) -> Output {
     let started = Instant::now();
     loop {
         let doctor = liam(dir, config, &["doctor"]);
-        if text(&doctor.stdout).contains(DAEMON_ANSWERS) || started.elapsed() >= DAEMON_START_WAIT {
+        if text(&doctor.stdout).contains(DAEMON_READY) || started.elapsed() >= DAEMON_START_WAIT {
             return doctor;
         }
         std::thread::sleep(DOCTOR_RETRY);
@@ -137,6 +183,7 @@ async fn an_upgrade_restarts_the_launchd_job_and_the_daemon_reads_the_key_it_mad
         "liam is installed here ({LABEL} or its keychain item exists), and this test would \
          replace both; run it on a machine without liam"
     );
+    let started_at = log_show_time();
     let dir = tempfile::tempdir().unwrap();
     let store = V011Store::build(dir.path(), NODES, REMOVED_KEYS).await;
     let _cleanup = Cleanup {
@@ -152,7 +199,7 @@ async fn an_upgrade_restarts_the_launchd_job_and_the_daemon_reads_the_key_it_mad
 
     // Act
     let upgrade = liam(dir.path(), &store.config_path, &["upgrade", "--yes"]);
-    let doctor = doctor_until_the_daemon_answers(dir.path(), &store.config_path);
+    let doctor = doctor_until_the_daemon_is_ready(dir.path(), &store.config_path);
 
     // Assert
     let upgrade_out = text(&upgrade.stdout);
@@ -167,7 +214,14 @@ async fn an_upgrade_restarts_the_launchd_job_and_the_daemon_reads_the_key_it_mad
     assert!(key_exists(), "the upgrade made no keychain item");
     let doctor_out = format!("{}{}", text(&doctor.stdout), daemon_logs(dir.path()));
     assert_eq!(doctor.status.code(), Some(0), "{doctor_out}");
-    assert!(doctor_out.contains(DAEMON_ANSWERS), "{doctor_out}");
+    assert!(doctor_out.contains(DAEMON_READY), "{doctor_out}");
+    let health = probe_health(&dir.path().join("liamd.sock"), PROBE_WAIT).await;
+    assert!(
+        matches!(health, Ok(Health::Ready)),
+        "the daemon is not ready: {health:?}{}",
+        daemon_logs(dir.path())
+    );
+    assert_no_keychain_prompt_since(&started_at);
 }
 
 /// What the daemon wrote before and after its own log opened, for a failure

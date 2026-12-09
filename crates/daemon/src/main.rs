@@ -93,6 +93,11 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(run(mode, config));
+    if let Err(error) = &result {
+        // The returned error reaches only stderr, which under launchd is the
+        // boot log; this puts the reason in the log file too.
+        tracing::error!("liamd stopped: {error:#}");
+    }
 
     if is_proxy {
         // The proxy's stdin reader sits in a blocking read that cannot be
