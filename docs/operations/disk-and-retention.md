@@ -21,6 +21,8 @@ Plan for about 1 GB of database per 270,000 writes. A stress test on 2026-11-11,
 
 Retention deletes episode rows older than `gc.episode_retention_days`, which defaults to 30 days. Each sweep is recorded in the log before its rows are deleted, so a rebuild does not bring them back. See [garbage collection](garbage-collection.md).
 
+Every store uses SQLite's incremental auto-vacuum mode. With `gc.reclaim` on, the default, each sweep runs `PRAGMA incremental_vacuum`, which hands the pages the sweep freed back to the file system, so `db` shrinks after a sweep. The store needs no full `VACUUM`, which would rewrite the whole file. Old versions of facts and entities free no pages, because nothing deletes them.
+
 Retention does not shrink `log`. The tombstones a sweep writes add to the log.
 
 A new version of a fact or entity closes the old version and keeps it, because `recall` with `as_of`, `facts` with `believed_at` and the fact history read old versions. Only [deleting a subject](deleting-a-subject.md) removes them, and no setting limits them. In the 2026-11-11 stress test, old versions made up 50,611 of 81,235 facts. Episodes are the exception: retention removes an old episode whether or not a newer version replaced it.
