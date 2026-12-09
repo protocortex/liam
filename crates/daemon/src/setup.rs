@@ -18,6 +18,7 @@ use liam_log::crypto::{
 };
 use liam_log::private_fs::private_file_options;
 
+use crate::claude_plugin;
 use crate::config::{
     EncryptionConfig, MasterKeySource, DEFAULT_CONFIG, DEFAULT_CONFIG_TOML, LIAM_DIR,
 };
@@ -25,7 +26,7 @@ use crate::event_log::{check_master_key, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::health::{probe_health, Health};
 use crate::models::{resolve_path_with_home, EmbedderLoader};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
-use crate::service::launchd::{Launchd, SystemRunner, HOMEBREW_BIN_DIR};
+use crate::service::launchd::{CommandRunner, Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
 
 const KEY_FILE: &str = "liam.key";
@@ -200,6 +201,8 @@ pub struct SetupEnv<'a> {
     pub readiness: &'a dyn Readiness,
     /// Says whether the pinned model files are in the given cache directory.
     pub model_cached: &'a dyn Fn(&str) -> bool,
+    /// Runs the `claude` CLI for the plugin step.
+    pub claude: &'a dyn CommandRunner,
     pub out: &'a Mutex<dyn Write + Send>,
     /// The longest setup waits for the setup lock.
     pub lock_wait: Duration,
@@ -338,6 +341,7 @@ pub fn ensure_set_up(
         loader: env.loader,
         readiness: env.readiness,
         model_cached: env.model_cached,
+        claude: env.claude,
         out: err,
         lock_wait: env.lock_wait,
     };
@@ -401,6 +405,7 @@ pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow:
         loader: &loader,
         readiness: &ProbeReadiness,
         model_cached: &crate::models::arctic_files_cached,
+        claude: &SystemRunner,
         out: &err,
         lock_wait: LOCK_WAIT,
     };
@@ -444,6 +449,11 @@ pub fn setup(env: &SetupEnv<'_>, options: &SetupOptions) -> Result<SetupReport, 
                 rolled_back,
             });
         }
+    }
+    if options.explicit {
+        // Last, and outside the rollback: it only ever warns.
+        tracing::info!("setup step: claude plugin");
+        claude_plugin::install(env.claude, env.out);
     }
     Ok(SetupReport {
         created: run.created,

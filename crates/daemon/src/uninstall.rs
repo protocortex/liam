@@ -14,11 +14,13 @@ use std::time::Duration;
 use anyhow::Context;
 use liam_log::crypto::KeychainItems;
 
+use crate::claude_plugin;
 use crate::config::{
     expand_tilde, MasterKeySource, DEFAULT_CONFIG, DEFAULT_DATABASE_PATH, LIAM_DIR,
 };
 use crate::event_log::{remove_key_copy, KeyLocation, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::receipt::{self, InstallMethod, Receipt};
+use crate::service::launchd::CommandRunner;
 use crate::service::ServiceManager;
 use crate::setup::{encryption_of, home_is_real_home, key_file_of, SetupLock};
 
@@ -31,6 +33,8 @@ pub struct UninstallEnv<'a> {
     pub stdin_is_terminal: bool,
     pub input: &'a Mutex<dyn BufRead + Send>,
     pub out: &'a Mutex<dyn Write + Send>,
+    /// Runs the `claude` CLI to remove the plugin.
+    pub claude: &'a dyn CommandRunner,
     /// The longest uninstall waits for the setup lock.
     pub lock_wait: Duration,
 }
@@ -94,6 +98,8 @@ pub fn uninstall(env: &UninstallEnv<'_>, options: UninstallOptions) -> anyhow::R
     env.service
         .remove()
         .context("could not remove the liam job")?;
+    tracing::info!("uninstall step: claude plugin");
+    claude_plugin::remove(env.claude, env.out);
     tracing::info!("uninstall step: binaries");
     remove_binaries(env, receipt.receipt.as_ref())?;
     tracing::info!("uninstall step: generated files");
@@ -140,6 +146,8 @@ fn uninstall_leftovers(env: &UninstallEnv<'_>, options: UninstallOptions) -> any
     env.service
         .remove()
         .context("could not remove the liam job")?;
+    tracing::info!("uninstall step: claude plugin");
+    claude_plugin::remove(env.claude, env.out);
     let key_found = purge && keychain_has_key(env);
     if purge {
         tracing::info!("uninstall step: key");

@@ -40,6 +40,7 @@ use liam_daemon::receipt::InstallMethod;
 use liam_daemon::retrieval_eval::{
     run_embedder_bench, run_retrieval_eval, BenchReport, EvalReport,
 };
+use liam_daemon::service::launchd::SystemRunner;
 use liam_daemon::setup::{self, ProbeReadiness, SetupEnv, SetupOptions, SetupReport, LOCK_WAIT};
 use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
@@ -529,6 +530,7 @@ fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
         loader: &loader,
         readiness: &ProbeReadiness,
         model_cached: &models::arctic_files_cached,
+        claude: &SystemRunner,
         out: &out,
         lock_wait: LOCK_WAIT,
     };
@@ -558,6 +560,7 @@ fn uninstall(args: &UninstallArgs) -> anyhow::Result<()> {
         stdin_is_terminal: std::io::stdin().is_terminal(),
         input: &input,
         out: &out,
+        claude: &SystemRunner,
         lock_wait: LOCK_WAIT,
     };
     uninstall::uninstall(&env, UninstallOptions { purge: args.purge })

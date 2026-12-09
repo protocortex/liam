@@ -1,0 +1,12 @@
+{
+  "name": "protocortex",
+  "description": "Plugins from protocortex.",
+  "owner": { "name": "protocortex" },
+  "plugins": [
+    {
+      "name": "liam",
+      "source": "./claude-plugin",
+      "description": "Local, private long-term memory for Claude Code, served by the liam daemon over MCP."
+    }
+  ]
+}

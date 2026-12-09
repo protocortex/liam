@@ -12,6 +12,7 @@ use liam_model::{Embedder, MockEmbedder};
 use zeroize::Zeroizing;
 
 use super::*;
+use crate::claude_plugin::fake_runner::{Behavior, FakeClaude};
 use crate::event_log::{KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::service::Plist;
 
@@ -111,6 +112,7 @@ struct Fakes {
     loader: FakeLoader,
     readiness: FakeReadiness,
     model_cached: AtomicBool,
+    claude: FakeClaude,
     out: Mutex<Vec<u8>>,
 }
 
@@ -152,6 +154,7 @@ fn run_as(
         loader: &fakes.loader,
         readiness: &fakes.readiness,
         model_cached: &model_cached,
+        claude: &fakes.claude,
         out,
         lock_wait,
     };
@@ -685,6 +688,7 @@ fn automatic(
         loader: &fakes.loader,
         readiness: &fakes.readiness,
         model_cached: &model_cached,
+        claude: &fakes.claude,
         out,
         lock_wait: Duration::from_secs(20),
     };
@@ -875,6 +879,77 @@ fn a_home_in_another_folder_is_not_the_real_home() {
     // Assert
     assert!(!different);
     assert!(!missing);
+}
+
+#[test]
+fn an_explicit_setup_adds_the_marketplace_then_installs_the_plugin_last() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert_eq!(
+        fakes.claude.lines(),
+        [
+            "claude plugin marketplace add protocortex/liam",
+            "claude plugin install liam@protocortex"
+        ]
+    );
+}
+
+#[test]
+fn a_failing_claude_does_not_fail_or_undo_setup() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        claude: FakeClaude::with(Behavior::Fail),
+        ..Fakes::default()
+    };
+
+    // Act
+    let report = run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert!(report.created.contains(&Step::JobInstall));
+    assert!(text(&fakes.out).contains("warning"));
+    assert_eq!(fakes.service.removes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_failed_setup_never_reaches_the_plugin_step() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        readiness: FakeReadiness {
+            fail: true,
+            ..FakeReadiness::default()
+        },
+        ..Fakes::default()
+    };
+
+    // Act
+    let result = run(home.path(), &fakes, &options());
+
+    // Assert
+    assert!(result.is_err());
+    assert!(fakes.claude.lines().is_empty());
+}
+
+#[test]
+fn an_automatic_setup_never_runs_claude() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(fakes.claude.lines().is_empty());
 }
 
 #[test]

@@ -1,0 +1,9 @@
+{
+  "name": "liam",
+  "version": "0.1.0",
+  "description": "Local, private long-term memory for Claude Code, served by the liam daemon over MCP.",
+  "author": { "name": "protocortex" },
+  "homepage": "https://github.com/protocortex/liam",
+  "repository": "https://github.com/protocortex/liam",
+  "license": "Apache-2.0"
+}

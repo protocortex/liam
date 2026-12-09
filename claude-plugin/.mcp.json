@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "liam": {
+      "command": "liamd",
+      "args": ["proxy"]
+    }
+  }
+}
