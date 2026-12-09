@@ -15,13 +15,21 @@ A missing file or directory counts as zero, so the command succeeds on a store t
 
 ## Growth
 
-Plan for about 1 GB per 270,000 writes. No recorded benchmark backs this figure, so check it against `liam stats` on your own workload. At that rate, 2.7 million writes need roughly 10 GB before archiving.
+Plan for about 1 GB of database per 270,000 writes. A stress test on 2026-11-11, with 6 writers and 4 readers for 50 minutes, measured about 3.7 MB of database per 1,000 writes, and the event log grew from 1.1 MB to 54 MB. Check the figure against `liam stats` on your own workload. At that rate, 2.7 million writes need roughly 10 GB before archiving.
 
 ## Retention
 
 Retention deletes episode rows older than `gc.episode_retention_days`, which defaults to 30 days. Each sweep is recorded in the log before its rows are deleted, so a rebuild does not bring them back. See [garbage collection](garbage-collection.md).
 
 Retention does not shrink `log`. The tombstones a sweep writes add to the log.
+
+A new version of a fact or entity closes the old version and keeps it, because `recall` with `as_of`, `facts` with `believed_at` and the fact history read old versions. Only [deleting a subject](deleting-a-subject.md) removes them, and no setting limits them. In the 2026-11-11 stress test, old versions made up 50,611 of 81,235 facts. Episodes are the exception: retention removes an old episode whether or not a newer version replaced it.
+
+## Write-ahead log
+
+SQLite writes new data to `liam.db-wal` first and copies it into `liam.db` at a checkpoint. After a checkpoint, SQLite trims the file to at most 64 MiB. During a consolidation run, the file also grows with every write that lands while the run copies the database for its snapshot. At the end of every run, including a failed one, and at a clean stop, `liamd` tries to empty the file. When a reader still holds it, `liamd` logs a warning and leaves the file for the next run or the next stop.
+
+To copy the database, stop `liamd` first. If `liam.db-wal` is then missing or empty, `liam.db` alone is a complete copy. Otherwise, for example after a crash, a `SIGKILL` or a stop that logged a warning about the write-ahead log, copy `liam.db` and `liam.db-wal` together.
 
 ## Archive
 
