@@ -276,6 +276,7 @@ mod tests {
 
     use sha2::{Digest, Sha256};
 
+    use super::super::Releases;
     use super::*;
 
     const SHORT: Duration = Duration::from_millis(300);
@@ -285,6 +286,8 @@ mod tests {
     enum Reply {
         Ok(Vec<u8>),
         Redirect(String),
+        /// A bare status line with no body and no headers of its own.
+        Status(&'static str),
         Hang,
     }
 
@@ -314,6 +317,7 @@ mod tests {
                         Some(Reply::Redirect(to)) => {
                             (format!("302 Found\r\nLocation: {to}"), Vec::new())
                         }
+                        Some(Reply::Status(line)) => ((*line).to_string(), Vec::new()),
                         Some(Reply::Hang) => {
                             thread::sleep(Duration::from_secs(30));
                             return;
@@ -489,6 +493,101 @@ mod tests {
             message.contains(TARBALL) && message.contains("404"),
             "{message}"
         );
+        assert!(entries(dest.path()).is_empty());
+    }
+
+    #[test]
+    fn the_github_source_points_at_github() {
+        // Arrange
+        let source = ReleaseSource::github();
+
+        // Act
+        let base_url = source.base_url;
+
+        // Assert
+        assert_eq!(base_url, GITHUB);
+    }
+
+    #[test]
+    fn the_releases_trait_looks_up_and_downloads_through_the_source() {
+        // Arrange
+        let tar = tarball(&["liam", "liamd"]);
+        let mut routes = release_routes(tar.clone(), sums_for(&tar));
+        routes.extend([latest_route(TAG)]);
+        let source = ReleaseSource::new(serve(routes), SHORT);
+        let dest = tempfile::tempdir().unwrap();
+        let releases: &dyn Releases = &source;
+
+        // Act
+        let version = releases.latest_version().unwrap();
+        let staged = releases.download(TAG, dest.path()).unwrap();
+
+        // Assert
+        assert_eq!(version, "0.2.0");
+        assert_eq!(std::fs::read_to_string(staged.liam).unwrap(), "liam");
+    }
+
+    #[test]
+    fn an_unexpected_status_names_the_asset_and_the_status() {
+        // Arrange
+        let base = serve(HashMap::from([(
+            asset_route(TARBALL),
+            Reply::Status("500 Internal Server Error"),
+        )]));
+        let dest = tempfile::tempdir().unwrap();
+
+        // Act
+        let error = ReleaseSource::new(base, SHORT)
+            .download(TAG, dest.path())
+            .unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(TARBALL) && message.contains("HTTP 500"),
+            "{message}"
+        );
+        assert!(entries(dest.path()).is_empty());
+    }
+
+    #[test]
+    fn a_redirect_without_a_location_is_refused() {
+        // Arrange
+        let base = serve(HashMap::from([(
+            asset_route(TARBALL),
+            Reply::Status("302 Found"),
+        )]));
+        let dest = tempfile::tempdir().unwrap();
+
+        // Act
+        let error = ReleaseSource::new(base, SHORT)
+            .download(TAG, dest.path())
+            .unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(message.contains("without a Location"), "{message}");
+        assert!(entries(dest.path()).is_empty());
+    }
+
+    #[test]
+    fn a_tarball_that_cannot_be_unpacked_is_refused_and_leaves_nothing() {
+        // Arrange
+        let not_a_tarball = b"definitely not gzip".to_vec();
+        let base = serve(release_routes(
+            not_a_tarball.clone(),
+            sums_for(&not_a_tarball),
+        ));
+        let dest = tempfile::tempdir().unwrap();
+
+        // Act
+        let error = ReleaseSource::new(base, SHORT)
+            .download(TAG, dest.path())
+            .unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(message.contains("could not unpack"), "{message}");
         assert!(entries(dest.path()).is_empty());
     }
 

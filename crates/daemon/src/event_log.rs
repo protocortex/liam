@@ -997,6 +997,50 @@ mod tests {
     }
 
     #[test]
+    fn ensuring_the_master_key_of_a_new_log_makes_it_in_the_keychain_without_touching_the_log() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (memory, items) = memory_keychain();
+
+        // Act
+        ensure_master_key(dir.path(), &keychain_config(), &items).unwrap();
+
+        // Assert
+        assert!(stored_key(&memory).is_some());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn ensuring_the_master_key_of_a_log_with_a_registry_needs_the_key_to_exist() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(REGISTRY_FILE), b"registry").unwrap();
+        let (memory, items) = memory_keychain();
+
+        // Act
+        let result = ensure_master_key(dir.path(), &keychain_config(), &items);
+
+        // Assert
+        let message = format!("{:#}", result.expect_err("must stop"));
+        assert!(message.contains("liam key export"), "{message}");
+        assert_eq!(stored_key(&memory), None);
+    }
+
+    #[test]
+    fn ensuring_the_master_key_with_a_locked_keychain_stops_with_the_unlock_fix() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let locked: Arc<dyn KeychainItems> = Arc::new(LockedKeychain::default());
+
+        // Act
+        let result = ensure_master_key(dir.path(), &keychain_config(), &locked);
+
+        // Assert
+        let message = format!("{:#}", result.expect_err("must stop"));
+        assert!(message.contains("security unlock-keychain"), "{message}");
+    }
+
+    #[test]
     fn a_sealed_log_whose_registry_is_gone_is_refused_not_taken_for_plaintext() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();

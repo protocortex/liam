@@ -136,3 +136,43 @@ fn the_migrator_reports_a_binary_that_cannot_run() {
     // Assert
     assert!(error.to_string().contains("could not run"), "{error:#}");
 }
+
+#[test]
+fn a_store_that_was_never_started_snapshots_to_an_empty_folder() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("liam.toml"),
+        format!(
+            "embedding_dims = {DIMS}\ndatabase_path = \"{}/liam.db\"\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let live = LiveStore::new(dir.path().join("liam.toml"));
+    let snapshot = dir.path().join("snapshot");
+
+    // Act
+    live.snapshot(&snapshot).unwrap();
+
+    // Assert
+    assert!(snapshot.is_dir());
+    assert_eq!(std::fs::read_dir(&snapshot).unwrap().count(), 0);
+}
+
+#[test]
+fn restoring_a_folder_with_no_snapshot_changes_nothing() {
+    // Arrange
+    let _serial = one_at_a_time();
+    let dir = tempfile::tempdir().unwrap();
+    let alpha = block_on(offline_store(dir.path()));
+    let live = LiveStore::new(dir.path().join("liam.toml"));
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+
+    // Act
+    live.restore(&empty).unwrap();
+
+    // Assert
+    assert!(block_on(holds(dir.path(), &alpha)));
+}

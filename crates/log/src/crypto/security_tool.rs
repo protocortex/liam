@@ -484,6 +484,59 @@ exit $?
     }
 
     #[test]
+    fn a_program_that_cannot_start_is_a_keychain_error() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let keychain = SecurityToolKeychain::new(dir.path().join("no-such-security"), CALL_TIMEOUT);
+
+        // Act
+        let read = keychain.read(SERVICE, ACCOUNT);
+
+        // Assert
+        let text = format!("{read:?}");
+        assert!(text.contains("could not start the security tool"), "{text}");
+    }
+
+    #[test]
+    fn a_tool_that_closes_its_stdin_early_fails_the_write() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("security");
+        fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let keychain = SecurityToolKeychain::new(program, CALL_TIMEOUT);
+        let input = vec![b'x'; 4 * 1024 * 1024];
+
+        // Act
+        let result = keychain.run(&["-i"], Some(&input));
+
+        // Assert
+        let text = result
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            text.contains("could not write to the security tool"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_add_or_remove_with_whitespace_in_a_field_is_refused_before_running_the_tool() {
+        // Arrange
+        let fake = Fake::new();
+
+        // Act
+        let add = fake.keychain.add("bad service", ACCOUNT, &secret());
+        let remove = fake.keychain.remove(SERVICE, "bad account");
+
+        // Assert
+        assert!(add.is_err(), "got {add:?}");
+        assert!(remove.is_err(), "got {remove:?}");
+        assert_eq!(fake.argv_log(), "");
+    }
+
+    #[test]
     fn a_malformed_hex_reply_is_an_error() {
         // Arrange
         let fake = Fake::new();

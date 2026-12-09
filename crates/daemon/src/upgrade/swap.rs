@@ -285,4 +285,43 @@ mod tests {
         assert!(!f.staged.dir.exists());
         assert!(leftovers(f.bin.path()).unwrap().is_empty());
     }
+    #[test]
+    fn a_prev_path_that_cannot_be_removed_stops_the_swap_and_names_it() {
+        // Arrange
+        let f = fixture();
+        let prev = f.bin.path().join("liam.prev");
+        std::fs::create_dir(&prev).unwrap();
+        std::fs::write(prev.join("occupant"), b"x").unwrap();
+
+        // Act
+        let error = swap_in(f.bin.path(), &f.staged).unwrap_err();
+
+        // Assert
+        assert!(
+            format!("{error:#}").contains("could not remove"),
+            "{error:#}"
+        );
+        assert_eq!(read(f.bin.path(), "liam"), "old liam");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bin_dir_that_cannot_be_written_stops_the_swap_with_the_binary_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Arrange
+        let f = fixture();
+        let locked = std::fs::Permissions::from_mode(0o555);
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(f.bin.path(), locked).unwrap();
+
+        // Act
+        let result = swap_in(f.bin.path(), &f.staged);
+
+        // Assert
+        std::fs::set_permissions(f.bin.path(), open).unwrap();
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").contains("could not keep"), "{error:#}");
+        assert_eq!(read(f.bin.path(), "liam"), "old liam");
+    }
 }

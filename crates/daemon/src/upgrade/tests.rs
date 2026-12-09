@@ -22,6 +22,9 @@ fn note(events: &Events, line: &str) {
 struct FakeReleases {
     events: Events,
     latest: String,
+    /// Stages a file where the download folder belongs, so it cannot be
+    /// removed as a folder and holds no binaries to swap in.
+    staging_is_file: bool,
 }
 
 impl Releases for FakeReleases {
@@ -33,6 +36,14 @@ impl Releases for FakeReleases {
     fn download(&self, tag: &str, dest_dir: &Path) -> anyhow::Result<Staged> {
         note(&self.events, &format!("download {tag}"));
         let dir = dest_dir.join(format!("{STAGING_PREFIX}1-1"));
+        if self.staging_is_file {
+            std::fs::write(&dir, b"not a folder")?;
+            return Ok(Staged {
+                liam: dir.join("liam"),
+                liamd: dir.join("liamd"),
+                dir,
+            });
+        }
         std::fs::create_dir(&dir)?;
         std::fs::write(dir.join("liam"), b"new liam")?;
         std::fs::write(dir.join("liamd"), b"new liamd")?;
@@ -59,6 +70,7 @@ impl Confirm for FakeConfirm {
 struct FakeService {
     events: Events,
     fail_start: bool,
+    fail_stop: bool,
     starts: AtomicUsize,
 }
 
@@ -74,6 +86,7 @@ impl ServiceManager for FakeService {
     }
     fn stop(&self) -> anyhow::Result<()> {
         note(&self.events, "stop");
+        anyhow::ensure!(!self.fail_stop, "launchctl refused to stop");
         Ok(())
     }
     fn start(&self) -> anyhow::Result<()> {
@@ -88,6 +101,9 @@ impl ServiceManager for FakeService {
 struct FakeStore {
     events: Events,
     database: PathBuf,
+    fail_restore: bool,
+    /// Writes the snapshot as a file, which a later folder removal cannot delete.
+    snapshot_as_file: bool,
 }
 
 impl Store for FakeStore {
@@ -96,11 +112,16 @@ impl Store for FakeStore {
     }
     fn snapshot(&self, dir: &Path) -> anyhow::Result<()> {
         note(&self.events, "snapshot");
+        if self.snapshot_as_file {
+            std::fs::write(dir, b"not a folder")?;
+            return Ok(());
+        }
         std::fs::create_dir_all(dir)?;
         std::fs::write(dir.join("meta.json"), b"snapshot")?;
         Ok(())
     }
     fn restore(&self, dir: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.fail_restore, "restore boom");
         anyhow::ensure!(dir.join("meta.json").is_file(), "no snapshot to restore");
         note(&self.events, "restore");
         Ok(())
@@ -175,6 +196,10 @@ struct World {
     free_bytes: u64,
     fail_migrate: bool,
     fail_start: bool,
+    fail_stop: bool,
+    fail_restore: bool,
+    staging_is_file: bool,
+    snapshot_as_file: bool,
     fail_ready: bool,
     fail_ready_always: bool,
     out: Mutex<Vec<u8>>,
@@ -193,6 +218,10 @@ impl World {
             free_bytes: u64::MAX,
             fail_migrate: false,
             fail_start: false,
+            fail_stop: false,
+            fail_restore: false,
+            staging_is_file: false,
+            snapshot_as_file: false,
             fail_ready: false,
             fail_ready_always: false,
             out: Mutex::new(Vec::new()),
@@ -230,6 +259,7 @@ impl World {
         let releases = FakeReleases {
             events: self.events.clone(),
             latest: self.latest.to_owned(),
+            staging_is_file: self.staging_is_file,
         };
         let confirm = FakeConfirm {
             events: self.events.clone(),
@@ -238,11 +268,14 @@ impl World {
         let service = FakeService {
             events: self.events.clone(),
             fail_start: self.fail_start,
+            fail_stop: self.fail_stop,
             starts: AtomicUsize::new(0),
         };
         let store = FakeStore {
             events: self.events.clone(),
             database: self.home.path().join("data/liam.db"),
+            fail_restore: self.fail_restore,
+            snapshot_as_file: self.snapshot_as_file,
         };
         let migrator = FakeMigrator {
             events: self.events.clone(),
@@ -654,4 +687,172 @@ fn a_snapshot_left_before_any_swap_is_removed_without_a_restore() {
     assert!(!world.events().contains(&"restore".to_owned()));
     assert!(!world.snapshot_dir().exists());
     assert_eq!(world.bin_bytes("liam"), "old liam");
+}
+
+#[test]
+fn an_unreadable_receipt_is_reported_and_the_install_is_treated_as_unmanaged() {
+    // Arrange
+    let world = World::new();
+    std::fs::write(receipt::receipt_path(world.home.path()), b"not = [valid").unwrap();
+
+    // Act
+    let outcome = world.run(true).unwrap();
+
+    // Assert
+    assert_eq!(outcome, Outcome::Migrated);
+    assert!(
+        world.printed().contains("does not parse"),
+        "{}",
+        world.printed()
+    );
+}
+
+#[test]
+fn a_snapshot_left_beside_a_missing_bin_dir_is_removed() {
+    // Arrange
+    let mut world = World::new();
+    world.latest = "0.1.0";
+    std::fs::create_dir_all(world.snapshot_dir()).unwrap();
+    std::fs::remove_dir_all(world.bin.path()).unwrap();
+
+    // Act
+    let outcome = world.run(true);
+
+    // Assert
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert!(!world.snapshot_dir().exists());
+}
+
+#[test]
+fn a_job_that_will_not_stop_is_started_again_and_nothing_is_swapped() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_stop = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    let text = format!("{error:#}");
+    assert!(text.contains("refused to stop"), "{text}");
+    assert!(text.contains("the previous version is back"), "{text}");
+    let events = world.events();
+    assert!(position(&events, "stop") < position(&events, "start"));
+    assert!(!events.contains(&"snapshot".to_owned()), "{events:?}");
+    assert_eq!(world.bin_bytes("liam"), "old liam");
+    assert!(leftovers(world.bin.path()).unwrap().is_empty());
+}
+
+#[test]
+fn a_rollback_with_no_snapshot_restores_only_the_binaries() {
+    // Arrange: the run was killed after the swap and before any snapshot landed.
+    let mut world = World::new();
+    world.version = "0.2.0";
+    leave_a_killed_swap(&world);
+    std::fs::remove_dir_all(world.snapshot_dir()).unwrap();
+
+    // Act
+    let outcome = world.run(true).unwrap();
+
+    // Assert
+    assert_eq!(
+        outcome,
+        Outcome::UpToDate {
+            version: "0.2.0".into()
+        }
+    );
+    assert!(!world.events().contains(&"restore".to_owned()));
+    assert_eq!(world.bin_bytes("liam"), "old liam");
+    assert!(leftovers(world.bin.path()).unwrap().is_empty());
+}
+
+#[test]
+fn a_migration_failure_whose_restore_also_fails_keeps_the_snapshot_and_says_where() {
+    // Arrange
+    let mut world = World::new();
+    world.write_receipt(InstallMethod::Homebrew, "0.1.0");
+    world.fail_migrate = true;
+    world.fail_restore = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    let text = format!("{error:#}");
+    assert!(text.contains("restoring the store also failed"), "{text}");
+    assert!(text.contains("restore boom"), "{text}");
+    assert!(
+        text.contains(&world.snapshot_dir().display().to_string()),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_snapshot_path_that_cannot_be_removed_stops_the_upgrade_with_the_path() {
+    // Arrange
+    let world = World::new();
+    std::fs::create_dir_all(world.home.path().join(".liam")).unwrap();
+    std::fs::write(world.snapshot_dir(), b"a file where the folder belongs").unwrap();
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    let text = format!("{error:#}");
+    assert!(text.contains("could not remove"), "{text}");
+    assert!(
+        text.contains(&world.snapshot_dir().display().to_string()),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_download_folder_that_cannot_be_removed_after_a_failed_upgrade_is_reported() {
+    // Arrange
+    let mut world = World::new();
+    world.staging_is_file = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert!(
+        format!("{error:#}").contains("the previous version is back"),
+        "{error:#}"
+    );
+    assert!(
+        world
+            .printed()
+            .contains("could not remove the download folder"),
+        "{}",
+        world.printed()
+    );
+    assert_eq!(world.bin_bytes("liam"), "old liam");
+}
+
+#[test]
+fn leftovers_that_cannot_be_cleaned_up_after_an_upgrade_only_warn() {
+    // Arrange
+    let mut world = World::new();
+    world.snapshot_as_file = true;
+
+    // Act
+    let outcome = world.run(true).unwrap();
+
+    // Assert
+    assert_eq!(
+        outcome,
+        Outcome::Upgraded {
+            from: "0.1.0".into(),
+            to: "0.2.0".into()
+        }
+    );
+    assert!(
+        world
+            .printed()
+            .contains("could not clean up after the upgrade"),
+        "{}",
+        world.printed()
+    );
+    assert_eq!(world.receipt_version(), "0.2.0");
 }

@@ -564,6 +564,42 @@ mod tests {
         assert!(error.to_string().contains("embedding_dims"), "{error}");
     }
 
+    #[tokio::test]
+    async fn a_slot_embedder_fails_while_the_slot_is_empty() {
+        // Arrange
+        let embedder = SlotEmbedder::new(Arc::new(EmbedderSlot::empty()), 8);
+
+        // Act
+        let one = embedder.embed("alpha", TextKind::Document).await;
+        let many = embedder
+            .embed_batch(&["alpha".to_string()], TextKind::Document)
+            .await;
+
+        // Assert
+        assert_eq!(embedder.dims(), 8);
+        assert!(one.is_err());
+        assert!(many.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_slot_embedder_forwards_to_what_the_slot_holds() {
+        // Arrange
+        let inner = Arc::new(MockEmbedder::new(8));
+        let expected = inner.embed("alpha", TextKind::Query).await.unwrap();
+        let embedder = SlotEmbedder::new(Arc::new(EmbedderSlot::filled(inner)), 8);
+
+        // Act
+        let one = embedder.embed("alpha", TextKind::Query).await.unwrap();
+        let many = embedder
+            .embed_batch(&["alpha".to_string()], TextKind::Query)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(one, expected);
+        assert_eq!(many, vec![expected]);
+    }
+
     struct FailingEmbedder;
 
     #[async_trait]

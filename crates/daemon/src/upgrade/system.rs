@@ -375,4 +375,129 @@ mod tests {
         assert!(present.is_ok());
         assert!(missing.is_err());
     }
+
+    #[test]
+    fn a_snapshot_folder_that_is_missing_has_no_metadata_file() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+
+        // Act
+        let meta = snapshot_meta(&dir.path().join("absent")).unwrap();
+
+        // Assert
+        assert_eq!(meta, None);
+    }
+
+    #[test]
+    fn a_snapshot_folder_without_a_json_file_has_no_metadata_file() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data.bin"), b"x").unwrap();
+
+        // Act
+        let meta = snapshot_meta(dir.path()).unwrap();
+
+        // Assert
+        assert_eq!(meta, None);
+    }
+
+    #[test]
+    fn the_json_file_in_a_snapshot_folder_is_its_metadata() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data.bin"), b"x").unwrap();
+        std::fs::write(dir.path().join("meta.json"), b"{}").unwrap();
+
+        // Act
+        let meta = snapshot_meta(dir.path()).unwrap();
+
+        // Assert
+        assert_eq!(meta, Some(dir.path().join("meta.json")));
+    }
+
+    #[test]
+    fn copying_a_folder_keeps_nested_files() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        std::fs::create_dir_all(from.join("nested")).unwrap();
+        std::fs::write(from.join("top"), b"top").unwrap();
+        std::fs::write(from.join("nested/deep"), b"deep").unwrap();
+        let to = dir.path().join("to");
+
+        // Act
+        copy_dir(&from, &to).unwrap();
+
+        // Assert
+        assert_eq!(std::fs::read(to.join("top")).unwrap(), b"top");
+        assert_eq!(std::fs::read(to.join("nested/deep")).unwrap(), b"deep");
+    }
+
+    #[test]
+    fn copying_a_folder_that_is_missing_names_both_paths() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+
+        // Act
+        let error = copy_dir(&dir.path().join("absent"), &dir.path().join("to")).unwrap_err();
+
+        // Assert
+        assert!(format!("{error:#}").contains("could not copy"), "{error:#}");
+    }
+
+    #[test]
+    fn a_snapshot_without_a_log_copy_leaves_the_live_log_alone() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("snapshot");
+        std::fs::create_dir(&snapshot).unwrap();
+        let log_dir = dir.path().join("log");
+        std::fs::create_dir(&log_dir).unwrap();
+        std::fs::write(log_dir.join("segment"), b"live").unwrap();
+
+        // Act
+        restore_log(&snapshot, &log_dir).unwrap();
+
+        // Assert
+        assert_eq!(std::fs::read(log_dir.join("segment")).unwrap(), b"live");
+    }
+
+    #[test]
+    fn a_log_copy_replaces_the_live_log() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("snapshot");
+        std::fs::create_dir_all(snapshot.join(LOG_COPY_DIR)).unwrap();
+        std::fs::write(snapshot.join(LOG_COPY_DIR).join("segment"), b"copy").unwrap();
+        let log_dir = dir.path().join("log");
+        std::fs::create_dir(&log_dir).unwrap();
+        std::fs::write(log_dir.join("segment"), b"live").unwrap();
+        std::fs::write(log_dir.join("newer"), b"after the snapshot").unwrap();
+
+        // Act
+        restore_log(&snapshot, &log_dir).unwrap();
+
+        // Assert
+        assert_eq!(std::fs::read(log_dir.join("segment")).unwrap(), b"copy");
+        assert!(!log_dir.join("newer").exists());
+    }
+
+    #[test]
+    fn a_live_log_path_that_cannot_be_removed_is_reported() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = dir.path().join("snapshot");
+        std::fs::create_dir_all(snapshot.join(LOG_COPY_DIR)).unwrap();
+        let log_dir = dir.path().join("log");
+        std::fs::write(&log_dir, b"a file where the folder belongs").unwrap();
+
+        // Act
+        let error = restore_log(&snapshot, &log_dir).unwrap_err();
+
+        // Assert
+        assert!(
+            format!("{error:#}").contains("could not remove the log"),
+            "{error:#}"
+        );
+    }
 }
