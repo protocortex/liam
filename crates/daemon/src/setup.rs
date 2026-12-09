@@ -28,11 +28,12 @@ use crate::models::{resolve_path_with_home, EmbedderLoader};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::launchd::{CommandRunner, Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
+use crate::upgrade::{InterruptedUpgrade, SystemRecovery};
 
 const KEY_FILE: &str = "liam.key";
 /// The model cache when the config does not name one.
 const DEFAULT_CACHE_DIR: &str = "~/.liam/models";
-const SOCKET_FILE: &str = "liamd.sock";
+pub(crate) const SOCKET_FILE: &str = "liamd.sock";
 /// Where the log, and so its key registry, lives under `~/.liam`.
 const LOG_DIR: &str = "data/log";
 
@@ -203,6 +204,8 @@ pub struct SetupEnv<'a> {
     pub model_cached: &'a dyn Fn(&str) -> bool,
     /// Runs the `claude` CLI for the plugin step.
     pub claude: &'a dyn CommandRunner,
+    /// Finishes an upgrade a crash interrupted, before setup changes anything.
+    pub recovery: &'a dyn InterruptedUpgrade,
     pub out: &'a Mutex<dyn Write + Send>,
     /// The longest setup waits for the setup lock.
     pub lock_wait: Duration,
@@ -342,6 +345,7 @@ pub fn ensure_set_up(
         readiness: env.readiness,
         model_cached: env.model_cached,
         claude: env.claude,
+        recovery: env.recovery,
         out: err,
         lock_wait: env.lock_wait,
     };
@@ -406,6 +410,7 @@ pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow:
         readiness: &ProbeReadiness,
         model_cached: &crate::models::arctic_files_cached,
         claude: &SystemRunner,
+        recovery: &SystemRecovery,
         out: &err,
         lock_wait: LOCK_WAIT,
     };
@@ -440,7 +445,12 @@ pub fn setup(env: &SetupEnv<'_>, options: &SetupOptions) -> Result<SetupReport, 
     };
     for step in STEPS {
         tracing::info!(?step, "setup step starting");
-        if let Err(source) = run.perform(step) {
+        let performed = run.perform(step);
+        if performed.is_ok() && step == Step::Folder {
+            // The folder step took the setup lock, which an upgrade also holds.
+            run.recover_upgrade();
+        }
+        if let Err(source) = performed {
             tracing::warn!(?step, error = %format!("{source:#}"), "setup step failed");
             let rolled_back = run.roll_back();
             return Err(SetupError {
@@ -523,6 +533,17 @@ impl<'a> Run<'a> {
             self.created.push(Step::Folder);
         }
         Ok(())
+    }
+
+    /// A failure only warns: setup's own steps do not depend on it, and
+    /// `liam upgrade` retries the recovery.
+    fn recover_upgrade(&self) {
+        tracing::info!("setup step: recover an interrupted upgrade");
+        if let Err(error) = self.env.recovery.recover(self.env.home) {
+            self.say(&format!(
+                "could not finish an interrupted upgrade: {error:#}; run liam upgrade"
+            ));
+        }
     }
 
     fn config(&mut self) -> anyhow::Result<()> {

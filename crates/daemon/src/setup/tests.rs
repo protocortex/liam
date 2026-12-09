@@ -39,6 +39,12 @@ impl ServiceManager for FakeService {
     fn is_loaded(&self) -> anyhow::Result<bool> {
         Ok(*self.loaded.lock().unwrap())
     }
+    fn stop(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn start(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -106,7 +112,26 @@ impl Readiness for FakeReadiness {
 }
 
 #[derive(Default)]
+struct FakeRecovery {
+    calls: AtomicUsize,
+    /// Whether the setup lock was already held when recovery ran.
+    lock_was_held: AtomicBool,
+    fail: bool,
+}
+
+impl InterruptedUpgrade for FakeRecovery {
+    fn recover(&self, home: &Path) -> anyhow::Result<()> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let held = SetupLock::acquire(home, Duration::ZERO).is_err();
+        self.lock_was_held.store(held, Ordering::SeqCst);
+        anyhow::ensure!(!self.fail, "the snapshot could not be restored");
+        Ok(())
+    }
+}
+
+#[derive(Default)]
 struct Fakes {
+    recovery: FakeRecovery,
     service: FakeService,
     keychain: Arc<FakeKeychain>,
     loader: FakeLoader,
@@ -155,6 +180,7 @@ fn run_as(
         readiness: &fakes.readiness,
         model_cached: &model_cached,
         claude: &fakes.claude,
+        recovery: &fakes.recovery,
         out,
         lock_wait,
     };
@@ -689,6 +715,7 @@ fn automatic(
         readiness: &fakes.readiness,
         model_cached: &model_cached,
         claude: &fakes.claude,
+        recovery: &fakes.recovery,
         out,
         lock_wait: Duration::from_secs(20),
     };
@@ -950,6 +977,42 @@ fn an_automatic_setup_never_runs_claude() {
 
     // Assert
     assert!(fakes.claude.lines().is_empty());
+}
+
+#[test]
+fn setup_recovers_an_interrupted_upgrade_once_with_the_lock_held() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert_eq!(fakes.recovery.calls.load(Ordering::SeqCst), 1);
+    assert!(fakes.recovery.lock_was_held.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_failed_recovery_is_reported_and_setup_carries_on() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        recovery: FakeRecovery {
+            fail: true,
+            ..FakeRecovery::default()
+        },
+        ..Fakes::default()
+    };
+
+    // Act
+    let report = run(home.path(), &fakes, &options());
+
+    // Assert
+    assert!(report.is_ok());
+    let printed = text(&fakes.out);
+    assert!(printed.contains("interrupted upgrade"), "{printed}");
+    assert!(printed.contains("could not be restored"), "{printed}");
 }
 
 #[test]

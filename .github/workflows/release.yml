@@ -175,8 +175,8 @@ jobs:
           fi
 
       # "netinstall" in the Packaging sense of docs/getting-started/install.md: binaries, config, and
-      # docs, with the weights fetched at install time by `liam fetch-models`
-      # rather than shipped here. That is what install.sh does, and it is why
+      # docs, with the weights fetched by `liam setup`, or by liamd on first
+      # start, rather than shipped here. That is why
       # this artifact stays a few megabytes.
       #
       # The companion "bundle" artifact (weights included) is not produced

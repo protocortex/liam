@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Seals a log written before encryption was the default. Shared by `liamd
-//! encrypt-log` and `liam upgrade`.
+//! Seals a log written before encryption was the default. Used by `liamd
+//! encrypt-log`.
 
 use std::collections::HashMap;
 use std::path::Path;

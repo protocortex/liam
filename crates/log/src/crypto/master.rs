@@ -722,6 +722,37 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_keychain_refuses_an_add_and_a_remove_and_counts_them() {
+        // Arrange
+        let locked = LockedKeychain::default();
+
+        // Act
+        let added = locked.add("svc", "acct", &[1u8; KEY_LEN]);
+        let removed = locked.remove("svc", "acct");
+
+        // Assert
+        assert!(matches!(added, Err(CryptoError::KeychainLocked)));
+        assert!(matches!(removed, Err(CryptoError::KeychainLocked)));
+        assert_eq!(locked.calls(), 2);
+    }
+
+    #[test]
+    fn a_raced_keychain_passes_a_remove_through_to_the_real_one() {
+        // Arrange
+        let raced = RacedKeychain {
+            inner: MemoryKeychain::default(),
+            reads: std::sync::atomic::AtomicUsize::new(0),
+        };
+        raced.add("svc", "acct", &[1u8; KEY_LEN]).unwrap();
+
+        // Act
+        raced.remove("svc", "acct").unwrap();
+
+        // Assert
+        assert!(raced.inner.read("svc", "acct").unwrap().is_none());
+    }
+
+    #[test]
     fn the_locked_keychain_message_names_the_fix() {
         // Act
         let message = CryptoError::KeychainLocked.to_string();

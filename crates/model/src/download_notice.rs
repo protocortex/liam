@@ -5,20 +5,20 @@
 use std::path::PathBuf;
 
 const BYTES_PER_MB: u64 = 1_000_000;
-const FETCH_MODELS_HINT: &str = "`liam fetch-models` downloads it ahead of time";
+const SETUP_HINT: &str = "`liam setup` downloads it ahead of time";
 
 /// Who is loading the model, which decides whether the notice points at
-/// `liam fetch-models`.
+/// `liam setup`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeCaller {
     /// The daemon or another command that loads the model to use it.
     Daemon,
-    /// `liam fetch-models`, which is the command the hint names.
-    FetchModels,
+    /// `liam setup`, which is the command the hint names.
+    Setup,
 }
 
 /// The text of the notice. `size_bytes` is left out when the size is not
-/// pinned, and the hint is left out for `liam fetch-models` itself.
+/// pinned, and the hint is left out for `liam setup` itself.
 pub(crate) fn notice(
     model: &str,
     cache_dir: &str,
@@ -29,8 +29,8 @@ pub(crate) fn notice(
         .map(|bytes| format!(" ({} MB)", bytes.div_ceil(BYTES_PER_MB)))
         .unwrap_or_default();
     let hint = match caller {
-        NoticeCaller::Daemon => format!("; {FETCH_MODELS_HINT}"),
-        NoticeCaller::FetchModels => String::new(),
+        NoticeCaller::Daemon => format!("; {SETUP_HINT}"),
+        NoticeCaller::Setup => String::new(),
     };
     format!("model {model} is not in {cache_dir}, downloading it from the hub{size}{hint}")
 }
@@ -139,17 +139,17 @@ mod tests {
         assert!(lines[0].contains("org/m"));
         assert!(lines[0].contains("/cache"));
         assert!(lines[0].contains("(640 MB)"));
-        assert!(lines[0].contains("liam fetch-models"));
+        assert!(lines[0].contains("liam setup"));
     }
 
     #[test]
-    fn fetch_models_gets_the_notice_without_the_hint_about_itself() {
+    fn setup_gets_the_notice_without_the_hint_about_itself() {
         // Arrange / Act
-        let line = notice("org/m", "/cache", None, NoticeCaller::FetchModels);
+        let line = notice("org/m", "/cache", None, NoticeCaller::Setup);
 
         // Assert
         assert!(line.contains("downloading it from the hub"));
-        assert!(!line.contains("fetch-models"), "{line}");
+        assert!(!line.contains("liam setup"), "{line}");
     }
 
     #[test]

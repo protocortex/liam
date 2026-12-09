@@ -8,9 +8,11 @@ use std::sync::Arc;
 
 use liam_daemon::config::Config;
 use liam_daemon::doctor::{run, DaemonCheck, Report};
-use liam_daemon::encrypt_log::encrypt_log;
+use liam_daemon::event_log;
 use liam_log::crypto::{KeychainItems, LockedKeychain, MemoryKeychain};
-use support::v011::V011Store;
+use liam_log::dedup::BloomConfig;
+use liam_log::wal::WalConfig;
+use liam_store::{DefaultGraph, GraphConfig, NewNode};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
@@ -20,14 +22,84 @@ fn memory_keychain() -> Arc<dyn KeychainItems> {
     Arc::new(MemoryKeychain::default())
 }
 
-/// A store sealed under `keychain`, as `liam upgrade` leaves it.
-async fn sealed_store(dir: &Path, keychain: &Arc<dyn KeychainItems>) -> V011Store {
-    let store = V011Store::build(dir, 2, KEYCHAIN_SOURCE).await;
-    let config = Config::load(&store.config_path).unwrap();
-    encrypt_log(&config, &store.database, &store.log_dir, keychain)
+/// A store on disk: a config, and optionally a database and a log.
+struct Store {
+    config_path: std::path::PathBuf,
+    database: std::path::PathBuf,
+    log_dir: std::path::PathBuf,
+}
+
+impl Store {
+    /// A store of `nodes` remembered facts, logged in plaintext when `keychain`
+    /// is `None` and sealed under it otherwise. With no nodes only the config
+    /// exists. `config_extra` is appended to the config.
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the gate must stay held until the log closes, and only child starts wait on it"
+    )]
+    async fn build(
+        dir: &Path,
+        nodes: usize,
+        config_extra: &str,
+        keychain: Option<&Arc<dyn KeychainItems>>,
+    ) -> Self {
+        let store = Self {
+            config_path: dir.join("liam.toml"),
+            database: dir.join("liam.db"),
+            log_dir: dir.join("liam.log"),
+        };
+        std::fs::write(
+            &store.config_path,
+            format!(
+                "embedding_dims = {dims}\ndatabase_path = \"{db}\"\nsocket_path = \"{sock}\"\n\
+                 {config_extra}",
+                dims = support::DIMS,
+                db = store.database.display(),
+                sock = dir.join("liamd.sock").display(),
+            ),
+        )
+        .unwrap();
+        if nodes == 0 {
+            return store;
+        }
+        let _child_starts = support::hold_child_starts();
+        let config = Config::load(&store.config_path).unwrap();
+        let writer = event_log::open_writer(
+            &store.log_dir,
+            WalConfig {
+                segment_max_bytes: 1 << 20,
+                rotate_interval_secs: 3600,
+            },
+        )
+        .unwrap();
+        let keys = keychain.map(|keychain| {
+            event_log::open_key_registry_for_sealing(&store.log_dir, &config.encryption, keychain)
+                .unwrap()
+        });
+        let log = event_log::shared_log(writer, &store.log_dir, BloomConfig::default(), None, keys)
+            .unwrap();
+        let graph = DefaultGraph::open(
+            store.database.to_str().unwrap(),
+            GraphConfig::new(support::DIMS),
+        )
+        .await
+        .unwrap()
+        .with_log(log)
         .await
         .unwrap();
-    store
+        for index in 0..nodes {
+            graph
+                .insert(NewNode::now("fact", "label", format!("fact-{index}")))
+                .await
+                .unwrap();
+        }
+        store
+    }
+}
+
+/// A store sealed under `keychain`, as `liam setup` leaves it.
+async fn sealed_store(dir: &Path, keychain: &Arc<dyn KeychainItems>) -> Store {
+    Store::build(dir, 2, KEYCHAIN_SOURCE, Some(keychain)).await
 }
 
 fn failed(report: &Report) -> Vec<&'static str> {
@@ -71,10 +143,10 @@ async fn a_config_that_does_not_load_stops_the_other_checks() {
 }
 
 #[tokio::test]
-async fn a_plaintext_log_fails_and_names_the_upgrade_command() {
+async fn a_plaintext_log_fails_and_names_the_encrypt_command() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = V011Store::build(dir.path(), 1, "").await;
+    let store = Store::build(dir.path(), 1, "", None).await;
 
     // Act
     let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
@@ -82,7 +154,7 @@ async fn a_plaintext_log_fails_and_names_the_upgrade_command() {
     // Assert
     assert_eq!(failed(&report), ["log"]);
     assert!(
-        report.render().contains("liam upgrade"),
+        report.render().contains("liamd encrypt-log"),
         "{}",
         report.render()
     );
@@ -111,7 +183,7 @@ async fn a_locked_keychain_fails_the_log_check() {
 async fn a_missing_store_is_reported_as_new_not_created() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = V011Store::build(dir.path(), 0, "").await;
+    let store = Store::build(dir.path(), 0, "", None).await;
 
     // Act
     let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
@@ -158,7 +230,7 @@ fn ready_listener(socket: &Path) -> tokio::task::JoinHandle<()> {
 async fn the_daemon_check_fails_without_a_socket() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = V011Store::build(dir.path(), 0, "").await;
+    let store = Store::build(dir.path(), 0, "", None).await;
 
     // Act
     let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Probe).await;
@@ -171,7 +243,7 @@ async fn the_daemon_check_fails_without_a_socket() {
 async fn the_daemon_check_fails_against_a_listener_that_never_answers() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = V011Store::build(dir.path(), 0, "").await;
+    let store = Store::build(dir.path(), 0, "", None).await;
     let _listener = silent_listener(&dir.path().join("liamd.sock"));
 
     // Act
@@ -185,7 +257,7 @@ async fn the_daemon_check_fails_against_a_listener_that_never_answers() {
 async fn the_daemon_check_reports_ready_against_a_server_that_answers() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = V011Store::build(dir.path(), 0, "").await;
+    let store = Store::build(dir.path(), 0, "", None).await;
     let _listener = ready_listener(&dir.path().join("liamd.sock"));
 
     // Act
@@ -202,10 +274,10 @@ async fn the_daemon_check_reports_ready_against_a_server_that_answers() {
 
 #[tokio::test]
 async fn a_plaintext_log_fails_the_check_and_the_check_writes_nothing() {
-    // Arrange: a v0.1 log, with a key source named in the config
+    // Arrange: a plaintext log, with a key source named in the config
     let dir = tempfile::tempdir().unwrap();
     let keychain = memory_keychain();
-    let store = V011Store::build(dir.path(), 1, KEYCHAIN_SOURCE).await;
+    let store = Store::build(dir.path(), 1, KEYCHAIN_SOURCE, None).await;
 
     // Act
     let report = run(&store.config_path, &keychain, DaemonCheck::Skip).await;
@@ -221,13 +293,6 @@ async fn a_passing_check_writes_no_stamp() {
     let dir = tempfile::tempdir().unwrap();
     let keychain = memory_keychain();
     let store = sealed_store(dir.path(), &keychain).await;
-    // Sealing opens the log, which stamps it; the check starts from no stamp.
-    std::fs::remove_file(
-        store
-            .log_dir
-            .join(liam_daemon::event_log::SEALED_STAMP_FILE),
-    )
-    .unwrap();
 
     // Act
     let report = run(&store.config_path, &keychain, DaemonCheck::Skip).await;
@@ -243,12 +308,12 @@ async fn a_passing_check_writes_no_stamp() {
 const PINNED_COMMIT: &str = "0123456789abcdef";
 
 /// A store whose config selects the local embedder with `cache` as its cache.
-async fn store_with_local_embedder(dir: &Path, cache: &Path) -> V011Store {
+async fn store_with_local_embedder(dir: &Path, cache: &Path) -> Store {
     let source = format!(
         "[embedder]\nprovider = \"local\"\ncache_dir = \"{}\"\n",
         cache.display()
     );
-    V011Store::build(dir, 0, &source).await
+    Store::build(dir, 0, &source, None).await
 }
 
 /// Lays out every pinned arctic file the way hf-hub caches it, with no download.
@@ -355,7 +420,7 @@ async fn the_mock_provider_shows_no_arctic_warning() {
         "[embedder]\nprovider = \"mock\"\ncache_dir = \"{}\"\n",
         cache.path().display()
     );
-    let store = V011Store::build(dir.path(), 0, &source).await;
+    let store = Store::build(dir.path(), 0, &source, None).await;
 
     // Act
     let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;

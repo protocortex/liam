@@ -55,9 +55,9 @@ pub fn system_keychain() -> Arc<dyn KeychainItems> {
 pub const SEALED_STAMP_FILE: &str = "sealed.stamp";
 
 /// The key registry of the log in `log_dir`. Every log is sealed. A log that
-/// holds plaintext records from v0.1 is refused, whatever the key source, because
-/// `liam upgrade` is what encrypts it safely. The first start with no key makes
-/// one, and no later start replaces it.
+/// holds plaintext records is refused, whatever the key source, because only
+/// `liamd encrypt-log` seals one safely. The first start with no key makes one,
+/// and no later start replaces it.
 pub fn open_key_registry(
     log_dir: &Path,
     encryption: &EncryptionConfig,
@@ -137,9 +137,8 @@ pub fn ensure_log_openable(
     }
     anyhow::ensure!(
         !holds_unsealed_records(log_dir)?,
-        "the log in {} holds plaintext records from liam v0.1 and is not encrypted, so it \
-         is not opened; run `liam upgrade` to back it up, encrypt it and rebuild the \
-         database, then start liamd again",
+        "the log in {} holds plaintext records and is not encrypted, so it is not opened; \
+         run `liamd encrypt-log` to seal it, then start liamd again",
         log_dir.display()
     );
     if stamp == Stamp::Write {
@@ -844,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plaintext_log_is_refused_naming_the_upgrade_command_and_makes_no_key() {
+    fn a_plaintext_log_is_refused_naming_the_encrypt_command_and_makes_no_key() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         plaintext_log(dir.path());
@@ -856,7 +855,7 @@ mod tests {
 
         // Assert
         let message = format!("{:#}", result.err().expect("must refuse"));
-        assert!(message.contains("liam upgrade"), "{message}");
+        assert!(message.contains("liamd encrypt-log"), "{message}");
         assert!(
             message.contains(&dir.path().display().to_string()),
             "{message}"
@@ -998,6 +997,50 @@ mod tests {
     }
 
     #[test]
+    fn ensuring_the_master_key_of_a_new_log_makes_it_in_the_keychain_without_touching_the_log() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (memory, items) = memory_keychain();
+
+        // Act
+        ensure_master_key(dir.path(), &keychain_config(), &items).unwrap();
+
+        // Assert
+        assert!(stored_key(&memory).is_some());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn ensuring_the_master_key_of_a_log_with_a_registry_needs_the_key_to_exist() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(REGISTRY_FILE), b"registry").unwrap();
+        let (memory, items) = memory_keychain();
+
+        // Act
+        let result = ensure_master_key(dir.path(), &keychain_config(), &items);
+
+        // Assert
+        let message = format!("{:#}", result.expect_err("must stop"));
+        assert!(message.contains("liam key export"), "{message}");
+        assert_eq!(stored_key(&memory), None);
+    }
+
+    #[test]
+    fn ensuring_the_master_key_with_a_locked_keychain_stops_with_the_unlock_fix() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let locked: Arc<dyn KeychainItems> = Arc::new(LockedKeychain::default());
+
+        // Act
+        let result = ensure_master_key(dir.path(), &keychain_config(), &locked);
+
+        // Assert
+        let message = format!("{:#}", result.expect_err("must stop"));
+        assert!(message.contains("security unlock-keychain"), "{message}");
+    }
+
+    #[test]
     fn a_sealed_log_whose_registry_is_gone_is_refused_not_taken_for_plaintext() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
@@ -1087,7 +1130,7 @@ mod tests {
 
         // Assert
         let message = format!("{:#}", result.err().expect("must refuse"));
-        assert!(message.contains("liam upgrade"), "{message}");
+        assert!(message.contains("liamd encrypt-log"), "{message}");
         assert!(!dir.path().join(REGISTRY_FILE).exists());
         assert!(stored_key(&memory).is_none(), "no key for a refused log");
     }

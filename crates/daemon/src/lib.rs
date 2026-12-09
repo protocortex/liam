@@ -9,7 +9,7 @@
 //!
 //! That agreement is not a style preference. If the CLI resolved
 //! `embedder.cache_dir` even slightly differently from the daemon, `liam
-//! fetch-models` would download several gigabytes to one directory and the
+//! setup` would download several gigabytes to one directory and the
 //! daemon would then re-download them to another, with nothing in either
 //! process able to notice. The unexpanded-tilde bug did exactly that once
 //! already, from a single missed call site.

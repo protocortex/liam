@@ -17,6 +17,7 @@ use crate::setup::SetupLock;
 struct FakeService {
     removes: AtomicUsize,
     loaded: bool,
+    is_loaded_fails: bool,
 }
 
 impl ServiceManager for FakeService {
@@ -28,7 +29,14 @@ impl ServiceManager for FakeService {
         Ok(())
     }
     fn is_loaded(&self) -> anyhow::Result<bool> {
+        anyhow::ensure!(!self.is_loaded_fails, "launchctl print failed");
         Ok(self.loaded)
+    }
+    fn stop(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn start(&self) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -131,6 +139,43 @@ impl World {
             .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
             .unwrap()
             .map(|key| key.to_vec())
+    }
+}
+
+/// A keychain whose reads fail and whose other calls reach a real in-memory one.
+struct UnreadableKeychain(MemoryKeychain);
+
+impl KeychainItems for UnreadableKeychain {
+    fn read(
+        &self,
+        _service: &str,
+        _account: &str,
+    ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, liam_log::crypto::CryptoError> {
+        Err(liam_log::crypto::CryptoError::Keychain(
+            "keychain locked".to_owned(),
+        ))
+    }
+    fn add(
+        &self,
+        service: &str,
+        account: &str,
+        secret: &[u8],
+    ) -> Result<(), liam_log::crypto::CryptoError> {
+        self.0.add(service, account, secret)
+    }
+    fn remove(&self, service: &str, account: &str) -> Result<(), liam_log::crypto::CryptoError> {
+        self.0.remove(service, account)
+    }
+}
+
+struct BrokenPipe;
+
+impl Write for BrokenPipe {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
     }
 }
 
@@ -617,4 +662,117 @@ fn a_failing_claude_only_warns_and_the_rest_of_uninstall_completes() {
     assert!(!exists(world.bin().join("liamd")));
     assert_eq!(world.key(), None);
     assert!(!exists(world.liam()));
+}
+
+#[test]
+fn a_job_state_that_cannot_be_read_still_removes_the_job_and_reports_nothing_found() {
+    // Arrange
+    let mut world = World::new();
+    world.service.is_loaded_fails = true;
+
+    // Act
+    world.run(KEEP, false, "").unwrap();
+
+    // Assert
+    assert_eq!(world.service.removes.load(Ordering::SeqCst), 1);
+    assert!(world.said().contains("not installed"), "{}", world.said());
+}
+
+#[test]
+fn a_keychain_that_cannot_be_read_is_reported_as_no_key_found_on_a_purge() {
+    // Arrange
+    let mut world = World::new();
+    world.keychain = Arc::new(UnreadableKeychain(MemoryKeychain::default()));
+
+    // Act
+    world.run(PURGE, false, "").unwrap();
+
+    // Assert
+    assert!(world.said().contains("not installed"), "{}", world.said());
+}
+
+#[test]
+fn an_output_that_cannot_be_written_does_not_stop_the_uninstall() {
+    // Arrange
+    let world = World::installed();
+    let input = Mutex::new(Cursor::new(b"n\n".to_vec()));
+    let out: Mutex<BrokenPipe> = Mutex::new(BrokenPipe);
+    let env = UninstallEnv {
+        home: world.home.path(),
+        service: &world.service,
+        keychain: &world.keychain,
+        stdin_is_terminal: true,
+        input: &input,
+        out: &out,
+        claude: &world.claude,
+        lock_wait: Duration::from_secs(5),
+    };
+
+    // Act
+    let result = uninstall(&env, KEEP);
+
+    // Assert
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!exists(world.bin().join("liam")));
+}
+
+#[test]
+fn a_purge_whose_config_path_cannot_be_read_fails_naming_it() {
+    // Arrange
+    let world = World::installed();
+    std::fs::remove_file(world.liam().join("liam.toml")).unwrap();
+    std::fs::create_dir(world.liam().join("liam.toml")).unwrap();
+
+    // Act
+    let error = world.run(PURGE, false, "").unwrap_err();
+
+    // Assert
+    assert!(format!("{error:#}").contains("could not read"), "{error:#}");
+    assert_eq!(world.service.removes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_receipt_naming_a_relative_bin_dir_removes_no_binary() {
+    // Arrange
+    let world = World::installed();
+    receipt::write(
+        world.home.path(),
+        &Receipt {
+            method: InstallMethod::Script,
+            bin_dir: PathBuf::from("relative/bin"),
+            version: "0.4.0".into(),
+        },
+    )
+    .unwrap();
+
+    // Act
+    let error = world.run(KEEP, false, "").unwrap_err();
+
+    // Assert
+    assert!(
+        format!("{error:#}").contains("relative folder"),
+        "{error:#}"
+    );
+    assert!(exists(world.bin().join("liam")));
+}
+
+#[test]
+fn a_binary_that_cannot_be_removed_fails_naming_its_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Arrange
+    let world = World::installed();
+    std::fs::set_permissions(world.bin(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    // Act
+    let result = world.run(KEEP, false, "");
+
+    // Assert
+    std::fs::set_permissions(world.bin(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let error = result.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("could not remove"),
+        "{error:#}"
+    );
+    assert!(exists(world.bin().join("liam")));
 }

@@ -46,10 +46,7 @@ use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
 use liam_daemon::telemetry;
 use liam_daemon::uninstall::{self, UninstallEnv, UninstallOptions};
-use liam_daemon::upgrade::{
-    self, Confirm, Env, Launchd, NoDaemonControl, Options, Question, Rebuilder, StdCopier,
-    SystemDisk, SystemLocker,
-};
+use liam_daemon::upgrade::{self, SystemRecovery, UpgradeOptions};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -71,9 +68,6 @@ struct Cli {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum Command {
-    /// Download and load every model liam.toml asks for, so the first daemon
-    /// start is not also the first download.
-    FetchModels,
     /// Rebuild a store's nodes and edges from its event log, then check the
     /// result against the log row by row. Refuses while a daemon holds the
     /// store.
@@ -90,9 +84,9 @@ enum Command {
     Stats(StatsArgs),
     /// Manage the master key that encrypts the log.
     Key(KeyArgs),
-    /// Move a v0.1 store to v0.2: stop liamd, back the store up, drop the config
-    /// keys v0.2 removed, encrypt the log, rebuild the database on the
-    /// configured embedder and check the result. Safe to rerun.
+    /// Upgrade liam to the latest release: download, verify, swap the
+    /// binaries, migrate the store and restart the job. Rolls back if a step
+    /// fails.
     Upgrade(UpgradeArgs),
     /// Check that the config loads, the store opens, the key is reachable, the
     /// log decrypts and the daemon answers.
@@ -116,6 +110,18 @@ struct UninstallArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
+struct UpgradeArgs {
+    /// Do not ask before downloading the new release.
+    #[arg(long)]
+    yes: bool,
+
+    /// Only open the store so it applies this release's schema changes. Run by
+    /// `liam upgrade` on the new binary.
+    #[arg(long, hide = true)]
+    migrate_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct SetupArgs {
     /// Skip the embedding model download.
     #[arg(long)]
@@ -133,24 +139,6 @@ struct SetupArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ReceiptKind {
     Script,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Args)]
-struct UpgradeArgs {
-    /// Only migrate the config: back it up and drop the removed keys. The store
-    /// is left as it is.
-    #[arg(long)]
-    config_only: bool,
-
-    /// Do not ask before rewriting the store. Deleting the plaintext backup is
-    /// still asked, and never assumed.
-    #[arg(long)]
-    yes: bool,
-
-    /// Do not stop or restart the launchd job. Use it when liamd runs some
-    /// other way and is already stopped.
-    #[arg(long)]
-    no_launchd: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -287,7 +275,7 @@ fn needs_automatic_setup(command: &Command) -> bool {
 
 fn main() -> anyhow::Result<()> {
     // Before any thread starts: the mask is process-wide, and it keeps what
-    // `rebuild` and `fetch-models` create owner-only from the first byte.
+    // `rebuild` and `setup` create owner-only from the first byte.
     liam_log::private_fs::restrict_umask();
     let cli = Cli::parse();
     let config_path = resolve_config_source(
@@ -319,7 +307,6 @@ fn main() -> anyhow::Result<()> {
     let config = Config::load(&config_path)?;
 
     match cli.command {
-        Command::FetchModels => fetch_models(&config, &config_path),
         Command::Rebuild(args) => {
             let runtime = tokio::runtime::Runtime::new()?;
             let code = runtime.block_on(rebuild(
@@ -395,84 +382,13 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-/// Asks on the terminal. Anything but a yes, including no input, is a no.
-struct Prompt;
-
-impl Confirm for Prompt {
-    fn confirm(&self, question: Question) -> bool {
-        let text = match question {
-            Question::Upgrade => {
-                "liam will stop liamd, back up your store, encrypt its log and rebuild the \
-                 database. Continue? [y/N] "
-            }
-            Question::DeleteBackup => {
-                "The upgrade passed its check. Delete the plaintext backup of your v0.1 store? \
-                 It cannot be recovered afterwards. [y/N] "
-            }
-        };
-        print!("{text}");
-        let _ = std::io::stdout().flush();
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer).is_ok()
-            && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
-    }
-}
-
-/// Rebuilds on the configured embedder, with the store lock held by `liam upgrade`.
-struct LiveRebuild;
-
-#[async_trait(?Send)]
-impl Rebuilder for LiveRebuild {
-    async fn rebuild(&self, config: &Config, config_path: &Path) -> anyhow::Result<()> {
-        let args = RebuildArgs {
-            database: None,
-            log_dir: None,
-            force: false,
-        };
-        let result = rebuild_locked(
-            &args,
-            config,
-            config_path,
-            store_embedder,
-            &event_log::system_keychain(),
-            &mut std::io::stdout(),
-            &mut std::io::stderr(),
-        )
-        .await;
-        // The store has created or rewritten its files by now, whatever the outcome.
-        if let Ok(database) = rebuild_database(&args, config) {
-            let log_dir = rebuild_log_dir(&args, config, &database).ok();
-            state_dir::secure_state_files_for(config, &database, log_dir.as_deref());
-        }
-        result
-    }
-}
-
-/// Runs `liam upgrade` against the real daemon, lock, disk and keychain.
+/// Runs `liam upgrade` against the real home, Keychain and launchd.
 fn upgrade(args: &UpgradeArgs, config_path: &Path) -> anyhow::Result<()> {
-    let options = Options {
-        config_path: config_path.to_path_buf(),
-        config_only: args.config_only,
-        assume_yes: args.yes,
-    };
-    let process: &dyn upgrade::DaemonControl = if args.no_launchd {
-        &NoDaemonControl
-    } else {
-        &Launchd
-    };
-    let keychain = event_log::system_keychain();
-    let env = Env {
-        process,
-        locker: &SystemLocker,
-        disk: &SystemDisk,
-        keychain: &keychain,
-        confirm: &Prompt,
-        copier: &StdCopier,
-        rebuilder: &LiveRebuild,
-    };
-    let runtime = tokio::runtime::Runtime::new()?;
-    runtime.block_on(upgrade::run(&options, &env, &mut std::io::stdout()))?;
-    Ok(())
+    if args.migrate_only {
+        return upgrade::migrate_store(config_path);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    upgrade::run_upgrade(&home, config_path, UpgradeOptions { yes: args.yes }).map(|_| ())
 }
 
 /// The setup options a `liam setup` invocation asks for. A person ran it, so
@@ -531,6 +447,7 @@ fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
         readiness: &ProbeReadiness,
         model_cached: &models::arctic_files_cached,
         claude: &SystemRunner,
+        recovery: &SystemRecovery,
         out: &out,
         lock_wait: LOCK_WAIT,
     };
@@ -937,7 +854,7 @@ async fn rebuild_locked(
     let database = rebuild_database(args, config)?;
     let log_dir = rebuild_log_dir(args, config, &database)?;
     let embedder = Arc::new(FirstFailure::new(embedder_for(config).context(
-        "the embedder could not be built: fix the model setup or run `liam fetch-models`, then \
+        "the embedder could not be built: fix the model setup or run `liam setup`, then \
          rerun. Nothing was changed",
     )?));
     let writer = event_log::open_writer(&log_dir, REBUILD_WAL)?;
@@ -1170,47 +1087,6 @@ fn embedder_name(config: &Config) -> &str {
     }
 }
 
-/// Fetches the weights the config asks for, through the daemon's own loaders.
-///
-/// Downloading is only half of it: each model is also LOADED. A truncated or
-/// corrupt file downloads perfectly happily and only fails when something
-/// tries to use it, which without this would be the first `recall` a user
-/// ever runs, days later, with no obvious connection to the install. Paying
-/// a few minutes and some memory once, here, is what makes the guarantee
-/// worth stating: if this command succeeds, `liamd` will start.
-fn fetch_models(config: &Config, config_path: &Path) -> anyhow::Result<()> {
-    println!("config: {}", config_path.display());
-
-    if config.embedder.provider == models::MOCK_PROVIDER {
-        // `Config::load` falls back to built-in defaults when the file is
-        // absent, and that default is mock. So a mistyped
-        // `--config` arrives here looking exactly like a deliberately mock
-        // config. Saying which one it was is the difference between a
-        // one-character fix and an afternoon.
-        let note = if config_path.exists() {
-            String::new()
-        } else {
-            format!(
-                " Note that {} does not exist, so the built-in defaults were used; \
-                 check the path if that was not what you intended.",
-                config_path.display()
-            )
-        };
-        anyhow::bail!(
-            "nothing to fetch: embedder.provider = {:?} is the mock provider, and mocks \
-             load no weights. Mock embeddings are random, so set embedder.provider = \
-             \"local\" before fetching.{note}",
-            config.embedder.provider
-        );
-    }
-    println!("embedder: {}", config.embedder.model);
-    let _embedder = models::build_embedder_for(config, liam_model::NoticeCaller::FetchModels)?;
-    println!("embedder: ready");
-
-    println!("done: liamd can now start without downloading anything.");
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1231,13 +1107,12 @@ mod tests {
     #[test]
     fn automatic_setup_runs_for_exactly_stats_rebuild_consolidate_and_key() {
         // Arrange
-        let cases: [(&[&str], bool); 13] = [
+        let cases: [(&[&str], bool); 12] = [
             (&["liam", "stats"], true),
             (&["liam", "rebuild"], true),
             (&["liam", "consolidate"], true),
             (&["liam", "key", "export", "/tmp/k"], true),
             (&["liam", "key", "move", "--to", "file"], true),
-            (&["liam", "fetch-models"], false),
             (&["liam", "eval", "retrieval"], false),
             (&["liam", "upgrade"], false),
             (&["liam", "doctor"], false),
@@ -1361,11 +1236,11 @@ mod tests {
     fn setup_runs_before_the_config_loads() {
         // Arrange
         let setup = parse(&["liam", "setup"]).command;
-        let fetch = parse(&["liam", "fetch-models"]).command;
+        let stats = parse(&["liam", "stats"]).command;
 
         // Act / Assert
         assert!(!needs_config(&setup));
-        assert!(needs_config(&fetch));
+        assert!(needs_config(&stats));
     }
 
     #[test]
@@ -1463,6 +1338,38 @@ mod tests {
         assert_eq!(text, "liam is already set up");
     }
 
+    fn upgrade_args(cli: Cli) -> (bool, bool) {
+        match cli.command {
+            Command::Upgrade(args) => (args.yes, args.migrate_only),
+            other => panic!("expected the upgrade subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn upgrade_asks_by_default_and_yes_skips_the_question() {
+        // Act
+        let bare = upgrade_args(parse(&["liam", "upgrade"]));
+        let yes = upgrade_args(parse(&["liam", "upgrade", "--yes"]));
+
+        // Assert
+        assert_eq!(bare, (false, false));
+        assert_eq!(yes, (true, false));
+    }
+
+    #[test]
+    fn the_migrate_only_flag_parses_but_stays_out_of_the_help() {
+        // Act
+        let flags = upgrade_args(parse(&["liam", "upgrade", "--migrate-only"]));
+        let help = Cli::try_parse_from(["liam", "upgrade", "--help"])
+            .expect_err("help stops the parse")
+            .to_string();
+
+        // Assert
+        assert_eq!(flags, (false, true));
+        assert!(help.contains("--yes"), "{help}");
+        assert!(!help.contains("migrate-only"), "{help}");
+    }
+
     #[test]
     fn setup_summary_lists_what_was_created() {
         // Arrange
@@ -1495,11 +1402,29 @@ mod tests {
     }
 
     #[test]
-    fn fetch_models_is_selected_by_its_subcommand() {
-        assert_eq!(
-            parse(&["liam", "fetch-models"]).command,
-            Command::FetchModels
-        );
+    fn upgrade_help_lists_no_v01_flags() {
+        // Arrange
+        let args = ["liam", "upgrade", "--help"];
+
+        // Act
+        let error = Cli::try_parse_from(args).expect_err("help stops the parse");
+
+        // Assert
+        let help = error.to_string();
+        assert!(!help.contains("--config-only"), "{help}");
+        assert!(!help.contains("--no-launchd"), "{help}");
+    }
+
+    #[test]
+    fn fetch_models_is_an_unknown_command() {
+        // Arrange
+        let args = ["liam", "fetch-models"];
+
+        // Act
+        let error = Cli::try_parse_from(args).expect_err("the command is gone");
+
+        // Assert
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
     }
 
     #[test]
@@ -1681,23 +1606,6 @@ mod tests {
             .read(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
             .unwrap()
             .is_none());
-    }
-
-    #[test]
-    fn fetch_models_on_the_mock_provider_names_a_config_that_does_not_exist() {
-        // Arrange
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("liam.toml");
-        let mut config = Config::default();
-        config.embedder.provider = models::MOCK_PROVIDER.to_owned();
-
-        // Act
-        let error = fetch_models(&config, &missing).unwrap_err();
-
-        // Assert
-        let message = error.to_string();
-        assert!(message.contains("nothing to fetch"), "{message}");
-        assert!(message.contains("does not exist"), "{message}");
     }
 
     #[test]
@@ -1912,7 +1820,7 @@ mod tests {
     /// subcommand as well as before it.
     #[test]
     fn the_config_flag_is_accepted_after_the_subcommand() {
-        let cli = parse(&["liam", "fetch-models", "--config", "/explicit.toml"]);
+        let cli = parse(&["liam", "stats", "--config", "/explicit.toml"]);
         assert_eq!(cli.config.as_deref(), Some(Path::new("/explicit.toml")));
     }
 
@@ -1923,7 +1831,7 @@ mod tests {
     fn the_config_flag_beats_the_environment() {
         // Before the subcommand this time, which is the other half of the
         // `global = true` contract the test above pins.
-        let cli = parse(&["liam", "--config", "/explicit.toml", "fetch-models"]);
+        let cli = parse(&["liam", "--config", "/explicit.toml", "stats"]);
         assert_eq!(
             resolve_config_source(cli.config.as_deref(), Some("/from-env.toml"), "/home/ada"),
             PathBuf::from("/explicit.toml")
@@ -2866,7 +2774,7 @@ mod tests {
         // Assert: nothing was deleted, vectors included
         assert_ne!(code, 0);
         assert!(err.contains("model files are missing"), "{err}");
-        assert!(err.contains("liam fetch-models"), "{err}");
+        assert!(err.contains("liam setup"), "{err}");
         assert!(err.contains("Nothing was changed"), "{err}");
         assert!(out.is_empty(), "{out}");
         assert_eq!(dump(&database).await, before);

@@ -48,25 +48,6 @@ fn the_removed_devices_command_is_an_unknown_subcommand() {
 }
 
 #[test]
-fn fetch_models_with_only_mock_providers_exits_one_and_says_nothing_is_fetched() {
-    // Arrange
-    let dir = tempfile::tempdir().unwrap();
-    with_config(dir.path());
-
-    // Act
-    let output = liam(dir.path(), &["--config", "liam.toml", "fetch-models"]);
-
-    // Assert
-    let stderr = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(FAILURE_EXIT));
-    assert!(stderr.contains("nothing to fetch"), "{stderr}");
-    assert!(
-        !stderr.contains("does not exist"),
-        "the config file was there, so no missing-file note: {stderr}"
-    );
-}
-
-#[test]
 fn consolidate_status_on_a_database_with_no_run_says_so_and_exits_zero() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();

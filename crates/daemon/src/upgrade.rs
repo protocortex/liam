@@ -1,49 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `liam upgrade`: moves a v0.1 store to v0.2. It backs the store up, encrypts
-//! the log, rebuilds the database and checks the result with `liam doctor`.
-//!
-//! The steps run in a fixed order so a failure at any point leaves the plaintext
-//! store intact: stop the daemon, take the store lock, make sure the key is
-//! reachable and the disk has room, back up, write the marker, rewrite the
-//! config, seal the log, rebuild, check. Every outside effect (the daemon, the
-//! lock, free space, the keychain, the prompt, file copies, the rebuild) comes in
-//! through a trait so tests run none of them for real.
+//! The outside effects `liam upgrade` needs, each behind a trait so tests run
+//! none of them for real: the store lock, free disk space and the prompt. The
+//! daemon is stopped and started through `ServiceManager`.
 
-mod backup;
+pub mod release;
+pub mod swap;
 mod system;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use anyhow::Context;
-use async_trait::async_trait;
-use liam_log::crypto::KeychainItems;
 
-use crate::config::{strip_removed_keys, Config};
-use crate::doctor::{self, DaemonCheck};
-use crate::models::{resolve_config_path, resolve_log_dir};
-use crate::{encrypt_log, event_log};
+use crate::config::LIAM_DIR;
+use crate::receipt::{self, detect_method, InstallMethod, Receipt};
+use crate::service::ServiceManager;
+use crate::setup::{Readiness, SetupLock, READY_TIMEOUT, SOCKET_FILE};
+use release::{ReleaseSource, Staged};
+use swap::Leftovers;
 
-/// Present while an upgrade has started and not yet passed its check, so a
-/// rerun resumes instead of starting over.
-const MARKER_FILE: &str = "upgrade-v0.2.marker";
-const MARKER_TEXT: &str = "liam upgrade is in progress; rerun `liam upgrade` to resume it\n";
-/// Added to the marker once the upgrade has stopped the daemon, so a rerun after
-/// a crash starts it again.
-const MARKER_DAEMON_STOPPED: &str = "the daemon was stopped by liam upgrade\n";
-const CONFIG_BACKUP_SUFFIX: &str = ".v0.1.bak";
-const NEW_CONFIG_SUFFIX: &str = ".new";
+pub use system::{
+    migrate_store, run_upgrade, LiveStore, ProcessMigrator, SystemDisk, SystemLocker,
+    SystemRecovery,
+};
 
-pub use backup::{store_bytes, BACKUP_DIR};
-pub use system::{Launchd, NoDaemonControl, StdCopier, SystemDisk, SystemLocker};
-
-/// Stops and restarts the daemon, which holds the store lock while it runs.
-pub trait DaemonControl {
-    /// Stops the daemon and returns whether one was running.
-    fn stop(&self) -> anyhow::Result<bool>;
-    fn start(&self) -> anyhow::Result<()>;
-}
+/// Where the pre-upgrade store snapshot lives, under `~/.liam`.
+const SNAPSHOT_DIR: &str = "upgrade-snapshot";
 
 /// Takes the exclusive store lock. The guard releases it when dropped.
 pub trait StoreLocker {
@@ -55,274 +39,444 @@ pub trait DiskSpace {
     fn available(&self, path: &Path) -> anyhow::Result<u64>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Question {
-    /// Whether to rewrite the store now.
-    Upgrade,
-    /// Whether to delete the plaintext backup. Asked on its own, after the
-    /// check passed.
-    DeleteBackup,
-}
-
 pub trait Confirm {
-    fn confirm(&self, question: Question) -> bool;
+    /// Asks `question` and returns whether the answer was a yes.
+    fn confirm(&self, question: &str) -> bool;
 }
 
-pub trait FileCopier {
-    fn copy(&self, from: &Path, to: &Path) -> std::io::Result<()>;
+/// Finishes or undoes an upgrade a crash interrupted. `liam setup` runs it
+/// with the setup lock held, before it changes anything.
+pub trait InterruptedUpgrade {
+    fn recover(&self, home: &Path) -> anyhow::Result<()>;
 }
 
-/// Rebuilds the database from the sealed log with the configured embedder, with
-/// the store lock already held by the caller.
-#[async_trait(?Send)]
-pub trait Rebuilder {
-    async fn rebuild(&self, config: &Config, config_path: &Path) -> anyhow::Result<()>;
+/// Finds and downloads releases.
+pub trait Releases {
+    /// The newest published version, such as `0.2.0`.
+    fn latest_version(&self) -> anyhow::Result<String>;
+    /// Downloads and verifies the release `tag` (such as `v0.2.0`) into a
+    /// staging folder inside `dest_dir`.
+    fn download(&self, tag: &str, dest_dir: &Path) -> anyhow::Result<Staged>;
 }
 
-/// Everything the upgrade touches outside its own code.
-pub struct Env<'a> {
-    pub process: &'a dyn DaemonControl,
+impl Releases for ReleaseSource {
+    fn latest_version(&self) -> anyhow::Result<String> {
+        ReleaseSource::latest_version(self)
+    }
+
+    fn download(&self, tag: &str, dest_dir: &Path) -> anyhow::Result<Staged> {
+        ReleaseSource::download(self, tag, dest_dir)
+    }
+}
+
+/// The store as an upgrade sees it: where it is, a copy of it to go back to.
+pub trait Store {
+    fn database_path(&self) -> anyhow::Result<PathBuf>;
+    /// Writes a verified snapshot of the store into `dir`.
+    fn snapshot(&self, dir: &Path) -> anyhow::Result<()>;
+    /// Puts the snapshot in `dir` back in place of the store.
+    fn restore(&self, dir: &Path) -> anyhow::Result<()>;
+}
+
+/// Brings the store's schema up to what the installed binaries expect. It must
+/// run the installed `liam`, not the running one, which still holds the old code.
+pub trait Migrator {
+    fn migrate(&self) -> anyhow::Result<()>;
+}
+
+/// Everything an upgrade touches, so a test can replace each of them.
+pub struct UpgradeEnv<'a> {
+    pub home: &'a Path,
+    /// The canonical path of the running `liam` binary.
+    pub exe: &'a Path,
+    /// The version of the running binary.
+    pub version: &'a str,
+    pub releases: &'a dyn Releases,
+    pub confirm: &'a dyn Confirm,
+    pub stdin_is_terminal: bool,
+    pub service: &'a dyn ServiceManager,
+    pub store: &'a dyn Store,
+    pub migrator: &'a dyn Migrator,
+    pub readiness: &'a dyn Readiness,
     pub locker: &'a dyn StoreLocker,
     pub disk: &'a dyn DiskSpace,
-    pub keychain: &'a Arc<dyn KeychainItems>,
-    pub confirm: &'a dyn Confirm,
-    pub copier: &'a dyn FileCopier,
-    pub rebuilder: &'a dyn Rebuilder,
+    pub out: &'a Mutex<dyn Write + Send>,
+    /// The longest an upgrade waits for the setup lock.
+    pub lock_wait: Duration,
 }
 
-#[derive(Debug, Clone)]
-pub struct Options {
-    pub config_path: PathBuf,
-    /// Migrate the config only. The store is left as it is.
-    pub config_only: bool,
-    /// Do not ask before rewriting the store. The backup deletion is still asked.
-    pub assume_yes: bool,
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UpgradeOptions {
+    /// Do not ask before downloading.
+    pub yes: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    /// Nothing to change: the config is current and the store is encrypted.
-    NothingToDo,
-    /// Only the config was migrated. Holds the keys removed from it.
-    ConfigMigrated(Vec<String>),
-    /// The store was upgraded. `backup_deleted` is whether the owner chose to
-    /// delete the plaintext backup.
-    Upgraded { backup_deleted: bool },
-    /// The store was already upgraded and the owner chose to delete the backup
-    /// it kept.
-    BackupDeleted,
+    UpToDate {
+        version: String,
+    },
+    /// The owner answered no.
+    Declined,
+    Upgraded {
+        from: String,
+        to: String,
+    },
+    /// A Homebrew or unmanaged install: the store was migrated and the
+    /// binaries were left alone.
+    Migrated,
 }
 
-/// What the upgrade found before it changed anything.
-struct Plan {
-    config_path: PathBuf,
-    /// The config text with the removed keys taken out.
-    migrated: toml::Value,
-    stripped: Vec<String>,
-    config: Config,
-    database: PathBuf,
-    log_dir: PathBuf,
-    marker: PathBuf,
-    /// A marker says an earlier run started and did not finish.
-    resume: bool,
-    /// The log still holds records that are not sealed.
-    plaintext: bool,
-    /// The marker says an earlier run stopped the daemon and did not start it.
-    daemon_stopped: bool,
+/// What `recover_interrupted_upgrade` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    Nothing,
+    /// The new binaries never reached ready, so the old binaries and store are back.
+    RolledBack,
+    /// The upgrade had finished; its leftovers are removed.
+    CleanedUp,
 }
 
-impl Plan {
-    fn read(config_path: &Path) -> anyhow::Result<Self> {
-        let text = match std::fs::read_to_string(config_path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("reading {}", config_path.display()))
-            }
-        };
-        let mut migrated: toml::Value = toml::from_str(&text)
-            .with_context(|| format!("{} is not valid TOML", config_path.display()))?;
-        let stripped = strip_removed_keys(&mut migrated);
-        let home = std::env::var("HOME").unwrap_or_default();
-        let config = Config::from_value(migrated.clone(), &home)
-            .with_context(|| format!("{} cannot be migrated", config_path.display()))?;
-        let database = resolve_config_path("database_path", &config.database_path)?;
-        let log_dir = resolve_log_dir(&config, &database)?;
-        let marker = database.with_file_name(MARKER_FILE);
-        let plaintext = event_log::holds_unsealed_records(&log_dir)?;
-        let daemon_stopped =
-            std::fs::read_to_string(&marker).is_ok_and(|text| text.contains(MARKER_DAEMON_STOPPED));
-        Ok(Self {
-            config_path: config_path.to_path_buf(),
-            migrated,
-            stripped,
-            config,
-            resume: marker.exists(),
-            database,
-            log_dir,
-            marker,
-            plaintext,
-            daemon_stopped,
-        })
+/// Upgrades liam. Holds the setup lock for the whole run.
+pub fn upgrade(env: &UpgradeEnv<'_>, options: UpgradeOptions) -> anyhow::Result<Outcome> {
+    let _lock = SetupLock::acquire(env.home, env.lock_wait)?;
+    tracing::info!("upgrade step: recover an interrupted upgrade");
+    recover_interrupted_upgrade(env)?;
+    let read = receipt::read(env.home)?;
+    if let Some(warning) = &read.warning {
+        say(env, warning);
     }
-
-    fn needs_store_upgrade(&self) -> bool {
-        self.resume || self.plaintext
-    }
-
-    /// Keeps the old config beside the new one, once, then writes the migrated
-    /// text through a temporary file. A config with nothing to remove is left alone.
-    fn write_config(&self, copier: &dyn FileCopier, out: &mut dyn Write) -> anyhow::Result<()> {
-        if self.stripped.is_empty() {
-            return Ok(());
-        }
-        let backup = sibling(&self.config_path, CONFIG_BACKUP_SUFFIX);
-        if !backup.exists() && self.config_path.exists() {
-            backup::keep_file(copier, &self.config_path, &backup)
-                .with_context(|| format!("could not back up {}", self.config_path.display()))?;
-            writeln!(out, "kept your old config as {}", backup.display())?;
-        }
-        let text = toml::to_string_pretty(&self.migrated)?;
-        let temp = sibling(&self.config_path, NEW_CONFIG_SUFFIX);
-        let written = std::fs::File::create(&temp).and_then(|mut file| {
-            file.write_all(text.as_bytes())
-                .and_then(|()| file.sync_all())
-        });
-        written.with_context(|| format!("could not write {}", temp.display()))?;
-        std::fs::rename(&temp, &self.config_path)
-            .with_context(|| format!("could not replace {}", self.config_path.display()))?;
-        for key in &self.stripped {
-            writeln!(out, "removed {key} from {}", self.config_path.display())?;
-        }
-        Ok(())
+    match (detect_method(env.exe, read.receipt.as_ref()), read.receipt) {
+        (Some(InstallMethod::Script), Some(receipt)) => upgrade_script(env, options, &receipt),
+        (Some(InstallMethod::Homebrew), _) => migrate_homebrew(env),
+        _ => migrate_unmanaged(env),
     }
 }
 
-fn sibling(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// Runs the upgrade. Progress goes to `out`.
-pub async fn run(options: &Options, env: &Env<'_>, out: &mut dyn Write) -> anyhow::Result<Outcome> {
-    let plan = Plan::read(&options.config_path)?;
-    if options.config_only || !plan.needs_store_upgrade() {
-        let outcome = migrate_config_only(&plan, env.copier, out)?;
-        // A kept backup is offered for deletion by any later run, with its own
-        // confirmation.
-        if !options.config_only && offer_backup_deletion(&plan, env, out)? {
-            return Ok(Outcome::BackupDeleted);
-        }
-        return Ok(outcome);
-    }
-    if !options.assume_yes && !env.confirm.confirm(Question::Upgrade) {
-        anyhow::bail!("the upgrade was not confirmed; nothing was changed");
-    }
-    tracing::info!("upgrade: stopping the daemon");
-    let stopped = env.process.stop().context("could not stop liamd")?;
-    // An earlier run may have stopped it and died before starting it again.
-    let was_running = stopped || plan.daemon_stopped;
-    let upgraded = rewrite_store(&plan, env, was_running, out).await;
-    if was_running {
-        tracing::info!("upgrade: restarting the daemon");
-        if let Err(error) = env.process.start() {
-            writeln!(out, "warning: {error:#}")?;
-        }
-    }
-    upgraded?;
-    let backup_deleted = offer_backup_deletion(&plan, env, out)?;
-    Ok(Outcome::Upgraded { backup_deleted })
-}
-
-/// Asks whether to delete the plaintext backup, when one is there, and deletes
-/// it on a yes. Returns whether it was deleted.
-fn offer_backup_deletion(plan: &Plan, env: &Env<'_>, out: &mut dyn Write) -> anyhow::Result<bool> {
-    let backup = backup::backup_dir(&plan.database);
-    if !backup.exists() {
-        return Ok(false);
-    }
-    if !env.confirm.confirm(Question::DeleteBackup) {
-        writeln!(out, "the plaintext backup is kept in {}", backup.display())?;
-        return Ok(false);
-    }
-    std::fs::remove_dir_all(&backup)
-        .with_context(|| format!("could not delete {}", backup.display()))?;
-    writeln!(out, "deleted the plaintext backup {}", backup.display())?;
-    Ok(true)
-}
-
-fn migrate_config_only(
-    plan: &Plan,
-    copier: &dyn FileCopier,
-    out: &mut dyn Write,
-) -> anyhow::Result<Outcome> {
-    if plan.stripped.is_empty() {
-        writeln!(out, "nothing to upgrade")?;
-        return Ok(Outcome::NothingToDo);
-    }
-    plan.write_config(copier, out)?;
-    Ok(Outcome::ConfigMigrated(plan.stripped.clone()))
-}
-
-/// Writes the marker, which a rerun reads to resume and to restart a daemon this
-/// upgrade stopped.
-fn write_marker(plan: &Plan, daemon_stopped: bool) -> anyhow::Result<()> {
-    let mut text = MARKER_TEXT.to_owned();
-    if daemon_stopped {
-        text.push_str(MARKER_DAEMON_STOPPED);
-    }
-    std::fs::write(&plan.marker, text).context("could not write the upgrade marker")
-}
-
-/// Everything that needs the store lock. The lock is released on return.
-async fn rewrite_store(
-    plan: &Plan,
-    env: &Env<'_>,
-    daemon_stopped: bool,
-    out: &mut dyn Write,
-) -> anyhow::Result<()> {
-    let _lock = env.locker.lock(&plan.database)?;
-    tracing::info!("upgrade: store lock taken");
-    // Reading the key first stops a locked keychain before any file changes.
-    event_log::ensure_master_key(&plan.log_dir, &plan.config.encryption, env.keychain)?;
-    let backup = backup::backup_dir(&plan.database);
-    let backup_exists = backup.exists();
-    if !backup_exists {
-        backup::check_space(env.disk, &plan.database, &plan.log_dir)?;
-    }
-    // Written before the long backup copy, so a crash from here on still tells
-    // the rerun to restart the daemon.
-    write_marker(plan, daemon_stopped)?;
-    if backup_exists {
-        writeln!(out, "keeping the existing backup in {}", backup.display())?;
+/// Finds what a killed upgrade left behind. Rolls back when the new binaries
+/// never reached ready, otherwise removes the leftovers. The caller holds the
+/// setup lock.
+pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recovery> {
+    let Some(receipt) = receipt::read(env.home)?
+        .receipt
+        .filter(|receipt| receipt.method == InstallMethod::Script)
+    else {
+        return Ok(Recovery::Nothing);
+    };
+    let bin_dir = &receipt.bin_dir;
+    let found = if bin_dir.is_dir() {
+        swap::leftovers(bin_dir)?
     } else {
-        let made = backup::make(env.copier, &plan.database, &plan.log_dir).inspect_err(|_| {
-            if !plan.resume {
-                let _ = std::fs::remove_file(&plan.marker);
-            }
-        })?;
-        writeln!(out, "backed up the store to {}", made.display())?;
+        Leftovers::default()
+    };
+    let snapshot = snapshot_dir(env.home);
+    if found.is_empty() && !snapshot.exists() {
+        return Ok(Recovery::Nothing);
     }
-    plan.write_config(env.copier, out)?;
-    tracing::info!("upgrade: sealing the log");
-    let sealed =
-        encrypt_log::encrypt_log(&plan.config, &plan.database, &plan.log_dir, env.keychain).await?;
-    writeln!(out, "sealed {} events", sealed.events_sealed)?;
-    event_log::write_sealed_stamp(&plan.log_dir)?;
-    tracing::info!("upgrade: rebuilding the database");
-    env.rebuilder
-        .rebuild(&plan.config, &plan.config_path)
-        .await
-        .context("the rebuild failed; rerun `liam rebuild --force`, then `liam upgrade`")?;
-    let report = doctor::run(&plan.config_path, env.keychain, DaemonCheck::Skip).await;
-    write!(out, "{}", report.render())?;
+    // The receipt is written last, after ready, so it still naming another
+    // version than the running binary means the new binaries never got there.
+    if found.prev && receipt.version != env.version {
+        tracing::warn!("recovery: the new binaries never reached ready, rolling back");
+        say(
+            env,
+            "a previous upgrade did not finish, restoring the old version",
+        );
+        roll_back(env, bin_dir)?;
+        swap::remove_staging(&found.staging)?;
+        return Ok(Recovery::RolledBack);
+    }
+    tracing::info!("recovery: removing the leftovers of an earlier upgrade");
+    swap::remove_prev(bin_dir)?;
+    remove_dir_if_present(&snapshot)?;
+    swap::remove_staging(&found.staging)?;
+    Ok(Recovery::CleanedUp)
+}
+
+/// How far a script upgrade got, which decides what a failure undoes.
+#[derive(Default)]
+struct Progress {
+    stopped: bool,
+    swapped: bool,
+}
+
+fn upgrade_script(
+    env: &UpgradeEnv<'_>,
+    options: UpgradeOptions,
+    receipt: &Receipt,
+) -> anyhow::Result<Outcome> {
+    tracing::info!("upgrade step: look up the latest version");
+    let latest = env.releases.latest_version()?;
+    if !release::is_newer(&latest, env.version)? {
+        say(env, &format!("liam is up to date ({})", env.version));
+        return Ok(Outcome::UpToDate {
+            version: env.version.to_owned(),
+        });
+    }
+    if !options.yes {
+        anyhow::ensure!(
+            env.stdin_is_terminal,
+            "liam {latest} is available but there is no terminal to ask; rerun with --yes"
+        );
+        let question = format!("Upgrade liam {} to {latest}?", env.version);
+        if !env.confirm.confirm(&question) {
+            say(env, "nothing was changed");
+            return Ok(Outcome::Declined);
+        }
+    }
+    tracing::info!("upgrade step: download");
+    let staged = env
+        .releases
+        .download(&format!("v{latest}"), &receipt.bin_dir)?;
+    let mut progress = Progress::default();
+    match replace_binaries(env, receipt, &staged, &latest, &mut progress) {
+        Ok(()) => {
+            clean_up(env, &receipt.bin_dir, &staged);
+            say(env, &format!("upgraded liam to {latest}"));
+            Ok(Outcome::Upgraded {
+                from: env.version.to_owned(),
+                to: latest,
+            })
+        }
+        Err(error) => Err(undo(env, &receipt.bin_dir, &staged, &progress, error)),
+    }
+}
+
+/// Everything from the disk check to the receipt. The receipt is last, so a
+/// run that stops earlier still reads as unfinished.
+fn replace_binaries(
+    env: &UpgradeEnv<'_>,
+    receipt: &Receipt,
+    staged: &Staged,
+    latest: &str,
+    progress: &mut Progress,
+) -> anyhow::Result<()> {
+    let database = env.store.database_path()?;
+    check_space(env, &database)?;
+    tracing::info!("upgrade step: stop the job");
+    progress.stopped = true;
+    env.service.stop()?;
+    {
+        // Held until the new binaries have migrated, so nothing opens the
+        // store in between, and released before the daemon starts.
+        let _lock = env.locker.lock(&database)?;
+        take_snapshot(env)?;
+        tracing::info!("upgrade step: swap the binaries");
+        progress.swapped = true;
+        swap::swap_in(&receipt.bin_dir, staged)?;
+        tracing::info!("upgrade step: migrate the store");
+        env.migrator.migrate()?;
+    }
+    start_and_wait(env)?;
+    tracing::info!("upgrade step: update the receipt");
+    receipt::write(
+        env.home,
+        &Receipt {
+            version: latest.to_owned(),
+            ..receipt.clone()
+        },
+    )
+}
+
+fn start_and_wait(env: &UpgradeEnv<'_>) -> anyhow::Result<()> {
+    tracing::info!("upgrade step: start the job");
+    env.service.start()?;
+    tracing::info!("upgrade step: wait for ready");
+    let socket = env.home.join(LIAM_DIR).join(SOCKET_FILE);
+    env.readiness
+        .wait_ready(&socket, READY_TIMEOUT)
+        .with_context(|| {
+            format!(
+                "the daemon did not answer within {} seconds",
+                READY_TIMEOUT.as_secs()
+            )
+        })
+}
+
+/// The snapshot and the swapped binaries need twice the store's size.
+fn check_space(env: &UpgradeEnv<'_>, database: &Path) -> anyhow::Result<()> {
+    let needed = 2 * std::fs::metadata(database).map_or(0, |meta| meta.len());
+    let available = env.disk.available(database)?;
     anyhow::ensure!(
-        report.passed(),
-        "liam doctor found problems, so the upgrade is not finished and the plaintext backup \
-         is kept:\n{}",
-        report.render()
+        available >= needed,
+        "not enough free space to upgrade safely: {needed} bytes are needed (twice the store \
+         size) and {available} are free. Nothing was changed"
     );
-    std::fs::remove_file(&plan.marker)?;
     Ok(())
 }
+
+/// Undoes a failed upgrade and returns `error`, with a note on how the undo went.
+fn undo(
+    env: &UpgradeEnv<'_>,
+    bin_dir: &Path,
+    staged: &Staged,
+    progress: &Progress,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    tracing::warn!(error = %format!("{error:#}"), "upgrade failed, undoing it");
+    let undone = if progress.swapped {
+        roll_back(env, bin_dir)
+    } else {
+        abort_before_swap(env, progress)
+    };
+    if let Err(problem) = swap::remove_staging(std::slice::from_ref(&staged.dir)) {
+        say(
+            env,
+            &format!("could not remove the download folder: {problem:#}"),
+        );
+    }
+    match undone {
+        Ok(()) => error.context("the upgrade failed and the previous version is back"),
+        Err(problem) => error.context(format!(
+            "the upgrade failed and going back also failed ({problem:#}); the old binaries \
+             are the .prev files in {} and the store snapshot is in {}",
+            bin_dir.display(),
+            snapshot_dir(env.home).display()
+        )),
+    }
+}
+
+/// Nothing was swapped, so the binaries and store are as they were; the job
+/// only has to come back.
+fn abort_before_swap(env: &UpgradeEnv<'_>, progress: &Progress) -> anyhow::Result<()> {
+    remove_dir_if_present(&snapshot_dir(env.home))?;
+    if progress.stopped {
+        env.service.start()?;
+    }
+    Ok(())
+}
+
+/// Stops the job, puts the `.prev` binaries and the snapshot back and starts
+/// the job, waiting until it is ready. Every part is tried even when an earlier one fails; the snapshot is
+/// kept unless all of them worked.
+fn roll_back(env: &UpgradeEnv<'_>, bin_dir: &Path) -> anyhow::Result<()> {
+    tracing::info!("rollback: stop, restore the binaries and the store, start");
+    let snapshot = snapshot_dir(env.home);
+    let mut problems = Vec::new();
+    let mut attempt = |what: &str, result: anyhow::Result<()>| {
+        if let Err(error) = result {
+            problems.push(format!("{what}: {error:#}"));
+        }
+    };
+    attempt("stop the job", env.service.stop());
+    attempt(
+        "restore the binaries",
+        swap::restore_prev(bin_dir).map(|_| ()),
+    );
+    attempt("restore the store", restore_store(env, &snapshot));
+    attempt("start the job", start_and_wait(env));
+    anyhow::ensure!(problems.is_empty(), "{}", problems.join("; "));
+    remove_dir_if_present(&snapshot)
+}
+
+fn restore_store(env: &UpgradeEnv<'_>, snapshot: &Path) -> anyhow::Result<()> {
+    if !snapshot.exists() {
+        return Ok(());
+    }
+    let database = env.store.database_path()?;
+    let _lock = env.locker.lock(&database)?;
+    env.store.restore(snapshot)
+}
+
+/// Removes what a finished upgrade no longer needs. A failure only warns: the
+/// upgrade worked, and the next run removes the leftovers.
+fn clean_up(env: &UpgradeEnv<'_>, bin_dir: &Path, staged: &Staged) {
+    tracing::info!("upgrade step: clean up");
+    let results = [
+        swap::remove_prev(bin_dir),
+        remove_dir_if_present(&snapshot_dir(env.home)),
+        swap::remove_staging(std::slice::from_ref(&staged.dir)),
+    ];
+    for problem in results.into_iter().filter_map(Result::err) {
+        say(
+            env,
+            &format!("could not clean up after the upgrade: {problem:#}"),
+        );
+    }
+}
+
+/// A Homebrew install: the binaries are Homebrew's, so the store is migrated
+/// and the job restarted around them.
+fn migrate_homebrew(env: &UpgradeEnv<'_>) -> anyhow::Result<Outcome> {
+    say(
+        env,
+        "liam is installed with Homebrew: run `brew upgrade liam` to update its binaries",
+    );
+    migrate_with_job_stopped(env)
+}
+
+/// No receipt and no Cellar path: liam does not know who owns the binaries, so
+/// it migrates the store and leaves them alone. `liam setup` installs the job
+/// for every install method, so it is stopped here too.
+fn migrate_unmanaged(env: &UpgradeEnv<'_>) -> anyhow::Result<Outcome> {
+    say(
+        env,
+        "liam was not installed by install.sh or Homebrew, so its binaries are left alone",
+    );
+    migrate_with_job_stopped(env)
+}
+
+fn migrate_with_job_stopped(env: &UpgradeEnv<'_>) -> anyhow::Result<Outcome> {
+    let database = env.store.database_path()?;
+    tracing::info!("upgrade step: stop the job");
+    env.service.stop()?;
+    let migrated = migrate_or_restore(env, &database);
+    // The job comes back even when the migration failed.
+    let started = start_and_wait(env);
+    migrated?;
+    started?;
+    Ok(Outcome::Migrated)
+}
+
+/// Migrates the store with a snapshot taken first, and puts the snapshot back
+/// when the migration fails.
+fn migrate_or_restore(env: &UpgradeEnv<'_>, database: &Path) -> anyhow::Result<()> {
+    let snapshot = snapshot_dir(env.home);
+    let migrated = {
+        let _lock = env.locker.lock(database)?;
+        take_snapshot(env)?;
+        tracing::info!("upgrade step: migrate the store");
+        env.migrator.migrate()
+    };
+    let Err(error) = migrated else {
+        return remove_dir_if_present(&snapshot);
+    };
+    tracing::warn!(error = %format!("{error:#}"), "migration failed, restoring the store");
+    let restored = restore_store(env, &snapshot).and_then(|()| remove_dir_if_present(&snapshot));
+    Err(match restored {
+        Ok(()) => error.context("the migration failed and the store was restored"),
+        Err(problem) => error.context(format!(
+            "the migration failed and restoring the store also failed ({problem:#}); the store \
+             snapshot is in {}",
+            snapshot.display()
+        )),
+    })
+}
+
+/// Replaces any older snapshot with a fresh one. The caller holds the store lock.
+fn take_snapshot(env: &UpgradeEnv<'_>) -> anyhow::Result<()> {
+    tracing::info!("upgrade step: snapshot the store");
+    let snapshot = snapshot_dir(env.home);
+    remove_dir_if_present(&snapshot)?;
+    env.store.snapshot(&snapshot)
+}
+
+fn snapshot_dir(home: &Path) -> PathBuf {
+    home.join(LIAM_DIR).join(SNAPSHOT_DIR)
+}
+
+fn remove_dir_if_present(dir: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("could not remove {}", dir.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn say(env: &UpgradeEnv<'_>, line: &str) {
+    let mut out = env.out.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ = writeln!(out, "{line}");
+}
+
+#[cfg(test)]
+mod tests;

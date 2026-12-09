@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `packaging/install.sh` over an unpacked tarball of stub binaries, in a
-//! scratch home, so an upgrade over an old config is exercised without
+//! scratch home, so what it asks `liam setup` to do is checked without
 //! installing anything real.
 
 use std::os::unix::fs::PermissionsExt;
@@ -27,12 +27,13 @@ fn unpacked_tarball(dir: &Path) -> PathBuf {
     src
 }
 
-fn install(dir: &Path, home: &Path) -> Vec<String> {
+fn install(dir: &Path, home: &Path, extra: &[&str]) -> Vec<String> {
     let src = unpacked_tarball(dir);
     let log = dir.join("calls.log");
     let output = Command::new("sh")
         .arg(src.join("install.sh"))
-        .args(["--no-launchd", "--prefix"])
+        .args(extra)
+        .arg("--prefix")
         .arg(dir.join("bin"))
         .env("HOME", home)
         .env("CALL_LOG", &log)
@@ -52,42 +53,60 @@ fn install(dir: &Path, home: &Path) -> Vec<String> {
 }
 
 #[test]
-fn an_existing_config_is_migrated_before_the_models_are_fetched() {
-    // Arrange
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(home.join(".liam")).unwrap();
-    std::fs::write(
-        home.join(".liam/liam.toml"),
-        "[extraction]\nprovider = \"local\"\n",
-    )
-    .unwrap();
-
-    // Act
-    let calls = install(dir.path(), &home);
-
-    // Assert
-    let config = home.join(".liam/liam.toml");
-    assert_eq!(
-        calls,
-        [
-            format!("liam upgrade --config-only --config {}", config.display()),
-            format!("liam fetch-models --config {}", config.display()),
-        ]
-    );
-}
-
-#[test]
-fn a_fresh_install_writes_the_shipped_config_and_has_nothing_to_migrate() {
+fn install_copies_the_binaries_then_hands_the_rest_to_setup() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
 
     // Act
-    let calls = install(dir.path(), &home);
+    let calls = install(dir.path(), &home, &[]);
 
     // Assert
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(calls[0].starts_with("liam fetch-models"));
+    let bin = dir.path().join("bin");
+    assert_eq!(
+        calls,
+        [format!(
+            "liam setup --receipt script --bin-dir {}",
+            bin.display()
+        )]
+    );
+    assert!(bin.join("liamd").is_file());
+    assert!(bin.join("liam").is_file());
+}
+
+#[test]
+fn skip_models_passes_no_model_to_setup() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Act
+    let calls = install(dir.path(), &home, &["--skip-models"]);
+
+    // Assert
+    let bin = dir.path().join("bin");
+    assert_eq!(
+        calls,
+        [format!(
+            "liam setup --receipt script --bin-dir {} --no-model",
+            bin.display()
+        )]
+    );
+}
+
+#[test]
+fn install_leaves_the_home_to_setup_and_never_writes_the_config_or_the_job() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Act
+    install(dir.path(), &home, &[]);
+
+    // Assert
+    assert!(!home.join(".liam").exists());
+    assert!(!home.join("Library").exists());
 }
