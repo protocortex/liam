@@ -15,7 +15,6 @@
 //! config or model paths. See `lib.rs` for why that matters.
 
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -36,12 +35,11 @@ use liam_daemon::consolidation::offline::{print_status, run_offline};
 use liam_daemon::doctor::{self, DaemonCheck};
 use liam_daemon::embedder_fingerprint::{self, EmbedderFingerprint};
 use liam_daemon::event_log;
-use liam_daemon::models::{self, EmbedderLoader, StoreEmbedder};
+use liam_daemon::models::{self, StoreEmbedder};
 use liam_daemon::receipt::InstallMethod;
 use liam_daemon::retrieval_eval::{
     run_embedder_bench, run_retrieval_eval, BenchReport, EvalReport,
 };
-use liam_daemon::service::launchd::SystemRunner;
 use liam_daemon::setup::{self, ProbeReadiness, SetupEnv, SetupOptions, SetupReport, LOCK_WAIT};
 use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
@@ -265,6 +263,14 @@ fn needs_config(command: &Command) -> bool {
     )
 }
 
+/// Whether `command` runs automatic setup first when liam is not set up.
+fn needs_automatic_setup(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Stats(_) | Command::Rebuild(_) | Command::Consolidate(_) | Command::Key(_)
+    )
+}
+
 fn main() -> anyhow::Result<()> {
     // Before any thread starts: the mask is process-wide, and it keeps what
     // `rebuild` and `fetch-models` create owner-only from the first byte.
@@ -287,6 +293,13 @@ fn main() -> anyhow::Result<()> {
             Command::Setup(args) => setup(args, &config_path),
             _ => unreachable!("needs_config named every other command"),
         };
+    }
+    // Before the config loads, since setup is what creates a missing one.
+    if needs_automatic_setup(&cli.command) {
+        setup::automatic_setup(
+            cli.config.as_deref(),
+            std::env::var("LIAM_CONFIG").ok().as_deref(),
+        )?;
     }
     let config = Config::load(&config_path)?;
 
@@ -481,19 +494,6 @@ fn ensure_default_config(config_path: &Path, home: &Path) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Loads the arctic embedder from the config setup has just written, since the
-/// config does not exist when the environment is built.
-struct SetupLoader {
-    config_path: PathBuf,
-}
-
-impl EmbedderLoader for SetupLoader {
-    fn load(&self) -> anyhow::Result<Arc<dyn liam_model::Embedder>> {
-        let config = Config::load(&self.config_path)?;
-        models::ArcticLoader::from_config(&config)?.load()
-    }
-}
-
 /// Runs `liam setup` against the real home, Keychain and launchd.
 fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
@@ -501,15 +501,8 @@ fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .context("could not find the path of this liam binary")?;
-    let uid = std::fs::metadata(&home)
-        .with_context(|| format!("could not read {}", home.display()))?
-        .uid();
-    let service = liam_daemon::service::launchd::Launchd::new(
-        SystemRunner,
-        format!("gui/{uid}"),
-        home.join("Library/LaunchAgents"),
-    );
-    let loader = SetupLoader {
+    let service = setup::system_launchd(&home)?;
+    let loader = setup::SetupLoader {
         config_path: config_path.to_path_buf(),
     };
     let out = Mutex::new(std::io::stdout());
@@ -1200,6 +1193,35 @@ mod tests {
     }
 
     #[test]
+    fn automatic_setup_runs_for_exactly_stats_rebuild_consolidate_and_key() {
+        // Arrange
+        let cases: [(&[&str], bool); 12] = [
+            (&["liam", "stats"], true),
+            (&["liam", "rebuild"], true),
+            (&["liam", "consolidate"], true),
+            (&["liam", "key", "export", "/tmp/k"], true),
+            (&["liam", "key", "move", "--to", "file"], true),
+            (&["liam", "fetch-models"], false),
+            (&["liam", "eval", "retrieval"], false),
+            (&["liam", "upgrade"], false),
+            (&["liam", "doctor"], false),
+            (&["liam", "setup"], false),
+            (&["liam", "eval", "embedder"], false),
+            (&["liam", "consolidate", "status"], true),
+        ];
+
+        // Act
+        let results: Vec<bool> = cases
+            .iter()
+            .map(|(args, _)| needs_automatic_setup(&parse(args).command))
+            .collect();
+
+        // Assert
+        let expected: Vec<bool> = cases.iter().map(|(_, expected)| *expected).collect();
+        assert_eq!(results, expected);
+    }
+
+    #[test]
     fn setup_parses_with_no_options() {
         // Arrange / Act
         let cli = parse(&["liam", "setup"]);
@@ -1390,11 +1412,13 @@ mod tests {
 
     #[test]
     fn the_setup_loader_fails_when_the_config_cannot_be_loaded() {
+        use liam_daemon::models::EmbedderLoader as _;
+
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         let config_path = dir.path().join("liam.toml");
         std::fs::write(&config_path, "this is = not [valid").unwrap();
-        let loader = SetupLoader { config_path };
+        let loader = setup::SetupLoader { config_path };
 
         // Act
         let result = loader.load();

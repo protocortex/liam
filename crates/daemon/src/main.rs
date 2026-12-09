@@ -97,6 +97,11 @@ fn runtime_exit(is_proxy: bool) -> RuntimeExit {
     }
 }
 
+/// Whether `mode` runs automatic setup first when liam is not set up.
+fn needs_automatic_setup(mode: &cli::Mode) -> bool {
+    *mode == cli::Mode::Proxy
+}
+
 fn main() -> anyhow::Result<()> {
     // Before any thread starts: the mask is process-wide, and it closes the
     // window in which a file the store creates is wider than its owner.
@@ -110,6 +115,14 @@ fn main() -> anyhow::Result<()> {
     let mode = cli.mode();
     let config_path = cli.config_path(std::env::var("LIAM_CONFIG").ok().as_deref());
 
+    // Before the config loads, since setup is what creates a missing one. It
+    // reports on stderr only: the proxy's stdout is the MCP stream.
+    if needs_automatic_setup(&mode) {
+        liam_daemon::setup::automatic_setup(
+            cli.config.as_deref(),
+            std::env::var("LIAM_CONFIG").ok().as_deref(),
+        )?;
+    }
     let config = Config::load(config_path.as_ref())?;
     let is_proxy = mode == cli::Mode::Proxy;
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -849,6 +862,26 @@ mod tests {
     use liam_store::{
         relation, FixedClock, GraphConfig, Millis, NewEdge, NewNode, RetentionPolicy,
     };
+
+    #[test]
+    fn automatic_setup_runs_for_the_proxy_only() {
+        // Arrange
+        let modes = [
+            (cli::Mode::Proxy, true),
+            (cli::Mode::Stdio, false),
+            (cli::Mode::Serve, false),
+            (cli::Mode::EncryptLog, false),
+        ];
+
+        // Act
+        let results: Vec<bool> = modes
+            .iter()
+            .map(|(m, _)| needs_automatic_setup(m))
+            .collect();
+
+        // Assert
+        assert_eq!(results, [true, false, false, false]);
+    }
 
     #[test]
     fn the_proxy_abandons_its_runtime_and_the_daemon_waits_a_bounded_grace() {
