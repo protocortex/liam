@@ -37,6 +37,9 @@ machine. A measured comparison of the embedders that were selectable before
 arctic became the only one is in
 [`docs/specs/2026-10-23-m-l2-d42-embedder-evaluation.md`](../specs/2026-10-23-m-l2-d42-embedder-evaluation.md).
 
+To measure the baseline in one command, including search latency, cold start
+and idle memory, see [Benchmarks](benchmarks.md).
+
 ## Multilingual embedder check
 
 `crates/daemon/src/retrieval_eval/multilingual/` holds an embedder-only check in

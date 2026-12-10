@@ -9,6 +9,10 @@ All notable changes to LIAM are recorded here. The format follows
 ### Added
 
 - Four Proposed architecture decision records: [ADR-0021](docs/adr/0021-model-free-by-default.md) (model-free by default), [ADR-0022](docs/adr/0022-installation-tenant-project-scope-and-producer-boundaries.md) (tenant, project, scope and producer boundaries), [ADR-0023](docs/adr/0023-source-revision-as-a-third-knowledge-dimension.md) (source revision as a third knowledge dimension) and [ADR-0024](docs/adr/0024-crate-layout-and-the-line-between-liam-the-sidecar-and-saas.md) (crate layout and the product line).
+- `scripts/baseline.sh` measures the retrieval baseline in one command: the deterministic recall, nDCG and
+  store size, the real-embedder metrics, search latency, and the `liamd` cold start and idle memory. The
+  deterministic numbers are gated against `bench/baseline.toml` in the normal test run. See
+  [Benchmarks](docs/development/benchmarks.md).
 - `liam key export PATH` writes a recovery copy of the master key to a new file that only its owner can read.
   It refuses to replace a file and never makes a key. See [Backing up the key](docs/operations/backup.md).
 - An embedder-only multilingual retrieval check in eight languages, with a gate on English, Portuguese

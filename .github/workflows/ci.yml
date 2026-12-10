@@ -147,6 +147,10 @@ jobs:
         run: scripts/check-ignored-tests-wired.test.sh
       - name: Ignored tests are wired into a workflow
         run: scripts/check-ignored-tests-wired.sh
+      - name: Baseline script self-check
+        run: scripts/baseline.test.sh
+      - name: Shellcheck the baseline scripts
+        run: shellcheck scripts/baseline.sh scripts/baseline.test.sh
 
   deny:
     needs: changes

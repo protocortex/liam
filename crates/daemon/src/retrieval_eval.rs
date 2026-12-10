@@ -129,6 +129,22 @@ mod rss_eval;
 #[cfg(test)]
 mod scale_probe;
 pub use embedder_bench::{run_embedder_bench, BenchReport};
+
+/// Names the directory the real-embedder eval tests keep model weights in.
+#[cfg(test)]
+const EVAL_CACHE_DIR_ENV: &str = "LIAM_EVAL_CACHE_DIR";
+
+/// The model cache directory for a real-embedder eval: `LIAM_EVAL_CACHE_DIR`
+/// when set, else `default`.
+#[cfg(test)]
+pub(crate) fn eval_cache_dir(default: &str) -> String {
+    match std::env::var_os(EVAL_CACHE_DIR_ENV) {
+        Some(dir) => dir
+            .into_string()
+            .unwrap_or_else(|raw| panic!("{EVAL_CACHE_DIR_ENV} is not valid UTF-8: {raw:?}")),
+        None => default.to_string(),
+    }
+}
 use golden_set::{CORPUS, QUESTIONS};
 
 /// The unique ids among the first `k` entries of `retrieved`. WHY a shared
@@ -525,7 +541,9 @@ fn score_question(retrieved: &[String], relevant: &HashSet<&str>) -> CategoryMet
 /// `None` for an empty slice (the category was not scored this run, which
 /// `format_report` renders as "not run this tier" rather than a misleading
 /// `0.0`). Shared by both tiers for the same reason as `build_query`.
-fn average_category_metrics(per_question: &[CategoryMetrics]) -> Option<CategoryMetrics> {
+pub(crate) fn average_category_metrics(
+    per_question: &[CategoryMetrics],
+) -> Option<CategoryMetrics> {
     if per_question.is_empty() {
         return None;
     }
@@ -632,6 +650,91 @@ fn retrieved_and_relevant<'a>(
         })
         .collect();
     (retrieved, relevant)
+}
+
+/// What one text-only run over the golden set produced.
+#[cfg(test)]
+pub(crate) struct TextOnlyRun {
+    pub(crate) per_category: HashMap<Category, Vec<CategoryMetrics>>,
+    pub(crate) scores: Vec<CategoryScore>,
+    /// Each `GraphExpansion` question's name and whether any hit was expanded.
+    pub(crate) graph_expansion_expanded: Vec<(&'static str, bool)>,
+}
+
+/// Opens a store at `store_path`, seeds the golden corpus without vectors and
+/// scores every non-`VectorSemantic` question. The store is closed on return.
+#[cfg(test)]
+pub(crate) async fn run_text_only_scoring(store_path: &str, dims: usize) -> TextOnlyRun {
+    use liam_store::{FixedClock, GraphConfig};
+
+    // One shared time origin for corpus seeding and every AsOf/HalfLife knob.
+    let base = Millis::now();
+    // A fixed clock, not the system one: each fact's transaction time must
+    // match its backdated `valid_from`, or an `AsOf` query in the past finds
+    // nothing live.
+    let clock = Arc::new(FixedClock::new(base));
+    let store = DefaultGraph::open_with_clock(store_path, GraphConfig::new(dims), clock.clone())
+        .await
+        .expect("open store");
+
+    let ids = seed_corpus(&store, &clock, base, None, &mut EmbedTimings::default())
+        .await
+        .expect("seed corpus");
+    seed_graph_expansion_edges(&store, &ids)
+        .await
+        .expect("link GraphExpansion pair");
+
+    let mut per_category: HashMap<Category, Vec<CategoryMetrics>> = HashMap::new();
+    let mut graph_expansion_expanded: Vec<(&'static str, bool)> = Vec::new();
+
+    for question in QUESTIONS
+        .iter()
+        .filter(|q| q.category != Category::VectorSemantic)
+    {
+        let query = build_query(question, base, HARNESS_K, None);
+        // An empty result is a valid 0.0-scoring outcome; only a store error panics.
+        let hits = store
+            .query_explained(&query)
+            .await
+            .expect("query_explained should succeed");
+
+        if question.category == Category::GraphExpansion {
+            graph_expansion_expanded.push((question.name, hits.iter().any(|h| h.expanded)));
+        }
+
+        let (retrieved, relevant) = retrieved_and_relevant(&hits, question, &ids);
+        per_category
+            .entry(question.category)
+            .or_default()
+            .push(score_question(&retrieved, &relevant));
+    }
+
+    // `VectorSemantic` is always present but never scored this tier.
+    let scores = Category::ALL
+        .iter()
+        .map(|&category| {
+            if category == Category::VectorSemantic {
+                return CategoryScore {
+                    category,
+                    scored: 0,
+                    metrics: None,
+                };
+            }
+            let empty = Vec::new();
+            let results = per_category.get(&category).unwrap_or(&empty);
+            CategoryScore {
+                category,
+                scored: results.len(),
+                metrics: average_category_metrics(results),
+            }
+        })
+        .collect();
+
+    TextOnlyRun {
+        per_category,
+        scores,
+        graph_expansion_expanded,
+    }
 }
 
 /// Assert every scored metric across every category is a valid, finite
@@ -743,7 +846,7 @@ fn eval_config(config: &Config) -> Config {
 /// fact's backdated instant so its transaction time matches its `valid_from`
 /// (otherwise an `AsOf` query in the past would see nothing), then back to
 /// `base` so edges and queries resolve "now" to `base`.
-async fn seed_corpus(
+pub(crate) async fn seed_corpus(
     store: &DefaultGraph,
     clock: &liam_store::FixedClock,
     base: Millis,
@@ -2143,70 +2246,12 @@ mod tests {
     /// not-run.
     #[tokio::test]
     async fn text_only_tier_scores_every_non_vector_category() {
-        use std::sync::Arc;
-
-        use liam_store::{DefaultGraph, FixedClock, GraphConfig};
-
-        // Arrange: one shared time origin for both corpus seeding and every
-        // AsOf/HalfLife knob, so they agree on "now".
-        let base = Millis::now();
-        // A fixed, harness-driven clock, not `DefaultGraph::open`'s real
-        // system clock. `Graph::insert`'s bitemporal write also stamps each
-        // row's transaction time (`tx_from`) from this clock
-        // (`graph.rs:126`'s "live at T" predicate checks `tx_from <= t` in
-        // addition to `valid_from <= t`); if every row's `tx_from` were the
-        // real "now" (today), any `Knob::AsOf` query pointing further into
-        // the past than today would find nothing live, regardless of
-        // `valid_from`, since the row would not yet exist as far as the
-        // store's own transaction time is concerned. Setting the clock to
-        // each fact's own backdated instant before inserting it (below)
-        // makes `tx_from` agree with `valid_from`, exactly as if the fact
-        // had genuinely been recorded on the day it became true.
-        let clock = Arc::new(FixedClock::new(base));
-        let store =
-            DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
-                .await
-                .expect("open in-memory store");
-
-        // Text-only: no embedder, so no fact carries a vector (see the
-        // module doc).
-        let ids = seed_corpus(&store, &clock, base, None, &mut EmbedTimings::default())
-            .await
-            .expect("seed corpus");
-
-        // Seed GraphExpansion edges.
-        seed_graph_expansion_edges(&store, &ids)
-            .await
-            .expect("link GraphExpansion pair");
-
-        // Act: run every non-VectorSemantic question, scoring each against
-        // the metric functions.
-        let mut per_category: HashMap<Category, Vec<CategoryMetrics>> = HashMap::new();
-        let mut graph_expansion_expanded: Vec<(&str, bool)> = Vec::new();
-
-        for question in QUESTIONS
-            .iter()
-            .filter(|q| q.category != Category::VectorSemantic)
-        {
-            let query = build_query(question, base, HARNESS_K, None);
-            // An empty result is a valid 0.0-scoring outcome, not a harness
-            // bug; only a genuine store error panics here.
-            let hits = store
-                .query_explained(&query)
-                .await
-                .expect("query_explained should succeed");
-
-            if question.category == Category::GraphExpansion {
-                graph_expansion_expanded.push((question.name, hits.iter().any(|h| h.expanded)));
-            }
-
-            let (retrieved, relevant) = retrieved_and_relevant(&hits, question, &ids);
-
-            per_category
-                .entry(question.category)
-                .or_default()
-                .push(score_question(&retrieved, &relevant));
-        }
+        // Act
+        let TextOnlyRun {
+            per_category,
+            scores,
+            graph_expansion_expanded,
+        } = run_text_only_scoring(":memory:", DIMS).await;
 
         // Assert: every scored metric is a valid, finite fraction.
         assert_metrics_in_unit_range(&per_category);
@@ -2226,28 +2271,6 @@ mod tests {
              was seeded and consulted, but {graph_expansion_not_expanded:?} did not \
              (saw: {graph_expansion_expanded:?})"
         );
-
-        // Aggregate per-category into the report; VectorSemantic is always
-        // present but never scored this tier.
-        let scores: Vec<CategoryScore> = Category::ALL
-            .iter()
-            .map(|&category| {
-                if category == Category::VectorSemantic {
-                    return CategoryScore {
-                        category,
-                        scored: 0,
-                        metrics: None,
-                    };
-                }
-                let empty = Vec::new();
-                let results = per_category.get(&category).unwrap_or(&empty);
-                CategoryScore {
-                    category,
-                    scored: results.len(),
-                    metrics: average_category_metrics(results),
-                }
-            })
-            .collect();
 
         for (category, floor) in TEXT_ONLY_RECALL_AT_10_FLOORS {
             let recall = scores
@@ -2280,6 +2303,52 @@ mod tests {
             "VectorSemantic row must read as not-run, not scored: {vector_semantic_line}"
         );
     }
+
+    /// One lock per test process: the cache variable is process wide.
+    static CACHE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Resolves with the variable set to `value` (or removed), then restores
+    /// the value it had before.
+    fn resolve_with(value: Option<&str>, default: &str) -> String {
+        let _guard = CACHE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = std::env::var_os(EVAL_CACHE_DIR_ENV);
+        match value {
+            Some(dir) => std::env::set_var(EVAL_CACHE_DIR_ENV, dir),
+            None => std::env::remove_var(EVAL_CACHE_DIR_ENV),
+        }
+        let resolved = eval_cache_dir(default);
+        match previous {
+            Some(old) => std::env::set_var(EVAL_CACHE_DIR_ENV, old),
+            None => std::env::remove_var(EVAL_CACHE_DIR_ENV),
+        }
+        resolved
+    }
+
+    #[test]
+    fn eval_cache_dir_returns_the_variable_when_it_is_set() {
+        // Arrange
+        let override_dir = "/tmp/liam-eval-override";
+
+        // Act
+        let resolved = resolve_with(Some(override_dir), "/tmp/liam-eval-default");
+
+        // Assert
+        assert_eq!(resolved, override_dir);
+    }
+
+    #[test]
+    fn eval_cache_dir_returns_the_default_when_the_variable_is_unset() {
+        // Arrange
+        let default = "/tmp/liam-eval-default";
+
+        // Act
+        let resolved = resolve_with(None, default);
+
+        // Assert
+        assert_eq!(resolved, default);
+    }
 }
 
 /// Real-embedder tier: `#[ignore]`d since it downloads model weights on first
@@ -2295,8 +2364,11 @@ mod real_embedder_run {
     #[tokio::test]
     #[ignore = "downloads embedder weights; see module doc for the run command"]
     async fn real_embedder_tier_scores_every_category_including_vector_semantic() {
+        let mut config = Config::default();
+        config.embedder.cache_dir = eval_cache_dir(&config.embedder.cache_dir);
+
         // Act
-        let report = run_retrieval_eval(&Config::default())
+        let report = run_retrieval_eval(&config)
             .await
             .expect("real embedder run");
         let text = report.render();

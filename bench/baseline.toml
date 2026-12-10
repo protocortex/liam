@@ -1,0 +1,39 @@
+[deterministic]
+recall_at_10 = 0.9714
+ndcg_at_10 = 0.8192
+page_size = 4096
+
+[deterministic.page_count]
+linux = 122
+macos = 122
+
+# One full `scripts/baseline.sh` run. Nothing gates on these values.
+[reference.hardware]
+cpu = "Apple M1 Pro"
+memory_bytes = 17179869184
+os = "macOS 15.8.1 (Darwin 24.6.0, arm64)"
+rustc = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+commit = "a40886f9787dc9cda843f02c5c2c16cceeb71c55"
+
+[reference.real]
+recall_at_10 = 0.975
+ndcg_at_10 = 0.835
+mrr = 0.816
+embed_mean_latency_ms = 18.2
+embed_throughput_per_sec = 55.0
+
+[reference.recall_bench]
+ndcg_at_10 = 1.0
+embed_p50_ms = 12.689
+embed_p95_ms = 89.733
+store_search_p50_ms = 2.350
+store_search_p95_ms = 105.519
+total_p50_ms = 17.734
+total_p95_ms = 134.442
+
+[reference.daemon]
+cold_start_ms = 2851
+idle_samples = 60
+idle_rss_kb_max = 1051888
+idle_rss_kb_last = 1051872
+idle_cpu_percent_mean = 0.70

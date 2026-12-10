@@ -666,8 +666,6 @@ mod tests {
 
     // Real model
 
-    const CACHE_DIR_ENV: &str = "LIAM_EVAL_CACHE_DIR";
-
     /// Scores all eight languages with the embedder and applies the
     /// gate. The first run downloads the model, about 311 MB. Set
     /// `LIAM_EVAL_CACHE_DIR` to keep the files out of `embedder.cache_dir`.
@@ -681,11 +679,8 @@ mod tests {
         // Arrange
         let mut config = crate::config::Config::default();
         config.embedder.provider = crate::models::LOCAL_PROVIDER.into();
-        if let Some(dir) = std::env::var_os(CACHE_DIR_ENV) {
-            config.embedder.cache_dir = dir
-                .into_string()
-                .unwrap_or_else(|raw| panic!("{CACHE_DIR_ENV} is not valid UTF-8: {raw:?}"));
-        }
+        config.embedder.cache_dir =
+            crate::retrieval_eval::eval_cache_dir(&config.embedder.cache_dir);
         let baseline = Baseline::load().unwrap();
         if let Err(message) = baseline.check_matches(&config.embedder.model, config.embedding_dims)
         {
