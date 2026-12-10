@@ -2,8 +2,9 @@
 
 - **Status:** Accepted. Supersedes in part [ADR-0015](0015-load-the-llm-on-first-use-and-unload-it-when-idle.md) and [ADR-0012](0012-llama-cpp-default-embedder-and-hardware-support.md) where they describe the in-process generation model, its loading and `llm.device`, and in part [ADR-0017](0017-remove-the-ask-tool.md) and [ADR-0018](0018-build-entity-pages-without-a-model-and-show-them-in-timeline.md) where they say the local model stays for local summaries. Superseded in part by [ADR-0020](0020-arctic-is-the-only-model.md): the extraction sidecar and hosted summaries are removed.
 - **Note, 2026-12-04:** superseded in part by [ADR-0020](0020-arctic-is-the-only-model.md): the extraction sidecar (decision 7) and hosted summaries (decision 2) are removed.
+- **Note, 2026-12-11:** superseded in part by [ADR-0021](0021-model-free-by-default.md): decision 6 and the consequence "the daemon holds one model" no longer hold. The daemon holds zero models when `embedder.provider` is `none`.
 - **Date created:** 2026-11-20
-- **Date modified:** 2026-11-20
+- **Date modified:** 2026-12-11
 
 ## Context
 

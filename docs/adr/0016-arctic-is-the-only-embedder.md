@@ -2,8 +2,9 @@
 
 - **Status:** Accepted. Supersedes in part [ADR-0013](0013-arctic-default-embedder-and-reranker-off.md) and [ADR-0012](0012-llama-cpp-default-embedder-and-hardware-support.md): arctic stays the embedder, and the other embedders they kept selectable are removed.
 - **Note, 2026-11-20:** llama.cpp no longer runs generation in the daemon, see [ADR-0019](0019-remove-the-local-generation-model.md).
+- **Note, 2026-12-11:** superseded in part by [ADR-0021](0021-model-free-by-default.md): an embedder is no longer always present. Decision 1 stays, so arctic is still the only embedder. Decision 4 changes: the daemon does not refuse a store built with arctic when it runs with `embedder.provider = "none"`, and the fingerprint check applies only when an embedder is configured.
 - **Date created:** 2026-11-19
-- **Date modified:** 2026-11-19
+- **Date modified:** 2026-12-11
 
 ## Context
 

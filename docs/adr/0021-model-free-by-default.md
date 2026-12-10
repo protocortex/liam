@@ -1,10 +1,10 @@
 # ADR-0021: LIAM is model-free by default
 
-- **Status:** Proposed. If accepted, supersedes in part [ADR-0016](0016-arctic-is-the-only-embedder.md), [ADR-0019](0019-remove-the-local-generation-model.md) and [ADR-0020](0020-arctic-is-the-only-model.md), as set out in Decision 6. Their status stays as it is until the owner accepts this ADR.
+- **Status:** Accepted, 2026-12-11. Supersedes in part [ADR-0016](0016-arctic-is-the-only-embedder.md), [ADR-0019](0019-remove-the-local-generation-model.md) and [ADR-0020](0020-arctic-is-the-only-model.md), as set out in Decision 6.
 - **Date created:** 2026-12-10
-- **Date modified:** 2026-12-10
+- **Date modified:** 2026-12-11
 
-**Choices for review**
+**Choices made**
 
 1. New installs default to `embedder.provider = "none"`. Rejected: keep arctic as the required default.
 2. Existing configs keep their provider on upgrade. Rejected: switch every install to model-free.
@@ -12,9 +12,9 @@
 4. Three runtime profiles: `model-free`, `hybrid`, `adaptive`. Rejected: one on/off switch.
 5. ONNX Runtime and fastembed become an optional build feature, and the release build keeps it on. Rejected: a second, model-free release artifact.
 6. Embedding stays in process for now. Rejected: move all embedding to the optional sidecar now.
-7. Recommended: the profile key is `embedder.profile = "model-free" | "hybrid" | "adaptive"`, tied to `provider`. Rejected: profiles inferred from `provider` alone. Cost: two keys must agree, so the loader needs a conflict check.
-8. Recommended: the code default and the shipped file both change to `none`, and `liam upgrade` first writes `provider = "local"` into an existing config with no provider line. Rejected: change only the shipped file. Cost: `liam upgrade` must edit user config files.
-9. Recommended: say that the release build keeps ONNX on, and that the build-portability gain applies only to the no-feature build. Rejected: dismiss a second, model-free release artifact. Cost of that artifact: one more build job and one more tap formula variant.
+7. Chosen: the profile key is `embedder.profile = "model-free" | "hybrid" | "adaptive"`, tied to `provider`. Rejected: profiles inferred from `provider` alone. Cost: two keys must agree, so the loader needs a conflict check.
+8. Chosen: the code default and the shipped file both change to `none`, and `liam upgrade` first writes `provider = "local"` into an existing config with no provider line. Rejected: change only the shipped file. Cost: `liam upgrade` must edit user config files.
+9. Chosen: say that the release build keeps ONNX on, and that the build-portability gain applies only to the no-feature build. Rejected: dismiss a second, model-free release artifact. Cost of that artifact: one more build job and one more tap formula variant.
 
 ## Context
 
@@ -47,21 +47,21 @@ The owner's roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-road
 
 ## Decision
 
-1. **New installs default to `embedder.provider = "none"`.** Both the code default (`crates/daemon/src/config.rs:971` asserts `"local"` today) and the shipped `crates/daemon/src/default_config.toml:150` change to `none` (recommended, for the owner to accept or change). Rejected: change only the shipped file, because a config with no provider line would then silently differ between code and file. Cost: `liam upgrade` must edit user configs, as decision 2 says. With `none`, LIAM loads no ONNX Runtime, reads no model weights and downloads nothing. Writes need no embedding. Search uses the deterministic strategies.
+1. **New installs default to `embedder.provider = "none"`.** Both the code default (`crates/daemon/src/config.rs:971` asserts `"local"` today) and the shipped `crates/daemon/src/default_config.toml:150` change to `none`. Rejected: change only the shipped file, because a config with no provider line would then silently differ between code and file. Cost: `liam upgrade` must edit user configs, as decision 2 says. With `none`, LIAM loads no ONNX Runtime, reads no model weights and downloads nothing. Writes need no embedding. Search uses the deterministic strategies.
 2. **Existing configs keep their provider on upgrade.** A config that already sets `provider = "local"` keeps it. Before the default flips, `liam upgrade` writes an explicit `provider = "local"` into an existing config that has no provider line, so no current user changes behaviour. The upgrade step ships in the same release as the flip (#484). Vectors already stored stay readable while the daemon runs model-free.
 3. **Arctic-embed-m-v2.0 stays the only optional embedder.** The pinned revision, size and sha256 checks from ADR-0016 stay. `embedder.model` and the fingerprint check do not change for `local`.
 4. **Three runtime profiles.**
    - `model-free`: no ONNX Runtime and no model weights. This is `provider = "none"`.
    - `hybrid`: deterministic search plus optional semantic retrieval. The model loads at start.
    - `adaptive`: the model loads on first use and unloads when idle.
-   - The profile key is `embedder.profile = "model-free" | "hybrid" | "adaptive"` (recommended, for the owner to accept or change). `model-free` implies `provider = "none"`. `hybrid` and `adaptive` imply `provider = "local"`. Rejected: infer the profile from `provider` alone, because `hybrid` and `adaptive` would then be indistinguishable. Cost: two keys must agree, so the loader needs a conflict check.
+   - The profile key is `embedder.profile = "model-free" | "hybrid" | "adaptive"`. `model-free` implies `provider = "none"`. `hybrid` and `adaptive` imply `provider = "local"`. Rejected: infer the profile from `provider` alone, because `hybrid` and `adaptive` would then be indistinguishable. Cost: two keys must agree, so the loader needs a conflict check.
    - `adaptive` is new work under #476. [ADR-0015](0015-load-the-llm-on-first-use-and-unload-it-when-idle.md) built lazy load and idle unload for the generation model, which [ADR-0019](0019-remove-the-local-generation-model.md) removed, so nothing for the embedder exists to reuse.
 5. **ONNX Runtime and fastembed become an optional build feature.** The release build keeps the feature on, so a user can opt in without reinstalling. A build without the feature supports only `none`, and a config that asks for `local` stops at load with a message that names the missing feature.
-6. **What this supersedes in part, once accepted.**
+6. **What this supersedes in part.**
    - [ADR-0016](0016-arctic-is-the-only-embedder.md): the premise that an embedder is present. Decision 1 stays, so arctic remains the only embedder. Decision 4 changes: the daemon does not refuse a store built with arctic when the daemon runs with `none`, and the fingerprint check applies only when an embedder is configured.
    - [ADR-0019](0019-remove-the-local-generation-model.md): Decision 6 and the consequence "the daemon holds one model". The `liam fetch-models` command is gone (`crates/daemon/src/bin/liam.rs:1419-1427`), and the daemon fetches the embedder in the background only when `embedder.provider` is `local` (`crates/daemon/src/main.rs:299-312`). The daemon holds zero models under `none`.
    - [ADR-0020](0020-arctic-is-the-only-model.md): Decision 1, "The daemon runs the embedder and nothing else". It now runs the embedder only when the provider is `local`. Decision 3 (extractive summaries) and decision 2 (rules-only extraction) stay and become the only path under `none`.
-   - Nothing else in those three ADRs changes. Their status and notes stay as they are until the owner accepts this ADR.
+   - Nothing else in those three ADRs changes.
 7. **Implementation is M1, issues #476 to #484 (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5, Milestone 1).** #476 adds the provider and profiles, #477 the build feature, #478 writes without embeddings, #479 start without a download, #480 deterministic entity pages and summaries, #481 exact dedup, #482 consolidation, rebuild and recovery, #483 feedback without tiering, and #484 the new-install default. Release 0.2 is the target in the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 9).
 
 ## Consequences
