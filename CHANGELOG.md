@@ -61,6 +61,8 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- LIAM now stands for Layered Intelligence and Memory, the name the roadmap uses. Crate, binary and path
+  names stay the same.
 - The Keychain item is now read, written and removed through `/usr/bin/security`, so neither `liamd` nor `liam`
   triggers a password prompt, on first install or after an update. The `security-framework` calls are gone.
 - **Breaking:** the event log is encrypted by default. The first start makes the master key (in the macOS

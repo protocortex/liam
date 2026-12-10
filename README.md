@@ -1,6 +1,6 @@
 # LIAM
 
-Layered Intelligent Agent Memory. Local-first and bitemporal, for AI agents. It
+Layered Intelligence and Memory. Local-first and bitemporal, for AI agents. It
 runs as one process, stores to one database file plus an event log folder, and speaks the Model Context
 Protocol (MCP) so an agent reads and writes long-term memory.
 
