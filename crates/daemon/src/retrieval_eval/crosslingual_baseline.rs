@@ -229,9 +229,7 @@ fn build_embedder(provider: &str) -> std::sync::Arc<dyn Embedder> {
     let mut config = crate::config::Config::default();
     config.embedder.provider = provider.into();
     config.embedding_dims = DIMS;
-    if let Some(dir) = std::env::var_os("LIAM_EVAL_CACHE_DIR") {
-        config.embedder.cache_dir = dir.into_string().expect("cache dir is UTF-8");
-    }
+    config.embedder.cache_dir = crate::retrieval_eval::eval_cache_dir(&config.embedder.cache_dir);
     crate::models::build_embedder(&config).expect("load the embedder")
 }
 
