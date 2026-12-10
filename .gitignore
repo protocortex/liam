@@ -9,6 +9,8 @@
 *.db
 *.db-shm
 *.db-wal
+# the committed compatibility fixture store must stay tracked
+!crates/daemon/tests/fixtures/*/liam.db
 # the store's advisory lock, created next to the database by any local run
 *.db.lock
 /.liam/

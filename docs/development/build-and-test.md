@@ -57,3 +57,51 @@ cargo test --release -p liam-daemon --lib -- --ignored --nocapture scale_probe
 The recall schema fixture is not an ignored test. To change it on purpose, run
 `recall_lists_the_schema_clients_already_rely_on` with `LIAM_UPDATE_FIXTURES=1`
 and commit the file.
+
+## Compatibility fixtures
+
+Two committed fixtures freeze what a v0.2.0 install looks like, so a change
+that breaks an existing user fails a test instead of reaching a release.
+
+| Fixture | Holds | Checked by |
+| --- | --- | --- |
+| `crates/daemon/tests/fixtures/compat-v0.2.0/` | a store, its encrypted log and a published test key | `cargo test -p liam-daemon --test compat_store` |
+| `crates/daemon/src/mcp/fixtures/compat-v0.2.0.jsonl` | a recorded MCP session: `initialize`, `tools/list` and one call to each of the 11 tools | `cargo test -p liam-daemon --bin liamd compat_replay` |
+
+### What a failure means
+
+A store failure means the current code no longer opens, reads or rebuilds a
+store an older build wrote. A session failure means a client would now see a
+different reply, tool list or argument name. Treat both as a regression and fix
+the code first. Do not regenerate to make a red test green.
+
+### When to regenerate
+
+Regenerate only when the change is deliberate: a store migration for the store
+fixture, or an intended change to a tool's reply or arguments for the session.
+Name the change in the changelog under the same pull request.
+
+### How to regenerate
+
+Regeneration never writes into the committed directory, and the run always
+fails so it cannot pass by accident. It writes to `target/compat-regen/` and
+prints the copy command.
+
+Both fixtures write into the same directory, so clear it before each one. The
+store copy takes everything in it.
+
+```sh
+# store fixture
+rm -rf target/compat-regen
+LIAM_REGENERATE_FIXTURES=1 cargo test -p liam-daemon --test compat_store
+cp -R target/compat-regen/. crates/daemon/tests/fixtures/compat-v0.2.0/
+
+# MCP session
+rm -rf target/compat-regen
+LIAM_REGENERATE_FIXTURES=1 cargo test -p liam-daemon --bin liamd compat_replay
+cp target/compat-regen/compat-v0.2.0.jsonl crates/daemon/src/mcp/fixtures/
+```
+
+Review the diff, then commit the copied files. The copy step is manual on
+purpose. When `CI` is set, `LIAM_REGENERATE_FIXTURES=1` is refused, so a
+workflow cannot rewrite a fixture.

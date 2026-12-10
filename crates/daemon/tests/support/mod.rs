@@ -12,6 +12,8 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockWriteGuard};
 
+pub mod regen;
+
 pub const DIMS: usize = 8;
 
 /// A child shares every open file of this process until it execs, the log's

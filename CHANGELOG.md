@@ -58,6 +58,9 @@ All notable changes to LIAM are recorded here. The format follows
 - `liamd` writes its own `liamd.log` beside the database at `info` level and rotates it. `log_max_bytes`
   (10 MiB) and `log_keep_files` (5) set the limits. launchd stderr goes to `liamd.boot.log`.
 - `liam stats` prints the sizes of the database, its WAL, the event log and the archive. See [disk and retention](docs/operations/disk-and-retention.md).
+- Two compatibility fixtures freeze the v0.2.0 surface: a committed store with its encrypted log, and a recorded
+  MCP session that covers `tools/list` and all 11 tools. Tests open the store, rebuild it from the log and replay
+  the session, so a change that breaks either fails a test. See [Compatibility fixtures](docs/development/build-and-test.md#compatibility-fixtures).
 
 ### Changed
 
