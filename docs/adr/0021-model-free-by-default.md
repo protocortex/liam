@@ -15,12 +15,12 @@
 
 ## Context
 
-The owner's roadmap (section 3.1, priority P0) says the daemon needs a model, although the storage core does not need a model.
+The owner's roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 3.1, priority P0) says the daemon needs a model, although the storage core does not need a model.
 
 - **The build needs a model runtime.** `liam-daemon` depends on `liam-model` without a feature gate (`crates/daemon/Cargo.toml:26`). `liam-model` depends on `fastembed` (`crates/model/Cargo.toml:15`), which brings ONNX Runtime.
 - **The default config loads the model.** The shipped config sets `provider = "local"` (`crates/daemon/src/default_config.toml:150`). The daemon builds an embedder slot at start and either loads arctic or starts a background download (`crates/daemon/src/main.rs:299-312`, `crates/daemon/src/models.rs:221-235`).
 - **No way to say "no embedder".** `build_embedder_for` accepts only `"local"` and `"mock"` and fails on anything else (`crates/daemon/src/models.rs:185-194`). The mock embedder makes synthetic vectors and is not for production.
-- **Other features lean on vectors.** Entity pages, semantic dedup, summaries and tiering use embeddings. [unverified] The roadmap lists these dependencies. This ADR does not re-check each one, and the M1 issues own that work.
+- **Other features lean on vectors.** Entity pages, semantic dedup, summaries and tiering use embeddings, as the roadmap says (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 3.1). Entity pages carry no model-written text, but the builder drops near-duplicate mentions by comparing their stored vectors (`crates/daemon/src/entity_page.rs:45-50`, `crates/daemon/src/entity_page.rs:69-71`). [unverified] This ADR did not re-check dedup, summaries or tiering, and the M1 issues own that work.
 
 [ADR-0016](0016-arctic-is-the-only-embedder.md) removed the other embedders. [ADR-0019](0019-remove-the-local-generation-model.md) and [ADR-0020](0020-arctic-is-the-only-model.md) removed the generative models. That left one model, but a required one. The owner now wants a user to install, start, write, search, consolidate and recover without a model download, and to opt in to semantic search when they want it. This also makes later cross-platform builds simpler, because ONNX Runtime is the heavy native part.
 
@@ -36,7 +36,7 @@ The owner's roadmap (section 3.1, priority P0) says the daemon needs a model, al
 
 ### Move all embedding to the optional sidecar now (effort: L)
 
-- Trade-offs: the core never links ONNX Runtime. It needs the sidecar contract and a client crate first, and neither exists. It would also break users who run arctic in process today. Rejected for now. The roadmap keeps the sidecar for generative inference and training, and a new ADR can revisit this.
+- Trade-offs: the core never links ONNX Runtime. It needs the sidecar contract and a client crate first, and neither exists. It would also break users who run arctic in process today. Rejected for now. The roadmap keeps the sidecar for generative inference and training (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 4), and a new ADR can revisit this.
 
 ### Default to model-free, keep arctic as an optional in-process embedder (effort: M, chosen)
 
@@ -54,10 +54,10 @@ The owner's roadmap (section 3.1, priority P0) says the daemon needs a model, al
 5. **ONNX Runtime and fastembed become an optional build feature.** The release build keeps the feature on, so a user can opt in without reinstalling. A build without the feature supports only `none`, and a config that asks for `local` stops at load with a message that names the missing feature.
 6. **What this supersedes in part, once accepted.**
    - [ADR-0016](0016-arctic-is-the-only-embedder.md): the premise that an embedder is present. Decision 1 stays, so arctic remains the only embedder. Decision 4 changes: the daemon does not refuse a store built with arctic when the daemon runs with `none`, and the fingerprint check applies only when an embedder is configured.
-   - [ADR-0019](0019-remove-the-local-generation-model.md): Decision 6 and the consequence "the daemon holds one model". `liam fetch-models` fetches the embedder only when the provider is `local`, and the daemon holds zero models under `none`.
+   - [ADR-0019](0019-remove-the-local-generation-model.md): Decision 6 and the consequence "the daemon holds one model". The `liam fetch-models` command is gone (`crates/daemon/src/bin/liam.rs:1419-1427`), and the daemon fetches the embedder in the background only when `embedder.provider` is `local` (`crates/daemon/src/main.rs:299-312`). The daemon holds zero models under `none`.
    - [ADR-0020](0020-arctic-is-the-only-model.md): Decision 1, "The daemon runs the embedder and nothing else". It now runs the embedder only when the provider is `local`. Decision 3 (extractive summaries) and decision 2 (rules-only extraction) stay and become the only path under `none`.
    - Nothing else in those three ADRs changes. Their status and notes stay as they are until the owner accepts this ADR.
-7. **Implementation is M1, issues #476 to #484.** #476 adds the provider and profiles, #477 the build feature, #478 writes without embeddings, #479 start without a download, #480 deterministic entity pages and summaries, #481 exact dedup, #482 consolidation, rebuild and recovery, #483 feedback without tiering, and #484 the new-install default. Release 0.2 is the target in the roadmap.
+7. **Implementation is M1, issues #476 to #484 (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5, Milestone 1).** #476 adds the provider and profiles, #477 the build feature, #478 writes without embeddings, #479 start without a download, #480 deterministic entity pages and summaries, #481 exact dedup, #482 consolidation, rebuild and recovery, #483 feedback without tiering, and #484 the new-install default. Release 0.2 is the target in the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 9).
 
 ## Consequences
 

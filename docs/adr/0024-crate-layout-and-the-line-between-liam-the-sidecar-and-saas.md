@@ -7,12 +7,13 @@
 **Choices for review**
 
 1. Keep the four existing crates. Rejected: merge them into one crate.
-2. Add each new crate only when the milestone that needs it starts. Rejected: create all five crates now.
+2. Add each new crate only when the milestone that needs it starts, with milestones taken from the roadmap file. Rejected: create all five crates now.
 3. One process and one install, no microservices. Rejected: split into services.
 4. `liam-model` becomes optional. Rejected: keep it a mandatory dependency.
 5. The LIAM core is Apache-2.0 and works with no account, no network service and no model.
 6. SDKs are thin clients over one versioned local contract. Rejected: SDKs that carry their own knowledge engine.
 7. Inference and training live in an optional sidecar. Hosted identity, REST and billing live in a future SaaS.
+8. The crate-to-milestone mapping. The milestones for `liam-index` (M3), `liam-code` (M5) and `liam-schema` (M6) follow the features that the roadmap places in those milestones (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5). The roadmap names no milestone for `liam-core` or `liam-client`, so M2 for `liam-core`, and M2 then M10 for `liam-client`, are this ADR's proposal.
 
 ## Context
 
@@ -22,7 +23,7 @@ The workspace has four crates: `liam-store`, `liam-log`, `liam-model` and `liam-
 - **The store depends on the log** (`crates/store/Cargo.toml:20`), not on the model.
 - **The model crate wraps fastembed and ONNX Runtime** (`crates/model/Cargo.toml:8`, `crates/model/Cargo.toml:15`).
 
-The roadmap (section 4) proposes five more crates and says to add them where they mark a real architectural boundary. It also says to avoid microservices. Sections 7 and 10 set who owns what.
+The roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 4) proposes five more crates and says to add them where they mark a real architectural boundary. It also says to avoid microservices. Sections 7 and 10 of the roadmap set who owns what.
 
 [ADR-0021](0021-model-free-by-default.md) makes the model optional. [ADR-0022](0022-installation-tenant-project-scope-and-producer-boundaries.md) needs a policy layer. [ADR-0023](0023-source-revision-as-a-third-knowledge-dimension.md) needs a place for source ingestion.
 
@@ -47,13 +48,13 @@ The roadmap (section 4) proposes five more crates and says to add them where the
 ## Decision
 
 1. **Keep the four crates.** `liam-store`, `liam-log`, `liam-model` and `liam-daemon` stay.
-2. **Add a crate only when the milestone that needs it starts.**
+2. **Add a crate only when the milestone that needs it starts.** The milestone for each crate comes from the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5), except where marked as this ADR's proposal.
    - `liam-core` (application services, policies, orchestration): M2, with isolation and the local contract.
    - `liam-client` (the stable local contract for SDKs): M2 for the versioned contract, and it grows in M10 with the SDKs.
    - `liam-index` (source ingestion and revision management): M3.
    - `liam-code` (code parsing and symbol extraction): M5.
    - `liam-schema` (database schema intelligence): M6.
-   [unverified] The roadmap names the purpose of each crate and the milestone of its feature. The first-use milestone for `liam-core` and `liam-client` is this ADR's reading of M2 and M10, for the owner to confirm.
+   The roadmap names the purpose of each crate (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 4) and the milestone of its feature (section 5). It names no milestone for `liam-core` or `liam-client`.
 3. **One process, one install, no microservices.** LIAM stays a modular application shipped as a single install.
 4. **`liam-model` becomes optional**, behind the build feature set in [ADR-0021](0021-model-free-by-default.md).
 5. **The product line.**
