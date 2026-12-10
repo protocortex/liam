@@ -13,6 +13,9 @@
 5. `same_as` traversal stays inside the caller's project. Rejected: keep the cross-scope bridge.
 6. Local stores stay on libSQL. Rejected: move to PostgreSQL now.
 7. Hosted auth, OAuth and HTTP stay outside LIAM. Rejected: ship an HTTP server in the core.
+8. Recommended: a project is a column `project TEXT NOT NULL DEFAULT 'default'` on nodes, edges and facts. Rejected: a scope prefix. Cost: a schema change and a backfill on upgrade.
+9. Recommended: each client gets a token from `liam client add`, and the daemon also checks the connecting uid. Rejected: one socket per tenant (more sockets and launchd units, no producer identity inside a tenant), and peer credentials alone (one uid runs every agent). Cost: clients must store and send a token.
+10. Recommended: one daemon serves every tenant, each with its own store, log and key, opened on first use. Rejected: one daemon per tenant. Cost: one process holds every open tenant, so a crash affects all of them.
 
 ## Context
 
@@ -56,6 +59,10 @@ Hosted authentication is a different problem. A hosted service has users and cre
 7. **Every operation respects the boundaries.** This covers search of every strategy, graph traversal, direct lookup by id or handle, relationships, summaries, export and deletion.
 8. **Hosted auth stays outside.** OAuth, SSO, REST and HTTP belong to the future SaaS. Local authorisation is still enforced inside LIAM.
 9. **Implementation is M2, epic #485 (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5, Milestone 2). Older in-repo specs put multi-tenant work at M6 (`docs/specs/2026-07-31-liam-gbrain-architecture-roadmap-design.md:128`, `docs/specs/2026-08-11-multi-consumer-substrate-roadmap-amendment-design.md:47`). The 2026-12-09 roadmap moves isolation to M2 and replaces that plan.** The exit test is adversarial: one tenant cannot retrieve, modify, infer or delete another tenant's knowledge. Release 0.3 is the target in the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 9). Backwards compatibility with existing MCP clients is kept where it is safe.
+
+10. **Project representation (recommended, for the owner to accept or change).** Nodes, edges and facts get a column `project TEXT NOT NULL DEFAULT 'default'`. Existing rows backfill to `default` on upgrade. The `same_as` bridge fetch (`crates/store/src/graph.rs:1224-1237`) bounds by the caller's project. Rejected: a scope prefix, because scope is not a security boundary (decision 4). Cost: a schema change and a backfill on upgrade.
+11. **Producer and tenant identity (recommended, for the owner to accept or change).** Each client gets a token from a new `liam client add` command. The token is stored hashed in the tenant config. The daemon also checks the connecting uid with peer credentials on the Unix socket. The token selects the tenant and the producer. Clients that send no token keep working: they map to the `default` tenant and project under their self-declared name, which is today's path (`crates/daemon/src/transport/socket.rs:363-368`). A setting `require_client_token` (default false until v1.0) turns that off. Rejected: one socket per tenant, which needs more sockets and launchd units and gives no producer identity inside a tenant. Rejected: peer credentials alone, because one uid runs every agent and so it cannot tell producers apart. Cost: every client that wants isolation must store and send a token.
+12. **Process model (recommended, for the owner to accept or change).** One daemon serves every tenant. Each tenant has its own store, log and key, opened on first use. Rejected: one daemon per tenant, because memory and CPU grow with tenant count and the owner is focused on idle memory. Cost: one process holds every open tenant, so a crash or a leak affects all of them.
 
 ## Consequences
 

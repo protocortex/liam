@@ -7,13 +7,13 @@
 **Choices for review**
 
 1. Keep the four existing crates. Rejected: merge them into one crate.
-2. Add each new crate only when the milestone that needs it starts, with milestones taken from the roadmap file. Rejected: create all five crates now.
+2. Add each new crate only when the milestone that needs it starts, with milestones taken from the roadmap file. Rejected: create all five crates now. Recommended within this choice: build the M2 policy layer as a module inside `liam-daemon` first, and extract `liam-core` when `liam-client` needs it (M10). Rejected: extract `liam-core` in M2 as the roadmap lists, because M2 would then carry the isolation change and a crate extraction together. Cost: the policy code moves later, in one more refactor. This departs from the roadmap's crate table and needs the owner's call.
 3. One process and one install, no microservices. Rejected: split into services.
 4. `liam-model` becomes optional. Rejected: keep it a mandatory dependency.
-5. The LIAM core is Apache-2.0 and works with no account, no network service and no model.
+5. The LIAM core is Apache-2.0 and works with no account, no network service and no model. From the roadmap, no alternative considered.
 6. SDKs are thin clients over one versioned local contract. Rejected: SDKs that carry their own knowledge engine.
-7. Inference and training live in an optional sidecar. Hosted identity, REST and billing live in a future SaaS.
-8. The crate-to-milestone mapping. The milestones for `liam-index` (M3), `liam-code` (M5) and `liam-schema` (M6) follow the features that the roadmap places in those milestones (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5). The roadmap names no milestone for `liam-core` or `liam-client`, so M2 for `liam-core`, and M2 then M10 for `liam-client`, are this ADR's proposal.
+7. Inference and training live in an optional sidecar. Hosted identity, REST and billing live in a future SaaS. From the roadmap, no alternative considered.
+8. The crate-to-milestone mapping. The milestones for `liam-index` (M3), `liam-code` (M5) and `liam-schema` (M6) follow the features that the roadmap places in those milestones (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5). The roadmap names no milestone for `liam-core` or `liam-client`, so the timing of `liam-core` (extracted when `liam-client` needs it, M10) and of `liam-client` (M2, growing in M10) is this ADR's proposal, and it departs from the roadmap's crate table.
 
 ## Context
 
@@ -49,7 +49,7 @@ The roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` 
 
 1. **Keep the four crates.** `liam-store`, `liam-log`, `liam-model` and `liam-daemon` stay.
 2. **Add a crate only when the milestone that needs it starts.** The milestone for each crate comes from the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5), except where marked as this ADR's proposal.
-   - `liam-core` (application services, policies, orchestration): M2, with isolation and the local contract.
+   - `liam-core` (application services, policies, orchestration): recommended, for the owner to accept or change: M2 builds the policy layer as a module inside `liam-daemon`, and `liam-core` is extracted when `liam-client` needs it (M10). This departs from the roadmap's crate table. Rejected: extract `liam-core` in M2 as the roadmap lists, because M2 would then stack two risks, the isolation change and a crate extraction. Cost: the policy code moves once more later.
    - `liam-client` (the stable local contract for SDKs): M2 for the versioned contract, and it grows in M10 with the SDKs.
    - `liam-index` (source ingestion and revision management): M3.
    - `liam-code` (code parsing and symbol extraction): M5.
@@ -67,7 +67,7 @@ The roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` 
 ## Consequences
 
 - **A stable workspace now.** No empty crates and no churn.
-- **Planned refactors.** Code now in `liam-daemon` moves to `liam-core` in M2. Each move needs its own PR and test pass.
+- **Planned refactors.** Policy code that starts in `liam-daemon` in M2 moves to `liam-core` when `liam-client` needs it (M10). Each move needs its own PR and test pass.
 - **A clear rule for scope creep.** A request for REST, OAuth, billing or training goes to the SaaS or the sidecar, not to the core.
 - **A lighter core.** The optional model keeps the default build and install small.
 - **One contract to keep stable.** Every SDK follows the versioned local contract, so a contract change is a change for all of them.

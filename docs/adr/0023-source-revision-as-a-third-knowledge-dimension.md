@@ -13,6 +13,7 @@
 5. Queries take an optional revision. Rejected: a global "current revision" setting.
 6. Branches are not modelled as valid time. Rejected: valid-time ranges per branch.
 7. One store holds all revisions. Rejected: one store per revision.
+8. Recommended: define lineage per source kind (Git: source plus ref; database: source plus migration chain id) and use a supersede matrix. Rejected: leave lineage undefined until M3. Cost: M3 must keep the definition, and other source kinds still need a definition then.
 
 ## Context
 
@@ -54,6 +55,17 @@ A third question is needed: in which exact version is this true?
 5. **Queries take an optional revision.** With a revision, a query returns facts visible in that revision, plus revision-agnostic facts. Without one, it behaves as today. [unverified] How a revision resolves to a lineage, such as a Git ancestry walk, is left to M3.
 6. **The new entities are `Source` and `Revision`.** They are among the M3 entities in the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5, Milestone 3), with Document, Chunk, Symbol, Relationship, IngestionJob and Evidence.
 7. **Implementation is M3, epic #494 (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 5, Milestone 3).** The exit test is that several versions of one repository coexist without overwriting or contaminating each other. Release 0.4 is the target in the roadmap (`docs/specs/2026-12-09-layered-intelligence-and-memory-roadmap.md` section 9).
+
+8. **Lineage (recommended, for the owner to accept or change).** A lineage is the set of revisions that one supersede chain may span.
+   - For Git, a lineage is the source plus the ref (branch or tag) the revision was indexed from.
+   - For a database, a lineage is the source plus its migration chain id.
+   - Lineage for other source kinds is left to M3. This ADR does not define it.
+9. **Supersede matrix (recommended, for the owner to accept or change).**
+   - A revision-specific fact never closes a revision-agnostic fact, and a revision-agnostic fact never closes a revision-specific one.
+   - Within one lineage, a newer revision supersedes an older one.
+   - Across lineages, nothing supersedes.
+   - Old event-log entries that have no revision fields replay as revision-agnostic.
+   - Rejected: leave lineage undefined until M3, because decision 4 cannot be built or tested without it. Cost: M3 must keep this definition, and a ref that is deleted or reused (a force-pushed branch) needs a rule then.
 
 ## Consequences
 
