@@ -3,10 +3,12 @@
 #
 # One command that measures the retrieval baseline and writes a TOML results file.
 #
-# Usage: scripts/baseline.sh [--quick] [--daemon-only] [--out <file>]
+# Usage: scripts/baseline.sh [--quick] [--daemon-only] [--profile <name>] [--out <file>]
 #
 #   --quick        run only the deterministic gate test; skip every model step
 #   --daemon-only  run only the liamd cold start and idle memory step
+#   --profile <p>  daemon profile to measure: default, or adaptive (loads the
+#                  model on use and unloads it when idle; sampled after the unload)
 #   --out <file>   where to write the results (default target/baseline-results.toml)
 #
 # Environment:
@@ -23,6 +25,13 @@ set -euo pipefail
 DEFAULT_OUT="target/baseline-results.toml"
 IDLE_SECONDS_DEFAULT=60
 WAIT_SECONDS=120
+# The adaptive profile unloads the model after this many idle seconds.
+ADAPTIVE_IDLE_UNLOAD_SECS=5
+# The daemon log line that reports the model was unloaded. It must match the
+# text the daemon logs when the adaptive profile drops the embedder.
+UNLOAD_LOG_LINE="the embedder is unloaded"
+# The recall that loads the model before the idle unload is timed.
+ADAPTIVE_RECALL_QUERY="baseline"
 # macOS limits a Unix socket path to 104 bytes.
 SOCKET_PATH_MAX=104
 
@@ -33,7 +42,7 @@ die() {
 
 usage_error() {
   echo "baseline.sh: $*" >&2
-  echo "usage: scripts/baseline.sh [--quick] [--daemon-only] [--out <file>]" >&2
+  echo "usage: scripts/baseline.sh [--quick] [--daemon-only] [--profile <name>] [--out <file>]" >&2
   exit 2
 }
 
@@ -92,9 +101,9 @@ bench_toml() {
   done
 }
 
-# Prints a [daemon] table from "rss_kb cpu loaded" sample lines on stdin.
+# Prints a table named $2 from "rss_kb cpu loaded" sample lines on stdin.
 samples_toml() {
-  awk -v cold_ms="$1" '
+  awk -v cold_ms="$1" -v table="$2" '
     NF == 3 {
       n++
       if ($1 > max) max = $1
@@ -104,7 +113,7 @@ samples_toml() {
     }
     END {
       if (n == 0) { exit 1 }
-      print "[daemon]"
+      print "[" table "]"
       print "cold_start_ms = " cold_ms
       print "idle_samples = " n
       print "idle_samples_model_loaded = " loaded
@@ -219,7 +228,10 @@ on_signal() {
 }
 
 write_daemon_config() {
-  local home=$1 cache_dir=$2
+  local home=$1 cache_dir=$2 profile=$3 profile_lines=""
+  if [ "$profile" = adaptive ]; then
+    profile_lines="profile = \"adaptive\""$'\n'"idle_unload_secs = $ADAPTIVE_IDLE_UNLOAD_SECS"
+  fi
   mkdir -p "$home/data"
   head -c 32 /dev/urandom > "$home/master.key"
   chmod 600 "$home/master.key"
@@ -227,6 +239,7 @@ write_daemon_config() {
 database_path = "$home/data/liam.db"
 log_file = "$home/liamd.log"
 socket_path = "$daemon_sock"
+${profile_lines}
 
 [embedder]
 provider = "local"
@@ -251,11 +264,25 @@ model_loaded() {
   fi
 }
 
+# Sends one recall so the adaptive daemon loads its model, then waits for the
+# daemon to log the unload that follows the idle period.
+wait_for_unload() {
+  local bin=$1 log=$2 tries=0
+  HOME="$daemon_home" "$bin" --config "$daemon_home/liam.toml" recall "$ADAPTIVE_RECALL_QUERY" \
+    >/dev/null 2>&1 || die "the adaptive recall failed"
+  until grep -q "$UNLOAD_LOG_LINE" "$log" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -le "$WAIT_SECONDS" ] || die "liamd did not unload within ${WAIT_SECONDS}s"
+    nap 1
+  done
+}
+
 # Starts liamd under a temporary HOME, times its cold start and samples its
-# idle RSS and CPU once a second. Prints the [daemon] table.
+# idle RSS and CPU once a second. Prints the [daemon] table, or
+# [daemon_adaptive] sampled after the idle unload for the adaptive profile.
 run_daemon_step() {
-  local bin=$1 cache_dir=$2 idle_seconds=$3
-  local started now tries=0 loaded second cold_ms
+  local bin=$1 cache_dir=$2 idle_seconds=$3 profile=$4
+  local table=daemon started now tries=0 loaded second cold_ms
 
   if [ -n "${BASELINE_HOME:-}" ]; then
     daemon_home="$BASELINE_HOME"
@@ -268,7 +295,7 @@ run_daemon_step() {
     die "the socket path is too long for a Unix socket: $daemon_sock"
   [ ! -e "$daemon_sock" ] || die "the socket path already exists, refusing to start: $daemon_sock"
 
-  write_daemon_config "$daemon_home" "$cache_dir"
+  write_daemon_config "$daemon_home" "$cache_dir" "$profile"
   started="$(now_ms)"
   daemon_started=1
   HOME="$daemon_home" "$bin" --config "$daemon_home/liam.toml" serve \
@@ -291,17 +318,22 @@ run_daemon_step() {
     nap 1
   done
 
+  if [ "$profile" = adaptive ]; then
+    table=daemon_adaptive
+    wait_for_unload "$bin" "$daemon_home/liamd.log"
+  fi
+
   for ((second = 0; second < idle_seconds; second++)); do
     loaded="$(model_loaded "$daemon_home/liamd.log")"
     echo "$(ps -o rss=,%cpu= -p "$daemon_pid" | awk '{ print $1, $2 }') $loaded" \
       >> "$daemon_home/samples.txt"
     nap 1
   done
-  samples_toml "$cold_ms" < "$daemon_home/samples.txt"
+  samples_toml "$cold_ms" "$table" < "$daemon_home/samples.txt"
 }
 
 main() {
-  local quick=0 daemon_only=0 out="$DEFAULT_OUT"
+  local quick=0 daemon_only=0 out="$DEFAULT_OUT" profile=default
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --quick) quick=1 ;;
@@ -311,10 +343,19 @@ main() {
         out=$2
         shift
         ;;
+      --profile)
+        [ "$#" -ge 2 ] || usage_error "--profile needs a name"
+        profile=$2
+        shift
+        ;;
       *) usage_error "unknown argument: $1" ;;
     esac
     shift
   done
+  case "$profile" in
+    default | adaptive) ;;
+    *) usage_error "unknown profile: $profile" ;;
+  esac
   [ "$quick" = 0 ] || [ "$daemon_only" = 0 ] ||
     usage_error "--quick and --daemon-only cannot be used together"
 
@@ -349,7 +390,7 @@ main() {
       bin="${CARGO_TARGET_DIR:-target}/release/liamd"
     fi
     # Not a command substitution: the step sets the globals cleanup reads.
-    run_daemon_step "$bin" "$cache" "$idle" > "$work/daemon.toml"
+    run_daemon_step "$bin" "$cache" "$idle" "$profile" > "$work/daemon.toml"
     results+=$'\n\n'"$(cat "$work/daemon.toml")"
   fi
 

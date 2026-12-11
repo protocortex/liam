@@ -114,6 +114,33 @@ test_quick_with_daemon_only_exits_2() {
     fail "--quick with --daemon-only must exit 2"
 }
 
+test_profile_without_value_exits_2() {
+  [ "$(exit_code "$script" --profile)" = 2 ] || fail "--profile without a value must exit 2"
+}
+
+test_unknown_profile_exits_2_with_a_message() {
+  local code=0 error
+  error="$("$script" --profile bogus 2>&1 >/dev/null)" || code=$?
+  [ "$code" = 2 ] || fail "an unknown profile must exit 2, got $code"
+  [[ "$error" == *"unknown profile: bogus"* ]] ||
+    fail "the unknown profile message must name the profile: $error"
+}
+
+# A cargo stub that passes the gate, so a --quick run reaches the end.
+test_adaptive_profile_is_accepted() {
+  local bin="$tmp/okbin" code=0
+  mkdir -p "$bin"
+  cat > "$bin/cargo" <<'CARGO'
+#!/usr/bin/env bash
+printf 'BASELINE recall_at_10=0.9000\nBASELINE ndcg_at_10=0.8000\n'
+printf 'BASELINE page_count=130\nBASELINE page_size=4096\n'
+CARGO
+  chmod +x "$bin/cargo"
+  PATH="$bin:$PATH" "$script" --quick --profile adaptive --out "$tmp/adaptive.toml" \
+    >/dev/null 2>&1 || code=$?
+  [ "$code" = 0 ] || fail "--profile adaptive must be accepted, got exit $code"
+}
+
 # A cargo stub that fails after printing the gate's BASELINE lines.
 test_failing_gate_still_writes_the_output() {
   local bin="$tmp/failbin" code=0
@@ -217,6 +244,9 @@ test_signal_leaves_nothing() {
 test_unknown_flag_exits_2
 test_out_without_value_exits_2
 test_quick_with_daemon_only_exits_2
+test_profile_without_value_exits_2
+test_unknown_profile_exits_2_with_a_message
+test_adaptive_profile_is_accepted
 test_failing_gate_still_writes_the_output
 test_gate_parser_writes_toml
 test_missing_baseline_line_names_the_key
