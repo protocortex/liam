@@ -233,6 +233,15 @@ pub enum Error {
         rows_unknown_to_log: usize,
     },
 
+    /// A rebuild asked to keep the stored vectors, which are not as wide as the
+    /// store is configured for, so they could not be put back.
+    #[error(
+        "the stored vectors have {stored} dimensions but embedding_dims is {configured}; \
+         set embedding_dims to {stored}, or rebuild without keeping the vectors so they \
+         are embedded again"
+    )]
+    KeptVectorWidth { stored: usize, configured: usize },
+
     /// A log table holds a value no write of this store produces, so the
     /// store was edited or damaged outside it.
     #[error("the log state in the store is corrupt: {0}")]

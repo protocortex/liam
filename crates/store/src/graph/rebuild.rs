@@ -8,6 +8,7 @@ use liam_log::event::{EdgeRow, LogPayload, NodeRow, RowEffect, TombstoneTable};
 use liam_log::hash::{edge_row_hash, node_row_hash};
 use uuid::Uuid;
 
+use super::kept_vectors;
 use super::log_cursor;
 use super::log_open::hash_of;
 use super::logged_write::{commit_or_abandon, HeldLog, SharedLog};
@@ -37,6 +38,18 @@ pub enum RebuildMode {
     Replace,
 }
 
+/// What a rebuild does with the vectors the projection already holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebuildVectors {
+    /// Drops them, and the re-embed pass makes them again.
+    Reembed,
+    /// Puts back the vector, signature and summary embedding of every node or
+    /// summary whose id returns with the same content, so no embedder is
+    /// needed. It refuses, before changing anything, vectors of another width
+    /// than `embedding_dims`.
+    Keep,
+}
+
 /// What one successful rebuild did. A mismatch is an error, never a report.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RebuildReport {
@@ -46,6 +59,9 @@ pub struct RebuildReport {
     pub live_nodes: usize,
     /// Live edges after the rebuild.
     pub live_edges: usize,
+    /// Node vectors a `Keep` rebuild put back, zero when a replay that stopped
+    /// short of the log head left them stashed for the next catch-up.
+    pub kept_vectors: usize,
 }
 
 /// The sorted hashes of the live rows, with how many are nodes and edges, and
@@ -105,24 +121,46 @@ impl<B: Backend> Graph<B> {
     /// `Replace` starts over. `ResetChecked` refuses such a partial store and
     /// leaves it as it is.
     pub async fn rebuild_from_log(
-        mut self,
+        self,
         log: SharedLog,
         mode: RebuildMode,
     ) -> Result<(Self, RebuildReport)> {
-        let report = self.rebuild(&log, mode).await?;
+        self.rebuild_from_log_with(log, mode, RebuildVectors::Reembed)
+            .await
+    }
+
+    /// `rebuild_from_log` that says what becomes of the stored vectors. An
+    /// interrupted `Keep` rebuild leaves them stashed, and the `catch_up` that
+    /// reaches the log head puts them back.
+    pub async fn rebuild_from_log_with(
+        mut self,
+        log: SharedLog,
+        mode: RebuildMode,
+        vectors: RebuildVectors,
+    ) -> Result<(Self, RebuildReport)> {
+        let report = self.rebuild(&log, mode, vectors).await?;
         self.log = Some(log);
         Ok((self, report))
     }
 
-    async fn rebuild(&self, log: &SharedLog, mode: RebuildMode) -> Result<RebuildReport> {
+    async fn rebuild(
+        &self,
+        log: &SharedLog,
+        mode: RebuildMode,
+        vectors: RebuildVectors,
+    ) -> Result<RebuildReport> {
         let mut held = HeldLog::acquire(log).await?;
+        if vectors == RebuildVectors::Keep {
+            self.check_kept_width().await?;
+        }
         let previous_log = log_cursor::read(&self.backend)
             .await?
             .map(|cursor| cursor.log_id)
             .filter(|id| *id != held.log_id);
         self.check_before_reset(&held, mode, previous_log).await?;
         tracing::info!(?mode, "rebuild: checks passed, resetting the projection");
-        self.reset(&mut held, previous_log.is_some()).await?;
+        self.reset(&mut held, previous_log.is_some(), vectors)
+            .await?;
         let replayed = self.replay(&mut held).await?;
         tracing::info!(?replayed, "rebuild: log replayed");
         // The projection starts empty, so the open-time pass that classifies
@@ -141,12 +179,14 @@ impl<B: Backend> Graph<B> {
             rows = rebuilt.hashes.len() + rebuilt.facts.len(),
             "rebuild: rebuilt rows verified"
         );
+        let kept_vectors = self.restore_kept_vectors(held.head()?).await?;
         drop(held);
 
         Ok(RebuildReport {
             replayed: self.reembedded(replayed).await,
             live_nodes: rebuilt.nodes,
             live_edges: rebuilt.edges,
+            kept_vectors,
         })
     }
 
@@ -280,19 +320,35 @@ impl<B: Backend> Graph<B> {
     /// filter is emptied only once the index it mirrors is gone. `adopting`
     /// says the store takes on another log, which also drops what the old one
     /// left behind.
-    pub(super) async fn reset(&self, held: &mut HeldLog, adopting: bool) -> Result<()> {
-        // The vector table has no cascade, so it goes first. It is also re-created
-        // at the configured width, which a changed embedder may have moved.
-        let statements = self
-            .backend
-            .vector_reset_statements(self.dims)
-            .into_iter()
-            .chain(
-                DERIVED_TABLES
-                    .iter()
-                    .filter(|(_, clear)| adopting || *clear == Clear::Always)
-                    .map(|(table, _)| format!("DELETE FROM {table}")),
-            );
+    pub(super) async fn reset(
+        &self,
+        held: &mut HeldLog,
+        adopting: bool,
+        vectors: RebuildVectors,
+    ) -> Result<()> {
+        // The vector table has no cascade, so it goes first. Dropped, it is
+        // re-created at the configured width, which a changed embedder may have
+        // moved. Kept, it is stashed and emptied in this same transaction, so
+        // a crash never leaves vectors deleted without their stash.
+        // Re-embedding must also drop a stash an interrupted keeping rebuild
+        // left, or its old-model vectors would come back after the replay.
+        let vector_statements = match vectors {
+            RebuildVectors::Keep => self
+                .keep_statements()
+                .unwrap_or_else(|| self.backend.vector_reset_statements(self.dims)),
+            RebuildVectors::Reembed => self
+                .backend
+                .vector_reset_statements(self.dims)
+                .into_iter()
+                .chain(kept_vectors::drop_stash_statements())
+                .collect(),
+        };
+        let statements = vector_statements.into_iter().chain(
+            DERIVED_TABLES
+                .iter()
+                .filter(|(_, clear)| adopting || *clear == Clear::Always)
+                .map(|(table, _)| format!("DELETE FROM {table}")),
+        );
         let mut tx = self.backend.begin().await?;
         let cleared = async {
             for sql in statements {
