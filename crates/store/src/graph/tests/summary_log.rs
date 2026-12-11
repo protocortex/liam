@@ -502,3 +502,38 @@ async fn a_failed_void_after_a_failed_summary_write_poisons_the_log_until_reopen
     assert_eq!(events(&appended).len(), 1);
     assert_eq!(count(&g, "summaries").await, 0);
 }
+
+#[tokio::test]
+async fn a_summary_without_a_vector_is_logged_and_leaves_no_embedding_row() {
+    // Arrange
+    let env = Env::new();
+    let (g, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+
+    // Act
+    let outcome = g
+        .put_summary(
+            new_summary("bare"),
+            &children(&["a", "b"]),
+            &sources(),
+            None,
+            &[],
+            RUN,
+        )
+        .await
+        .unwrap();
+
+    // Assert
+    let PutOutcome::Inserted(id) = outcome else {
+        panic!("expected a new summary, got {outcome:?}");
+    };
+    let records = env.records().await;
+    let [record] = records.as_slice() else {
+        panic!("expected one record, got {}", records.len());
+    };
+    let LogPayload::DerivedArtifact(artifact) = &record.event.payload else {
+        panic!("expected an artifact, got {:?}", record.event.payload);
+    };
+    assert_eq!(artifact.artifact_id, id);
+    assert_eq!(count(&g, "summaries").await, 1);
+    assert_eq!(count(&g, "summary_embeddings").await, 0);
+}
