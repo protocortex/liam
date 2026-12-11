@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use liam_model::{Embedder, TextKind};
+use liam_model::{Embedder, ModelError, TextKind};
 use liam_store::{
     ApplyOutcome, DefaultGraph, EventRole, LineageKey, Millis, NodeId, OriginClaim, OriginVerdict,
     Tier, TierMove,
@@ -21,6 +21,10 @@ use crate::system_ram::FreeRam;
 /// cannot push the host into swap.
 const EMBED_FREE_RAM_FLOOR_MB: u64 = 512;
 
+/// Target of the line logged when promotions are skipped for lack of an
+/// embedder, so a caller can tell it from the pass's own summary.
+const NO_EMBEDDER_TARGET: &str = "tiering::no_embedder";
+
 /// What one application of a plan did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TierReport {
@@ -35,6 +39,8 @@ pub struct TierReport {
     pub skipped_stale: usize,
     /// Demotions refused because a vector had no signature.
     pub skipped_no_signature: usize,
+    /// Promotions left for a run that has an embedder, because none is configured.
+    pub skipped_no_embedder: usize,
     /// Moves that errored, and demotions that left a vector behind.
     pub failed: usize,
     pub deadline_hit: bool,
@@ -84,6 +90,7 @@ pub async fn apply_moves(plan: &TierPlan, deps: &ApplyDeps<'_>) -> TierReport {
         skipped_unverified = report.skipped_unverified,
         skipped_stale = report.skipped_stale,
         skipped_no_signature = report.skipped_no_signature,
+        skipped_no_embedder = report.skipped_no_embedder,
         failed = report.failed,
         deadline_hit = report.deadline_hit,
         "tier moves applied"
@@ -197,7 +204,7 @@ fn moved(report: &mut TierReport, item: &PlannedMove, to: Tier) {
 }
 
 async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut TierReport) {
-    for item in planned {
+    for (done, item) in planned.iter().enumerate() {
         if expired(deps) {
             report.deadline_hit = true;
             return;
@@ -206,6 +213,15 @@ async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut Tie
             Ok(vectors) => vectors,
             Err(Embedding::DeadlineHit) => {
                 report.deadline_hit = true;
+                return;
+            }
+            Err(Embedding::Absent) => {
+                report.skipped_no_embedder = planned.len() - done;
+                info!(
+                    target: NO_EMBEDDER_TARGET,
+                    skipped = report.skipped_no_embedder,
+                    "no embedder is configured, promotions that need a vector are left for later"
+                );
                 return;
             }
             Err(Embedding::MemoryLow(free_mb)) => {
@@ -243,6 +259,7 @@ async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut Tie
 }
 
 enum Embedding {
+    Absent,
     DeadlineHit,
     MemoryLow(u64),
     Failed(String),
@@ -280,6 +297,7 @@ async fn embed_missing(
         drop(permit);
         match embedded {
             Err(_) => return Err(Embedding::DeadlineHit),
+            Ok(Err(ModelError::Absent)) => return Err(Embedding::Absent),
             Ok(Err(error)) => return Err(Embedding::Failed(error.to_string())),
             Ok(Ok(vector)) => vectors.push((text.node_id, vector)),
         }
