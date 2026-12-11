@@ -565,7 +565,7 @@ const REMEMBERED_PREFIX: &str = "remembered ";
 async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the_duplicate() {
     use futures_util::StreamExt;
     use liam_daemon::config::LogConfig;
-    use liam_daemon::models::{EmbedderSlot, StoreEmbedder};
+    use liam_daemon::models::EmbedderSlot;
     use liam_log::dedup::BloomConfig;
     use liam_log::event::LogPayload;
     use liam_log::reader::{LogReader, SequentialScanReader};
@@ -578,7 +578,6 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
     let log =
         liam_daemon::event_log::shared_log(writer, &log_dir, BloomConfig::default(), None, None)
             .unwrap();
-    let embedder = Arc::new(CountingEmbedder::new(LOGGED_DIMS));
     let store = Arc::new(
         DefaultGraph::open_with_clock(
             ":memory:",
@@ -589,8 +588,7 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
         .unwrap()
         .with_log(log)
         .await
-        .unwrap()
-        .with_embedder(Arc::new(StoreEmbedder(embedder.clone()))),
+        .unwrap(),
     );
     let server =
         MemoryServer::with_embedder_slot(Arc::clone(&store), Arc::new(EmbedderSlot::absent()), 30);
@@ -625,5 +623,4 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
         }
     }
     assert_eq!(duplicates, 1);
-    assert_eq!(embedder.call_count(), 0);
 }

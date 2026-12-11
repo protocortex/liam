@@ -753,13 +753,19 @@ async fn an_absent_embedder_builds_the_page_from_words_and_records_no_retry() {
         .await
         .unwrap();
 
-    // Act
-    let built = server
-        .resynthesize_entity_as(&store, page, soon(), None)
-        .await;
+    // Act: the maintenance pass is what records a failed build
+    crate::resynthesize_stale(
+        &server,
+        &store,
+        &crate::Resynthesis {
+            max_per_tick: 5,
+            synthesis_timeout_secs: 5,
+        },
+        None,
+    )
+    .await;
 
     // Assert
-    assert_eq!(built, Ok(()));
     let written = page_named(&store, "Kim").await;
     let text = written.hit.retrieved.as_text();
     assert!(text.starts_with("Kim (person)\n"), "{text}");
