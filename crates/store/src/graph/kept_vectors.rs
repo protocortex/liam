@@ -117,9 +117,9 @@ impl<B: Backend> Graph<B> {
         ];
         for sql in widths {
             if let Some(row) = self.backend.query(&sql, &[]).await?.first() {
-                let width = row.get_i64(0)? as usize;
-                if width != self.dims {
-                    return Ok(Some(width));
+                let width = row.get_i64(0)?;
+                if usize::try_from(width) != Ok(self.dims) {
+                    return Ok(Some(usize::try_from(width).unwrap_or(0)));
                 }
             }
         }
