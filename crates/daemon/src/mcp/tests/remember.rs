@@ -556,3 +556,74 @@ async fn a_second_producer_stamp_is_refused_and_the_first_stays() {
     // Assert
     assert_eq!(server.producer(), "agent-a");
 }
+
+const LOGGED_DIMS: usize = 8;
+const LOGGED_CLOCK_MS: i64 = 1_000;
+const REMEMBERED_PREFIX: &str = "remembered ";
+
+#[tokio::test]
+async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the_duplicate() {
+    use futures_util::StreamExt;
+    use liam_daemon::config::LogConfig;
+    use liam_daemon::models::{EmbedderSlot, StoreEmbedder};
+    use liam_log::dedup::BloomConfig;
+    use liam_log::event::LogPayload;
+    use liam_log::reader::{LogReader, SequentialScanReader};
+    use liam_store::BEGINNING;
+
+    // Arrange: provider none, so the slot is absent, over a logged store
+    let dir = tempfile::tempdir().unwrap();
+    let log_dir = dir.path().join("events");
+    let writer = liam_daemon::event_log::open_writer(&log_dir, LogConfig::default().wal()).unwrap();
+    let log =
+        liam_daemon::event_log::shared_log(writer, &log_dir, BloomConfig::default(), None, None)
+            .unwrap();
+    let embedder = Arc::new(CountingEmbedder::new(LOGGED_DIMS));
+    let store = Arc::new(
+        DefaultGraph::open_with_clock(
+            ":memory:",
+            GraphConfig::new(LOGGED_DIMS),
+            Arc::new(FixedClock::new(Millis(LOGGED_CLOCK_MS))),
+        )
+        .await
+        .unwrap()
+        .with_log(log)
+        .await
+        .unwrap()
+        .with_embedder(Arc::new(StoreEmbedder(embedder.clone()))),
+    );
+    let server =
+        MemoryServer::with_embedder_slot(Arc::clone(&store), Arc::new(EmbedderSlot::absent()), 30);
+
+    // Act
+    let first = server
+        .remember(Parameters(remember_args("the sky is blue")))
+        .await;
+    let second = server
+        .remember(Parameters(remember_args("the sky is blue")))
+        .await;
+
+    // Assert
+    let first_id = first.strip_prefix(REMEMBERED_PREFIX).expect(&first);
+    assert_eq!(second, format!("{REMEMBERED_PREFIX}{first_id}"));
+    let live = store
+        .changes_since(BEGINNING)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|change| !change.closed)
+        .count();
+    assert_eq!(live, 1);
+    let mut records = SequentialScanReader::local(&log_dir).unwrap().scan(None);
+    let mut duplicates = 0;
+    while let Some(record) = records.next().await {
+        if matches!(
+            record.unwrap().event.payload,
+            LogPayload::DuplicateOf { .. }
+        ) {
+            duplicates += 1;
+        }
+    }
+    assert_eq!(duplicates, 1);
+    assert_eq!(embedder.call_count(), 0);
+}
