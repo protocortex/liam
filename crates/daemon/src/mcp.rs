@@ -69,8 +69,8 @@ use self::reply::ToolReply;
 use self::summaries::SummariesArgs;
 use crate::clusters::{narrow_groups, render_clusters, CLUSTERS_BUDGET_CHARS};
 use crate::config::{
-    resolve_vocabulary, AdminConfig, ExtractionConfig, DEFAULT_MAX_BASIS_IDS_RENDERED,
-    DEFAULT_MIN_SUMMARY_SIMILARITY, DEFAULT_RECALL_TIMEOUT_SECS,
+    resolve_vocabulary, AdminConfig, ExtractionConfig, TieringConfig,
+    DEFAULT_MAX_BASIS_IDS_RENDERED, DEFAULT_MIN_SUMMARY_SIMILARITY, DEFAULT_RECALL_TIMEOUT_SECS,
 };
 use crate::consolidation_job::ConsolidationJob;
 use crate::degraded::Degraded;
@@ -622,6 +622,15 @@ impl MemoryServer {
     pub(crate) fn with_feedback(mut self, per_hour: u32, max_issued: usize) -> Self {
         self.feedback = Some(Feedback::new(per_hour, max_issued));
         self
+    }
+
+    /// Accepts verdicts with the throttle and bound the tiering keys set,
+    /// whether or not tiering is on.
+    pub(crate) fn with_feedback_from(self, tiering: &TieringConfig) -> Self {
+        self.with_feedback(
+            tiering.feedback_per_producer_per_hour,
+            tiering.max_tracked_items,
+        )
     }
 
     /// Lets the producers `admin` lists call `delete` and `consolidate`.

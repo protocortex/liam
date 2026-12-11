@@ -354,11 +354,9 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         .tiering
         .enabled
         .then(|| Arc::new(UsageRecorder::new(config.tiering.max_tracked_items)));
+    let server = server.with_feedback_from(&config.tiering);
     let server = match &usage {
-        Some(recorder) => server.with_usage_recorder(recorder.clone()).with_feedback(
-            config.tiering.feedback_per_producer_per_hour,
-            config.tiering.max_tracked_items,
-        ),
+        Some(recorder) => server.with_usage_recorder(recorder.clone()),
         None => server,
     };
     let metrics = config.metrics.enabled.then(|| {
