@@ -82,15 +82,14 @@ impl<B: Backend> Graph<B> {
     /// The statements the reset runs first to stash the vectors, or `None` when
     /// the backend cannot keep them and the rebuild has to re-embed.
     pub(super) fn keep_statements(&self) -> Option<Vec<String>> {
-        let mut statements = self.backend.vector_keep_statements();
-        if statements.is_empty() {
+        let keep = self.backend.vector_keep_statements();
+        if keep.is_empty() {
             return None;
         }
-        // The backend's last statement empties its vector table, so the quant
-        // and summary copies go in before it, while their sources still exist.
-        let tail = statements.split_off(statements.len() - 1);
-        statements.extend(stash_statements());
-        statements.extend(tail);
+        // The quant and summary copies read tables the backend's statements
+        // leave alone, so they can go first whatever order those come in.
+        let mut statements = Vec::from(stash_statements());
+        statements.extend(keep);
         Some(statements)
     }
 
