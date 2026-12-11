@@ -14,7 +14,7 @@ documented in the pages linked here:
 | `clusters` | Lists memory clusters, largest first. | [Reading modes and provenance](../concepts/reading-modes.md) |
 | `summaries` | Lists or shows the summaries LIAM wrote. | [Summaries](../concepts/summaries.md) |
 | `facts` | Lists the facts held about a subject. | [Reading facts](../concepts/extraction.md#reading-facts-the-facts-tool) |
-| `feedback` | Says whether a `recall` result was right. | [Tiering](../concepts/tiering.md) |
+| `feedback` | Says whether a `recall` result was right. Works with tiering off; the tiering throttle keys still apply. | [Tiering](../concepts/tiering.md) |
 | `relate` | Links two memories by handle. | below |
 | `metrics` | Shows LIAM's own metrics and active alerts. | [Metrics and alerts](../operations/metrics-and-alerts.md) |
 | `delete` | Previews what a deletion would destroy. Admin only. | [Deleting a subject](../operations/deleting-a-subject.md) |

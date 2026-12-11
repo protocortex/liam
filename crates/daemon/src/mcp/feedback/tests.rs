@@ -8,6 +8,7 @@ use liam_store::{CountedFeedback, DefaultGraph, FixedClock, Millis, NewNode, Nod
 use rmcp::handler::server::wrapper::Parameters;
 
 use super::*;
+use crate::config::TieringConfig;
 use crate::mcp::RecallArgs;
 use crate::tiering::test_support::logged_store;
 
@@ -15,6 +16,7 @@ const DIMS: usize = 8;
 const START: Millis = Millis(10 * 86_400_000);
 const PER_HOUR: u32 = 100;
 const MAX_ISSUED: usize = 100;
+const PER_HOUR_SMALL: u32 = 2;
 const WINDOW_DAYS: i64 = 30;
 
 struct Fixture {
@@ -38,6 +40,19 @@ async fn fixture(per_hour: Option<u32>) -> Fixture {
         clock,
         _dir: dir,
     }
+}
+
+/// A server wired from the tiering keys, with tiering itself off.
+async fn fixture_with_tiering_off(per_hour: u32) -> Fixture {
+    let mut fixture = fixture(None).await;
+    let tiering = TieringConfig {
+        enabled: false,
+        feedback_per_producer_per_hour: per_hour,
+        max_tracked_items: MAX_ISSUED,
+        ..TieringConfig::default()
+    };
+    fixture.server = fixture.server.with_feedback_from(&tiering);
+    fixture
 }
 
 async fn give(server: &MemoryServer, args: FeedbackArgs) -> String {
@@ -474,4 +489,80 @@ fn every_feedback_refusal_tells_the_client_what_went_wrong() {
         // Assert
         assert!(text.contains(expected), "{text} should contain {expected}");
     }
+}
+
+#[tokio::test]
+async fn with_tiering_off_a_verdict_on_a_recalled_result_is_logged() {
+    // Arrange
+    let fixture = fixture_with_tiering_off(PER_HOUR).await;
+    fixture.server.set_producer("agent-a");
+    fixture
+        .store
+        .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
+        .await
+        .unwrap();
+    let handle = handle_in(&recall(&fixture.server, "wombat Pixel").await);
+
+    // Act
+    let out = give(&fixture.server, verdict(&handle, true)).await;
+
+    // Assert
+    assert_eq!(out, "feedback recorded");
+    assert_eq!(verdicts(&fixture.store).await.len(), 1);
+}
+
+#[tokio::test]
+async fn with_tiering_off_a_correct_verdict_moves_the_result_to_the_top() {
+    // Arrange
+    let fixture = fixture_with_tiering_off(PER_HOUR).await;
+    fixture
+        .store
+        .insert(NewNode::now("fact", "Mascot A", "a wombat named Pixel"))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .insert(NewNode::now("fact", "Mascot B", "a wombat named Pixel"))
+        .await
+        .unwrap();
+    let first = recall(&fixture.server, "wombat Pixel").await;
+    let heads: Vec<&str> = first.lines().filter(|l| l.starts_with('[')).collect();
+    let second_handle = heads[1]
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .and_then(|bracket| bracket.split(' ').nth(1))
+        .unwrap()
+        .to_string();
+    let runner_up = heads[1].to_string();
+
+    // Act
+    give(&fixture.server, verdict(&second_handle, true)).await;
+    let again = recall(&fixture.server, "wombat Pixel").await;
+
+    // Assert
+    let top = again.lines().find(|l| l.starts_with('[')).unwrap();
+    assert_eq!(top, runner_up);
+}
+
+#[tokio::test]
+async fn with_tiering_off_the_verdict_past_the_hourly_budget_is_refused() {
+    // Arrange
+    let fixture = fixture_with_tiering_off(PER_HOUR_SMALL).await;
+    fixture.server.set_producer("agent-a");
+    fixture
+        .store
+        .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
+        .await
+        .unwrap();
+    let handle = handle_in(&recall(&fixture.server, "wombat Pixel").await);
+
+    // Act
+    let mut last = String::new();
+    for _ in 0..=PER_HOUR_SMALL {
+        last = give(&fixture.server, verdict(&handle, true)).await;
+    }
+
+    // Assert
+    assert!(last.contains("agent-a has used its verdicts"), "{last}");
 }

@@ -54,8 +54,12 @@ handle `recall` printed for it. A handle works on the connection that was given 
 may give `feedback_per_producer_per_hour` verdicts an hour, counted in memory,
 so the limit starts over when the daemon restarts. Clients that do not name
 themselves share one producer, and so one budget. One producer's verdicts on
-one item count once a day. The tool answers that verdicts are not kept while
-tiering is off.
+one item count once a day.
+
+The tool works with tiering off too. Verdicts are kept, they feed the
+`[ranking] feedback_weight` bonus in recall, and the same
+`feedback_per_producer_per_hour` limit and `max_tracked_items` bound on
+remembered handles apply. Only hit counting needs tiering on.
 
 ## What is never demoted
 
