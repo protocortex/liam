@@ -27,11 +27,13 @@ IDLE_SECONDS_DEFAULT=60
 WAIT_SECONDS=120
 # The adaptive profile unloads the model after this many idle seconds.
 ADAPTIVE_IDLE_UNLOAD_SECS=5
-# The daemon log line that reports the model was unloaded. It must match the
-# text the daemon logs when the adaptive profile drops the embedder.
-UNLOAD_LOG_LINE="the embedder is unloaded"
+# The daemon log line that reports the idle model is dropped and its memory
+# handed back. It must match the text the daemon logs.
+UNLOAD_LOG_LINE="the idle embedder is unloaded"
 # The recall that loads the model before the idle unload is timed.
 ADAPTIVE_RECALL_QUERY="baseline"
+# How long the recall session stays open for the daemon to answer.
+ADAPTIVE_RECALL_SECONDS=5
 # macOS limits a Unix socket path to 104 bytes.
 SOCKET_PATH_MAX=104
 
@@ -230,7 +232,7 @@ on_signal() {
 write_daemon_config() {
   local home=$1 cache_dir=$2 profile=$3 profile_lines=""
   if [ "$profile" = adaptive ]; then
-    profile_lines="profile = \"adaptive\""$'\n'"idle_unload_secs = $ADAPTIVE_IDLE_UNLOAD_SECS"
+    profile_lines=$'\n'"profile = \"adaptive\""$'\n'"idle_unload_secs = $ADAPTIVE_IDLE_UNLOAD_SECS"
   fi
   mkdir -p "$home/data"
   head -c 32 /dev/urandom > "$home/master.key"
@@ -239,11 +241,10 @@ write_daemon_config() {
 database_path = "$home/data/liam.db"
 log_file = "$home/liamd.log"
 socket_path = "$daemon_sock"
-${profile_lines}
 
 [embedder]
 provider = "local"
-cache_dir = "$cache_dir"
+cache_dir = "$cache_dir"${profile_lines}
 
 [encryption]
 master_key = "file"
@@ -264,12 +265,21 @@ model_loaded() {
   fi
 }
 
-# Sends one recall so the adaptive daemon loads its model, then waits for the
-# daemon to log the unload that follows the idle period.
+# The MCP lines of one recall: open a session, then call the recall tool.
+recall_messages() {
+  printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"baseline","version":"0"}}}' \
+    '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"recall\",\"arguments\":{\"query\":\"$1\"}}}"
+}
+
+# Sends one recall through `liamd proxy` so the adaptive daemon loads its
+# model, then waits for the daemon to log the unload that follows the idle period.
 wait_for_unload() {
   local bin=$1 log=$2 tries=0
-  HOME="$daemon_home" "$bin" --config "$daemon_home/liam.toml" recall "$ADAPTIVE_RECALL_QUERY" \
-    >/dev/null 2>&1 || die "the adaptive recall failed"
+  { recall_messages "$ADAPTIVE_RECALL_QUERY"; nap "$ADAPTIVE_RECALL_SECONDS"; } |
+    HOME="$daemon_home" "$bin" --config "$daemon_home/liam.toml" proxy \
+      >/dev/null 2>&1 || die "the adaptive recall failed"
   until grep -q "$UNLOAD_LOG_LINE" "$log" 2>/dev/null; do
     tries=$((tries + 1))
     [ "$tries" -le "$WAIT_SECONDS" ] || die "liamd did not unload within ${WAIT_SECONDS}s"

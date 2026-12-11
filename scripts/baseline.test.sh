@@ -168,6 +168,38 @@ test_gate_parser_writes_toml() {
   [ "$actual" = "$expected" ] || fail "gate parser output differs: $actual"
 }
 
+test_adaptive_config_keeps_its_keys_under_the_embedder_table() {
+  local config="$tmp/adaptive.toml" embedder
+  (
+    source "$script"
+    # shellcheck disable=SC2034 # read by write_daemon_config
+    daemon_sock="$tmp/s.sock"
+    write_daemon_config "$tmp/home" "$tmp/cache" adaptive
+    cp "$tmp/home/liam.toml" "$config"
+  )
+  embedder="$(sed -n '/^\[embedder\]/,/^\[encryption\]/p' "$config")"
+  [[ "$embedder" == *'profile = "adaptive"'* ]] ||
+    fail "the adaptive profile must sit under [embedder]: $embedder"
+  [[ "$embedder" == *'idle_unload_secs = '* ]] ||
+    fail "idle_unload_secs must sit under [embedder]: $embedder"
+  [ "$(grep -c 'profile = ' "$config")" = 1 ] || fail "profile must be written once"
+}
+
+test_the_unload_line_is_the_one_the_daemon_logs() {
+  local line
+  line="$(source "$script"; echo "$UNLOAD_LOG_LINE")"
+  grep -qF "\"$line\"" "$here/../crates/daemon/src/models/on_demand.rs" ||
+    fail "the daemon never logs the unload line: $line"
+}
+
+test_the_recall_is_an_mcp_tool_call() {
+  local lines
+  lines="$(source "$script"; recall_messages baseline)"
+  [[ "$lines" == *'"method":"initialize"'* ]] || fail "the recall must open a session: $lines"
+  [[ "$lines" == *'"method":"tools/call"'* && "$lines" == *'"name":"recall"'* ]] ||
+    fail "the recall must call the recall tool: $lines"
+}
+
 test_missing_baseline_line_names_the_key() {
   local canned error
   canned=$'BASELINE recall_at_10=0.9714\nBASELINE ndcg_at_10=0.8192\nBASELINE page_size=4096\n'
@@ -249,6 +281,9 @@ test_unknown_profile_exits_2_with_a_message
 test_adaptive_profile_is_accepted
 test_failing_gate_still_writes_the_output
 test_gate_parser_writes_toml
+test_adaptive_config_keeps_its_keys_under_the_embedder_table
+test_the_unload_line_is_the_one_the_daemon_logs
+test_the_recall_is_an_mcp_tool_call
 test_missing_baseline_line_names_the_key
 test_real_report_parser_writes_toml
 test_bench_report_parser_writes_toml
