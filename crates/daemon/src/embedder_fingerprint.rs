@@ -174,7 +174,17 @@ pub fn verify_configured(
     if config.embedder.provider != NONE_PROVIDER {
         return verify(database_path, &current);
     }
-    let fresh = recorded(database_path)?.is_none() && !holds_data(database_path)?;
+    let recorded = recorded(database_path)?;
+    if recorded
+        .as_ref()
+        .is_some_and(|r| r.provider == MOCK_PROVIDER)
+    {
+        tracing::info!(
+            "the store was built with the test embedder, its vectors are not served under \
+             provider none"
+        );
+    }
+    let fresh = recorded.is_none() && !holds_data(database_path)?;
     Ok(fresh.then(|| pending(database_path, &current)))
 }
 

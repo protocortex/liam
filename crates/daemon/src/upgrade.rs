@@ -3,6 +3,7 @@
 //! none of them for real: the store lock, free disk space and the prompt. The
 //! daemon is stopped and started through `ServiceManager`.
 
+mod config_pin;
 pub mod release;
 pub mod swap;
 mod system;
