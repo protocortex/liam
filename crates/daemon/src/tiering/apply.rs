@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use liam_model::{Embedder, TextKind};
+use liam_model::{Embedder, ModelError, TextKind};
 use liam_store::{
     ApplyOutcome, DefaultGraph, EventRole, LineageKey, Millis, NodeId, OriginClaim, OriginVerdict,
     Tier, TierMove,
@@ -21,6 +21,10 @@ use crate::system_ram::FreeRam;
 /// cannot push the host into swap.
 const EMBED_FREE_RAM_FLOOR_MB: u64 = 512;
 
+/// Target of the line logged when promotions are skipped for lack of an
+/// embedder, so a caller can tell it from the pass's own summary.
+const NO_EMBEDDER_TARGET: &str = concat!(module_path!(), "::no_embedder");
+
 /// What one application of a plan did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TierReport {
@@ -35,6 +39,8 @@ pub struct TierReport {
     pub skipped_stale: usize,
     /// Demotions refused because a vector had no signature.
     pub skipped_no_signature: usize,
+    /// Promotions left for a run that has an embedder, because none is configured.
+    pub skipped_no_embedder: usize,
     /// Moves that errored, and demotions that left a vector behind.
     pub failed: usize,
     pub deadline_hit: bool,
@@ -84,6 +90,7 @@ pub async fn apply_moves(plan: &TierPlan, deps: &ApplyDeps<'_>) -> TierReport {
         skipped_unverified = report.skipped_unverified,
         skipped_stale = report.skipped_stale,
         skipped_no_signature = report.skipped_no_signature,
+        skipped_no_embedder = report.skipped_no_embedder,
         failed = report.failed,
         deadline_hit = report.deadline_hit,
         "tier moves applied"
@@ -197,21 +204,27 @@ fn moved(report: &mut TierReport, item: &PlannedMove, to: Tier) {
 }
 
 async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut TierReport) {
+    let mut embedder_absent = false;
     for item in planned {
         if expired(deps) {
             report.deadline_hit = true;
-            return;
+            break;
         }
-        let vectors = match embed_missing(item, deps).await {
+        let vectors = match embed_missing(item, deps, embedder_absent).await {
             Ok(vectors) => vectors,
             Err(Embedding::DeadlineHit) => {
                 report.deadline_hit = true;
-                return;
+                break;
+            }
+            Err(Embedding::Absent) => {
+                embedder_absent = true;
+                report.skipped_no_embedder += 1;
+                continue;
             }
             Err(Embedding::MemoryLow(free_mb)) => {
                 warn!(free_mb, "memory is low, no more promotions are made");
                 report.failed += 1;
-                return;
+                break;
             }
             Err(Embedding::Failed(reason)) => {
                 error!(%reason, "a promotion could not be embedded and is left for the next run");
@@ -240,9 +253,17 @@ async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut Tie
             }
         }
     }
+    if report.skipped_no_embedder > 0 {
+        info!(
+            target: NO_EMBEDDER_TARGET,
+            skipped = report.skipped_no_embedder,
+            "no embedder is configured, promotions that need a vector are left for later"
+        );
+    }
 }
 
 enum Embedding {
+    Absent,
     DeadlineHit,
     MemoryLow(u64),
     Failed(String),
@@ -253,6 +274,7 @@ enum Embedding {
 async fn embed_missing(
     item: &PlannedMove,
     deps: &ApplyDeps<'_>,
+    embedder_absent: bool,
 ) -> Result<Vec<(NodeId, Vec<f32>)>, Embedding> {
     let texts = deps
         .store
@@ -264,6 +286,9 @@ async fn embed_missing(
         .into_iter()
         .filter(|text| !text.has_vector && !text.content.trim().is_empty())
     {
+        if embedder_absent {
+            return Err(Embedding::Absent);
+        }
         let free_mb = deps.free_ram.free_mb();
         if free_mb < EMBED_FREE_RAM_FLOOR_MB {
             return Err(Embedding::MemoryLow(free_mb));
@@ -280,6 +305,7 @@ async fn embed_missing(
         drop(permit);
         match embedded {
             Err(_) => return Err(Embedding::DeadlineHit),
+            Ok(Err(ModelError::Absent)) => return Err(Embedding::Absent),
             Ok(Err(error)) => return Err(Embedding::Failed(error.to_string())),
             Ok(Ok(vector)) => vectors.push((text.node_id, vector)),
         }

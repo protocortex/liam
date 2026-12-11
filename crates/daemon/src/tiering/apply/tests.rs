@@ -4,11 +4,13 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use liam_model::{Embedder, TextKind};
+use liam_model::{Embedder, ModelError, TextKind};
 use liam_store::{DefaultGraph, FixedClock, LineageKey, Millis, NewNode, NodeId, OriginVerdict};
 use tokio::sync::Semaphore;
+use tracing::Level;
 
 use super::*;
+use crate::test_events::count_events;
 use crate::tiering::planner::MoveReason;
 use crate::tiering::test_support::{
     logged_store, signed, CountingEmbedder, FailOnNthEmbedder, FixedRam, ScriptedEmbedder,
@@ -462,4 +464,127 @@ async fn an_empty_plan_calls_nothing() {
     );
     assert_eq!(fixture.verifier.calls(), 0);
     assert_eq!(embedder.calls(), 0);
+}
+
+/// The embedder of a store whose provider is none.
+struct AbsentEmbedder;
+
+#[async_trait::async_trait]
+impl Embedder for AbsentEmbedder {
+    fn dims(&self) -> usize {
+        DIMS
+    }
+
+    async fn embed(&self, _text: &str, _kind: TextKind) -> liam_model::Result<Vec<f32>> {
+        Err(ModelError::Absent)
+    }
+}
+
+#[tokio::test]
+async fn promotions_that_need_vectors_are_skipped_quietly_when_no_embedder_is_configured() {
+    // Arrange
+    let fixture = fixture().await;
+    let (_, first) = add(&fixture.store, "a", 0b01).await;
+    let (_, second) = add(&fixture.store, "b", 0b10).await;
+    demoted(&fixture.store, &first).await;
+    demoted(&fixture.store, &second).await;
+    let embedder = CountingEmbedder::new(AbsentEmbedder);
+    let moves = plan(
+        vec![planned(&first, Tier::Hot), planned(&second, Tier::Hot)],
+        vec![],
+    );
+    let (events, _guard) = count_events(NO_EMBEDDER_TARGET);
+
+    // Act
+    let report = apply_moves(&moves, &deps(&fixture, &embedder, far())).await;
+
+    // Assert
+    assert_eq!(report.promoted, 0);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.skipped_no_embedder, 2);
+    assert!(!report.partial());
+    assert_eq!(
+        embedder.kinds().len(),
+        1,
+        "the embedder is called once, then the rest are skipped"
+    );
+    assert_eq!(fixture.store.tier_of(&first).await.unwrap(), Tier::Cold);
+    assert_eq!(events.at(Level::INFO), 1);
+    assert_eq!(events.at(Level::WARN), 0);
+    assert_eq!(events.at(Level::ERROR), 0);
+}
+
+#[tokio::test]
+async fn a_promotion_whose_texts_all_have_vectors_applies_without_an_embedder() {
+    // Arrange
+    let fixture = fixture().await;
+    let (_, lineage) = add(&fixture.store, "a", 0b01).await;
+    // A demotion dated before the write leaves the node's vector in place.
+    let earlier = TierMove {
+        lineage_key: lineage.clone(),
+        to: Tier::Cold,
+        run_id: "earlier".to_string(),
+        reason: "test".to_string(),
+        changed_at: Millis(START.0 - 1),
+        residency_until: None,
+    };
+    fixture
+        .store
+        .demote_lineage(&earlier, "consolidation:earlier")
+        .await
+        .unwrap();
+    assert!(holds_vector(&fixture.store, &lineage).await, "precondition");
+    let embedder = CountingEmbedder::new(AbsentEmbedder);
+    let moves = plan(vec![planned(&lineage, Tier::Hot)], vec![]);
+
+    // Act
+    let report = apply_moves(&moves, &deps(&fixture, &embedder, far())).await;
+
+    // Assert
+    assert_eq!(report.promoted, 1);
+    assert_eq!(report.failed, 0);
+    assert!(embedder.kinds().is_empty());
+    assert_eq!(fixture.store.tier_of(&lineage).await.unwrap(), Tier::Hot);
+}
+
+#[tokio::test]
+async fn a_lineage_needing_a_vector_does_not_block_a_later_one_that_has_all_its_vectors() {
+    // Arrange: the first planned lineage needs an embedding, the second does not
+    let fixture = fixture().await;
+    let (_, needy) = add(&fixture.store, "a", 0b01).await;
+    demoted(&fixture.store, &needy).await;
+    let (_, stored) = add(&fixture.store, "b", 0b10).await;
+    let earlier = TierMove {
+        lineage_key: stored.clone(),
+        to: Tier::Cold,
+        run_id: "earlier".to_string(),
+        reason: "test".to_string(),
+        changed_at: Millis(START.0 - 1),
+        residency_until: None,
+    };
+    fixture
+        .store
+        .demote_lineage(&earlier, "consolidation:earlier")
+        .await
+        .unwrap();
+    assert!(holds_vector(&fixture.store, &stored).await, "precondition");
+    let embedder = CountingEmbedder::new(AbsentEmbedder);
+    let moves = plan(
+        vec![planned(&needy, Tier::Hot), planned(&stored, Tier::Hot)],
+        vec![],
+    );
+    let (events, _guard) = count_events(NO_EMBEDDER_TARGET);
+
+    // Act
+    let report = apply_moves(&moves, &deps(&fixture, &embedder, far())).await;
+
+    // Assert
+    assert_eq!(report.promoted, 1);
+    assert_eq!(report.skipped_no_embedder, 1);
+    assert_eq!(report.failed, 0);
+    assert!(!report.partial());
+    assert_eq!(embedder.kinds().len(), 1);
+    assert_eq!(fixture.store.tier_of(&needy).await.unwrap(), Tier::Cold);
+    assert_eq!(fixture.store.tier_of(&stored).await.unwrap(), Tier::Hot);
+    assert_eq!(events.at(Level::INFO), 1);
 }

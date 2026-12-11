@@ -24,6 +24,9 @@ mod shutdown;
 mod summary;
 mod system_ram;
 #[cfg(test)]
+#[path = "test_events.rs"]
+mod test_events;
+#[cfg(test)]
 mod test_logs;
 mod tiering;
 /// Grounding eval for remember/recall/relate; test-only, see the module docs to run each tier.

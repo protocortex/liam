@@ -11,11 +11,15 @@ use liam_log::dedup::BloomConfig;
 use liam_log::event::{LogEvent, LogPayload};
 use liam_log::wal::{SystemClock, WalConfig, WalError, WalWriter};
 use liam_log::{LogOffset, LogWriter};
+use liam_model::ModelError;
 use liam_store::{EmbedError, GraphConfig, NewNode, SharedLog, BEGINNING};
+use tracing::Level;
 
 use super::*;
 use crate::consolidation::hooks::{ExtractionHook, TierCtx, TierHook, TierReport};
 use crate::event_log;
+use crate::models::{LOCAL_PROVIDER, NONE_PROVIDER};
+use crate::test_events::count_events;
 
 pub(super) const DIMS: usize = 8;
 pub(super) const MARGIN: f64 = 0.02;
@@ -27,6 +31,8 @@ pub(super) const TOPICS: usize = 6;
 pub(super) const DUPLICATE: &str = "topic0 detail again";
 const MANY_NODES: usize = 520;
 const NEARLY_EXACT: f32 = 0.9999;
+const ABSENT_RUN_NODES: usize = 600;
+const DEDUP_TARGET: &str = "liam_daemon::consolidation::dedup";
 pub(super) const WAL: WalConfig = WalConfig {
     segment_max_bytes: 1 << 20,
     rotate_interval_secs: 3600,
@@ -946,6 +952,205 @@ async fn nodes_a_run_could_not_embed_are_deduplicated_once_the_embedder_is_loade
         !state(&shared).await.1.is_empty(),
         "the duplicate is linked"
     );
+}
+
+/// Counts every embed call, then answers like the embedder it wraps.
+struct CountingEmbedder {
+    inner: Arc<dyn ContentEmbedder>,
+    calls: AtomicUsize,
+}
+
+impl CountingEmbedder {
+    fn over(inner: Arc<dyn ContentEmbedder>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ContentEmbedder for CountingEmbedder {
+    async fn embed(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.embed(text).await
+    }
+}
+
+/// The embedder of a store whose provider is none.
+struct AbsentEmbedder;
+
+#[async_trait]
+impl ContentEmbedder for AbsentEmbedder {
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Err(Box::new(ModelError::Absent))
+    }
+}
+
+#[tokio::test]
+async fn an_absent_embedder_skips_dedup_with_one_info_line_and_one_embed_call() {
+    // Arrange: a run that moved the cursor, then many new nodes
+    let env = Env::new();
+    let shared = env.seeded().await;
+    env.consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+    let cursor_path = dedup_cursor::cursor_path_for(&env.database_path());
+    let cursor_before = dedup_cursor::load(&cursor_path).unwrap();
+    {
+        let store = shared.get().await.unwrap();
+        for i in 0..ABSENT_RUN_NODES {
+            store.insert(note(&format!("x{i}"))).await.unwrap();
+        }
+    }
+    let absent = CountingEmbedder::over(Arc::new(AbsentEmbedder));
+    let mut run = env.consolidator(maintenance(), honest());
+    run.parts.embedder = absent.clone();
+    let (events, _guard) = count_events(DEDUP_TARGET);
+
+    // Act
+    let manifest = run.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert!(cursor_before.is_some(), "the first run moved the cursor");
+    assert_eq!(manifest.outcome, Some(RunOutcome::Committed));
+    assert_eq!(absent.calls(), 1);
+    assert_eq!(dedup_cursor::load(&cursor_path).unwrap(), cursor_before);
+    assert_eq!(events.at(Level::INFO), 1);
+    assert_eq!(events.at(Level::WARN), 0);
+}
+
+#[tokio::test]
+async fn an_absent_embedder_leaves_the_resume_position_where_the_caller_passed_it() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    let store = shared.get().await.unwrap();
+    store.insert(note("x")).await.unwrap();
+    let after = Some(crate::consolidation::dedup::ScanPosition {
+        tx_from: Millis(0),
+        rowid: 0,
+    });
+
+    // Act
+    let report = crate::consolidation::dedup::merge_near_duplicates(
+        &store,
+        &AbsentEmbedder,
+        after,
+        ALL_LIVE,
+        THRESHOLD,
+        "consolidation:run-1",
+    )
+    .await
+    .unwrap();
+
+    // Assert
+    assert!(report.embedder_absent);
+    assert_eq!(report.resume_from, after);
+}
+
+#[tokio::test]
+async fn a_store_left_by_an_absent_run_is_deduplicated_by_a_working_embedder() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    let mut absent = env.consolidator(maintenance(), honest());
+    absent.parts.embedder = Arc::new(AbsentEmbedder);
+    absent.consolidate(&shared).await.unwrap();
+    let mut run = env.consolidator(maintenance(), honest());
+    run.parts.embedder = Arc::new(TopicEmbedder);
+
+    // Act
+    run.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert_eq!(state(&shared).await.1, duplicate_links());
+}
+
+const LOCAL_MODEL: &str = "snowflake-arctic-embed";
+
+fn fingerprint_of(provider: &str, model: &str) -> EmbedderFingerprint {
+    EmbedderFingerprint {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        dims: DIMS,
+        prompt_scheme: 1,
+    }
+}
+
+/// A consolidator that runs as `provider` would, with the embedder it would have.
+fn consolidator_under(
+    env: &Env,
+    fingerprint: EmbedderFingerprint,
+    embedder: Arc<dyn ContentEmbedder>,
+) -> Consolidator {
+    let mut run = env.consolidator(maintenance(), honest());
+    run.identity.embedder = fingerprint;
+    run.parts.embedder = embedder;
+    run
+}
+
+fn under_none(env: &Env) -> Consolidator {
+    consolidator_under(
+        env,
+        fingerprint_of(NONE_PROVIDER, ""),
+        Arc::new(AbsentEmbedder),
+    )
+}
+
+fn under_local(env: &Env) -> Consolidator {
+    consolidator_under(
+        env,
+        fingerprint_of(LOCAL_PROVIDER, LOCAL_MODEL),
+        Arc::new(TopicEmbedder),
+    )
+}
+
+async fn crash_after_extract(run: &mut Consolidator, shared: &SharedStore) {
+    run.crash_after = Some("extract");
+    assert!(run.consolidate(shared).await.is_err());
+}
+
+#[tokio::test]
+async fn a_run_that_crashed_under_none_resumes_and_commits_under_none() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    crash_after_extract(&mut under_none(&env), &shared).await;
+    drop(shared);
+    let reopened = env.open().await;
+    let crashed_run = env.manifest().run_id;
+
+    // Act
+    let resumed = under_none(&env).consolidate(&reopened).await.unwrap();
+
+    // Assert
+    assert_eq!(resumed.run_id, crashed_run);
+    assert_eq!(resumed.outcome, Some(RunOutcome::Committed));
+}
+
+#[tokio::test]
+async fn a_run_that_crashed_under_local_is_rolled_back_under_none_and_the_next_run_commits() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    crash_after_extract(&mut under_local(&env), &shared).await;
+    drop(shared);
+    let reopened = env.open().await;
+
+    // Act
+    let restarted = under_none(&env).consolidate(&reopened).await.unwrap();
+    let next = under_none(&env).consolidate(&reopened).await.unwrap();
+
+    // Assert
+    assert_eq!(restarted.outcome, Some(RunOutcome::RolledBack));
+    assert_eq!(next.outcome, Some(RunOutcome::Committed));
+    assert_ne!(next.run_id, restarted.run_id);
 }
 
 #[test]

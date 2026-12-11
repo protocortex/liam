@@ -39,6 +39,7 @@ pub mod embedder_fingerprint;
 pub mod encrypt_log;
 pub mod event_log;
 pub mod health;
+pub mod lexical;
 pub mod models;
 pub mod recall;
 pub mod receipt;
@@ -50,5 +51,7 @@ pub mod store_open;
 pub mod storelock;
 pub mod system_ram;
 pub mod telemetry;
+#[cfg(test)]
+mod test_events;
 pub mod uninstall;
 pub mod upgrade;

@@ -11,6 +11,11 @@ use liam_store::relation::NEAR_DUPLICATE_OF;
 use liam_store::{ContentEmbedder, DefaultGraph, Millis, NodeId, Query, BEGINNING};
 use serde::{Deserialize, Serialize};
 
+use crate::models::skips_quietly;
+
+/// The target of the dedup pass's log events, so a caller can log under it too.
+pub const LOG_TARGET: &str = module_path!();
+
 /// Most nodes one pass scans. The comparison is quadratic and each node costs
 /// an embedder call, so the rest wait for the next pass.
 const MAX_CANDIDATES: usize = 500;
@@ -85,6 +90,9 @@ pub struct MergeReport {
     pub candidates: usize,
     /// Nodes left out because the embedder failed on them.
     pub unembedded: usize,
+    /// The embedder is not configured, so the scan stopped and nothing was
+    /// compared.
+    pub embedder_absent: bool,
     /// Pairs now linked, including ones a log dedup found already linked.
     pub linked: usize,
     /// Pairs the store refused: a node is no longer live, or the edge differs.
@@ -161,6 +169,7 @@ struct Scan {
     positions: Vec<ScanPosition>,
     scanned: usize,
     unembedded: usize,
+    embedder_absent: bool,
     last: Option<ScanPosition>,
 }
 
@@ -185,6 +194,7 @@ async fn scan(
         positions: Vec::new(),
         scanned: changes.len(),
         unembedded: 0,
+        embedder_absent: false,
         last: changes.last().map(|c| ScanPosition {
             tx_from: c.tx_from,
             rowid: c.rowid,
@@ -210,6 +220,10 @@ async fn scan(
                     tx_from: change.tx_from,
                     rowid: change.rowid,
                 });
+            }
+            Err(reason) if skips_quietly(&reason) => {
+                out.embedder_absent = true;
+                break;
             }
             Err(reason) => {
                 tracing::warn!(node = node.id.as_str(), %reason, "dedup: skipping a node the embedder failed on");
@@ -319,9 +333,18 @@ pub async fn merge_near_duplicates(
         scanned: scan.scanned,
         candidates: scan.items.len(),
         unembedded: scan.unembedded,
-        resume_from: scan.last,
+        embedder_absent: scan.embedder_absent,
+        // An absent embedder compared nothing, so a caller that passes this back skips nothing.
+        resume_from: if scan.embedder_absent {
+            after
+        } else {
+            scan.last
+        },
         ..MergeReport::default()
     };
+    if report.embedder_absent {
+        return Ok(report);
+    }
 
     let batch: HashSet<&str> = scan.items.iter().map(|item| item.id.as_str()).collect();
     let index: HashMap<&str, usize> = scan
