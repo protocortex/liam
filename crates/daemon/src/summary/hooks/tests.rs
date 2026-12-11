@@ -562,8 +562,16 @@ async fn a_summary_of_an_older_writer_over_an_unchanged_cluster_is_rewritten() {
         .all(|s| s.prompt_version == extractive::WRITER_VERSION));
 }
 
-/// Above the similarity of different topics' memories and below that of their summaries.
-const LEVEL_TWO_LINK: f32 = 0.13;
+/// Words every memory has, so that the one sentence of a topic that its summary
+/// quotes shares them with the other topics' summaries. Each memory also has a
+/// sentence of words of its own, which dilutes the similarity of memories of
+/// different topics but is not quoted.
+const SHARED_WORDS: &str = "owners review backlog weekly status team report";
+const LEVEL_TWO_TOPICS: [&str; 3] = [
+    "deploy pipeline release staging",
+    "billing ledger invoice totals",
+    "support desk ticket queue",
+];
 
 const DEPLOY: [&str; 3] = [
     "The deploy pipeline builds the release container image for staging.",
@@ -758,25 +766,16 @@ async fn a_second_words_run_over_unchanged_memories_keeps_the_summaries() {
 async fn the_level_above_is_built_from_summary_text_under_words() {
     // Arrange
     let rig = Rig::new().await;
-    for (n, topic) in ["deploy pipeline", "billing ledger", "support desk"]
-        .iter()
-        .enumerate()
-    {
+    for (n, topic) in LEVEL_TWO_TOPICS.iter().enumerate() {
         for m in 0..GROUP_SIZE {
-            let text = format!("Notes {m}: {topic} owners review {topic} backlog.");
+            let filler: Vec<String> = (0..8).map(|i| format!("zq{n}x{m}x{i}")).collect();
+            let text = format!("{SHARED_WORDS} {topic}. {}.", filler.join(" "));
             rig.add_text(&text, n * GROUP_SIZE + m).await;
         }
     }
 
-    let config = SummaryConfig {
-        word_min_similarity: LEVEL_TWO_LINK,
-        ..enabled()
-    };
-
     // Act
-    let report = rig
-        .run_on(config, Arc::new(FixedEmbedder), SummaryBasis::Words)
-        .await;
+    let report = rig.run_words(Arc::new(FixedEmbedder)).await;
 
     // Assert
     assert_eq!(rig.live(1).await.len(), 3);
