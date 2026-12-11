@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use liam_model::MockEmbedder;
-use liam_store::{Millis, NewNode};
+use liam_store::{Backend, DefaultBackend, Millis, NewNode};
 
 use super::*;
 
@@ -79,7 +79,37 @@ impl Setup {
                 .await
                 .unwrap();
         }
+        store.reembed_missing().await.unwrap();
         self
+    }
+
+    /// Every stored vector as bytes, in node order.
+    async fn vector_dump(&self) -> String {
+        let backend = DefaultBackend::open(self.database().to_str().unwrap(), 1)
+            .await
+            .unwrap();
+        let rows = backend
+            .query(
+                "SELECT node_id, embedding FROM node_vectors ORDER BY node_id",
+                &[],
+            )
+            .await
+            .unwrap();
+        format!("{rows:?}")
+    }
+
+    /// A run with the embedder the configured provider builds, as the command does.
+    async fn run_as_configured(&self) -> anyhow::Result<(RunOutcome, String)> {
+        let mut out = Vec::new();
+        let outcome = run_offline(
+            &self.config,
+            &self.config_path(),
+            &self.database(),
+            models::build_embedder(&self.config)?,
+            &mut out,
+        )
+        .await?;
+        Ok((outcome, String::from_utf8(out).unwrap()))
     }
 
     async fn run(&self) -> anyhow::Result<(RunOutcome, String)> {
@@ -244,4 +274,45 @@ async fn a_run_is_refused_while_the_last_one_ended_restore_failed() {
     assert!(message.contains("remove"), "{message}");
     let after = RunManifest::load(&manifest_path_for(&setup.database())).unwrap();
     assert_eq!(after, Some(failed), "no new run replaced the record");
+}
+
+#[tokio::test]
+async fn a_store_seeded_with_mock_and_switched_to_none_commits_and_keeps_vectors_and_sidecar() {
+    // Arrange
+    let mut setup = Setup::new().seeded().await;
+    let sidecar = embedder_fingerprint::fingerprint_path_for(&setup.database());
+    let (vectors, recorded) = (setup.vector_dump().await, std::fs::read(&sidecar).unwrap());
+    assert_ne!(vectors, "[]", "the seed must have left vectors");
+    setup.config.embedder.provider = models::NONE_PROVIDER.to_string();
+
+    // Act
+    let (outcome, printed) = setup.run_as_configured().await.unwrap();
+
+    // Assert
+    assert_eq!(outcome, RunOutcome::Committed, "{printed}");
+    assert_eq!(setup.vector_dump().await, vectors);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), recorded);
+}
+
+#[tokio::test]
+async fn an_unfinished_run_under_none_is_resumed() {
+    // Arrange
+    let mut setup = Setup::new().seeded().await;
+    setup.config.embedder.provider = models::NONE_PROVIDER.to_string();
+    let unfinished = RunManifest::new(
+        "01HZZZZZZZZZZZZZZZZZZZZZZZ".to_owned(),
+        3,
+        identity(&setup.config).embedder,
+        Millis(1),
+    );
+    unfinished
+        .save(&manifest_path_for(&setup.database()))
+        .unwrap();
+
+    // Act
+    let (outcome, printed) = setup.run_as_configured().await.unwrap();
+
+    // Assert
+    assert_eq!(outcome, RunOutcome::Committed);
+    assert!(printed.contains(&unfinished.run_id), "{printed}");
 }

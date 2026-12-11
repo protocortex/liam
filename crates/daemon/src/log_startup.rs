@@ -468,7 +468,7 @@ mod tests {
 
     use liam_log::event::LogPayload;
     use liam_log::wal::MANIFEST_NAME;
-    use liam_store::{Error as StoreError, Millis, NewNode, NodeId, ReembedReport};
+    use liam_store::{Backend, Error as StoreError, Millis, NewNode, NodeId, ReembedReport};
 
     use crate::test_logs::{capture, captured};
 
@@ -1496,5 +1496,135 @@ mod tests {
         let failure = shutdown.failure().expect("the exit must be a failure");
         assert!(failure.to_string().contains("restart liamd"), "{failure}");
         assert!(captured().contains("ERROR"), "{}", captured());
+    }
+
+    async fn open_without_an_embedder(dir: &Path) -> DefaultGraph {
+        open_store_with_log(
+            &config_in(dir),
+            &database_in(dir),
+            &log_dir_in(dir),
+            None,
+            &Shutdown::default(),
+        )
+        .await
+        .expect("a store with no embedder must open")
+        .store
+    }
+
+    /// The stored vectors of `ids` as bytes, in node order.
+    async fn vector_rows(dir: &Path, ids: &[&NodeId]) -> String {
+        let listed: Vec<String> = ids.iter().map(|id| format!("'{}'", id.as_str())).collect();
+        let backend = liam_store::DefaultBackend::open(database_in(dir).to_str().unwrap(), 1)
+            .await
+            .unwrap();
+        let rows = backend
+            .query(
+            &format!(
+                "SELECT node_id, embedding FROM node_vectors WHERE node_id IN ({}) ORDER BY node_id",
+                listed.join(",")
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+        format!("{rows:?}")
+    }
+
+    #[tokio::test]
+    async fn a_log_ahead_of_a_deleted_database_is_caught_up_with_no_embedder_and_every_node_pends()
+    {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let first = start(dir.path()).await.expect("first start");
+        let mut ids = Vec::new();
+        for content in ["alpha", "beta", "gamma"] {
+            ids.push(
+                first
+                    .insert(NewNode::now("fact", "label", content))
+                    .await
+                    .unwrap(),
+            );
+        }
+        drop(first);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", database_in(dir.path()).display()));
+        }
+
+        // Act
+        let graph = open_without_an_embedder(dir.path()).await;
+
+        // Assert
+        for id in &ids {
+            assert!(has_node(&graph, id.as_str()).await);
+        }
+        let left = graph.reembed_missing().await.unwrap();
+        assert_eq!((left.failed, left.pending), (0, ids.len()));
+    }
+
+    #[tokio::test]
+    async fn a_store_embedded_then_opened_without_an_embedder_keeps_its_vectors_and_embeds_the_gap_later(
+    ) {
+        // Arrange: A and B embedded with the mock
+        let dir = tempfile::tempdir().unwrap();
+        let first = start(dir.path()).await.expect("first start");
+        let a = first
+            .insert(NewNode::now("fact", "label", "alpha"))
+            .await
+            .unwrap();
+        let b = first
+            .insert(NewNode::now("fact", "label", "beta"))
+            .await
+            .unwrap();
+        first.reembed_missing().await.unwrap();
+        drop(first);
+        let before = vector_rows(dir.path(), &[&a, &b]).await;
+        assert_ne!(before, "[]", "the mock must have embedded both");
+
+        // Act: reopened with no embedder, C is written
+        let none = open_without_an_embedder(dir.path()).await;
+        let c = none
+            .insert(NewNode::now("fact", "label", "gamma"))
+            .await
+            .unwrap();
+        drop(none);
+
+        // Assert: A and B are byte identical and C has no vector
+        assert_eq!(vector_rows(dir.path(), &[&a, &b]).await, before);
+        assert_eq!(vector_rows(dir.path(), &[&c]).await, "[]");
+
+        // Act: reopened with the mock
+        let mock = start(dir.path()).await.expect("restart with the mock");
+        drop(mock);
+
+        // Assert: C has a vector and A and B still match
+        assert_ne!(vector_rows(dir.path(), &[&c]).await, "[]");
+        assert_eq!(vector_rows(dir.path(), &[&a, &b]).await, before);
+    }
+
+    #[tokio::test]
+    async fn a_slot_filled_before_the_open_embeds_the_replayed_gap_during_it() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        drop(start(dir.path()).await.expect("first start"));
+        append_unapplied_node(&log_dir_in(dir.path()), "late-node", "from a crash");
+        let slot = Arc::new(liam_daemon::models::EmbedderSlot::filled(embedder()));
+        let filled: Arc<dyn Embedder> =
+            Arc::new(liam_daemon::models::SlotEmbedder::new(slot, DIMS));
+
+        // Act
+        let started = open_store_with_log(
+            &config_in(dir.path()),
+            &database_in(dir.path()),
+            &log_dir_in(dir.path()),
+            Some(filled),
+            &Shutdown::default(),
+        )
+        .await
+        .expect("open");
+
+        // Assert
+        assert!(has_node(&started.store, "late-node").await);
+        let left = started.store.reembed_missing().await.unwrap();
+        assert_eq!(left, ReembedReport::default());
     }
 }

@@ -26,7 +26,7 @@ use liam_log::wal::{WalConfig, MANIFEST_NAME, PARQUET_EXTENSION, SEGMENT_EXTENSI
 use liam_log::LogWriter;
 use liam_store::{
     ContentEmbedder, DefaultGraph, EmbedError, Error as StoreError, GraphConfig, MismatchSource,
-    RebuildMode, RebuildReport, SharedLog,
+    RebuildMode, RebuildReport, RebuildVectors, SharedLog,
 };
 
 use liam_daemon::config::{resolve_config_source, Config, MasterKeySource};
@@ -796,7 +796,8 @@ async fn rebuild(
 /// lock is ours before the log or the database is opened, and the embedder is
 /// built before the store deletes anything. A missing config, a path that is not
 /// a log and a log with no records are refused here because each would otherwise
-/// rebuild an empty or wrongly embedded store and report success.
+/// rebuild an empty or wrongly embedded store and report success. Under
+/// provider none no embedder is built and stored vectors are kept.
 async fn try_rebuild(
     args: &RebuildArgs,
     config: &Config,
@@ -820,12 +821,6 @@ async fn try_rebuild(
          lives elsewhere",
         log_dir.display()
     );
-    writeln!(
-        err,
-        "rebuilding {} with {}",
-        database.display(),
-        embedder_name(config)
-    )?;
     let _lock = StoreLock::acquire(&database)
         .context("liam rebuild needs the store to itself: stop liamd, then rerun")?;
     tracing::debug!("rebuild: store lock taken");
@@ -853,10 +848,22 @@ async fn rebuild_locked(
 ) -> anyhow::Result<()> {
     let database = rebuild_database(args, config)?;
     let log_dir = rebuild_log_dir(args, config, &database)?;
-    let embedder = Arc::new(FirstFailure::new(embedder_for(config).context(
-        "the embedder could not be built: fix the model setup or run `liam setup`, then \
-         rerun. Nothing was changed",
-    )?));
+    // Decided once: the report and the embedder build both follow it.
+    let model_free = config.embedder.provider == models::NONE_PROVIDER;
+    writeln!(
+        err,
+        "rebuilding {} with {}",
+        database.display(),
+        embedder_name(config, model_free)
+    )?;
+    let embedder = if model_free {
+        None
+    } else {
+        Some(Arc::new(FirstFailure::new(embedder_for(config).context(
+            "the embedder could not be built: fix the model setup or run `liam setup`, then \
+             rerun. Nothing was changed",
+        )?)))
+    };
     let writer = event_log::open_writer(&log_dir, REBUILD_WAL)?;
     // An empty log would rebuild an empty store and report success, which is
     // not what a lost database needs.
@@ -872,12 +879,24 @@ async fn rebuild_locked(
         &database,
         config.embedding_dims,
         log,
-        embedder.clone(),
+        embedder.clone().map(|e| e as Arc<dyn ContentEmbedder>),
         args.force,
         err,
     )
     .await?;
-    print_report(out, config_path, config, &database, &log_dir, &report)?;
+    print_report(
+        out,
+        config_path,
+        config,
+        model_free,
+        &database,
+        &log_dir,
+        &report,
+    )?;
+    let Some(embedder) = embedder else {
+        // No vector was made, so there is nothing to vouch for or to record.
+        return Ok(());
+    };
 
     let failed = report.replayed.reembedded.failed;
     anyhow::ensure!(
@@ -930,11 +949,17 @@ async fn replay_log(
     database: &Path,
     dims: usize,
     log: SharedLog,
-    embedder: Arc<dyn ContentEmbedder>,
+    embedder: Option<Arc<dyn ContentEmbedder>>,
     force: bool,
     err: &mut dyn Write,
 ) -> anyhow::Result<RebuildReport> {
-    let graph = open_graph(database, dims, &embedder).await?;
+    // Without an embedder the stored vectors are the only ones there will be.
+    let vectors = if embedder.is_some() {
+        RebuildVectors::Reembed
+    } else {
+        RebuildVectors::Keep
+    };
+    let graph = open_graph(database, dims, embedder.as_ref()).await?;
     let mode = if graph.projection_hash_multiset().await?.is_empty() {
         RebuildMode::RequireEmpty
     } else {
@@ -944,13 +969,16 @@ async fn replay_log(
     if mode != RebuildMode::RequireEmpty {
         writeln!(err, "{}", gc_warning(database))?;
     }
-    let rebuilt = match graph.rebuild_from_log(log.clone(), mode).await {
+    let rebuilt = match graph
+        .rebuild_from_log_with(log.clone(), mode, vectors)
+        .await
+    {
         Err(refusal) if force && is_forceable(&refusal) => {
             writeln!(err, "{}", force_warning(&refusal))?;
             // The refused store was consumed, so the replacing run opens its own.
-            open_graph(database, dims, &embedder)
+            open_graph(database, dims, embedder.as_ref())
                 .await?
-                .rebuild_from_log(log, RebuildMode::Replace)
+                .rebuild_from_log_with(log, RebuildMode::Replace, vectors)
                 .await
         }
         other => other,
@@ -965,7 +993,7 @@ async fn replay_log(
 async fn open_graph(
     database: &Path,
     dims: usize,
-    embedder: &Arc<dyn ContentEmbedder>,
+    embedder: Option<&Arc<dyn ContentEmbedder>>,
 ) -> anyhow::Result<DefaultGraph> {
     let graph = DefaultGraph::open(
         database
@@ -974,7 +1002,10 @@ async fn open_graph(
         GraphConfig::new(dims),
     )
     .await?;
-    Ok(graph.with_embedder(Arc::clone(embedder)))
+    Ok(match embedder {
+        Some(embedder) => graph.with_embedder(Arc::clone(embedder)),
+        None => graph,
+    })
 }
 
 /// Refusals made before anything was deleted, over rows only the database
@@ -1048,6 +1079,7 @@ fn print_report(
     out: &mut dyn Write,
     config_path: &Path,
     config: &Config,
+    model_free: bool,
     database: &Path,
     log_dir: &Path,
     report: &RebuildReport,
@@ -1067,21 +1099,31 @@ fn print_report(
         "events: {} applied, {} voided, {} quarantined",
         replayed.applied, replayed.skipped_voided, replayed.quarantined
     )?;
+    if model_free {
+        return writeln!(
+            out,
+            "embeddings: model-free, kept {} vectors, {} pending",
+            report.kept_vectors, embedded.pending
+        );
+    }
     writeln!(
         out,
         "embeddings: re-embedded {} nodes and summaries with {} at {} dimensions, {} failed, {} pending",
         embedded.re_embedded,
-        embedder_name(config),
+        embedder_name(config, model_free),
         config.embedding_dims,
         embedded.failed,
         embedded.pending
     )
 }
 
-/// What to call the configured embedder in a report. A mock has no model.
-fn embedder_name(config: &Config) -> &str {
+/// What to call the configured embedder in a report. A mock has no model, and
+/// under provider none no embedder is built and stored vectors are kept.
+fn embedder_name(config: &Config, model_free: bool) -> &str {
     if config.embedder.provider == models::MOCK_PROVIDER {
         "the mock embedder"
+    } else if model_free {
+        "no embedder (model-free)"
     } else {
         &config.embedder.model
     }
@@ -2645,8 +2687,8 @@ mod tests {
         local.embedder.provider = models::LOCAL_PROVIDER.to_string();
 
         // Act / Assert
-        assert_eq!(embedder_name(&local), liam_model::EMBEDDER_MODEL_ID);
-        assert_eq!(embedder_name(&config()), "the mock embedder");
+        assert_eq!(embedder_name(&local, false), liam_model::EMBEDDER_MODEL_ID);
+        assert_eq!(embedder_name(&config(), false), "the mock embedder");
     }
 
     #[tokio::test]
@@ -2831,6 +2873,119 @@ mod tests {
         assert_eq!(recorded_fingerprint(&database), before);
     }
 
+    /// A config for a model-free store.
+    fn none_config() -> Config {
+        let mut config = config();
+        config.embedder.provider = models::NONE_PROVIDER.to_string();
+        config
+    }
+
+    /// Every vector row as stored, in node order, for a byte level comparison.
+    async fn vector_dump(database: &Path) -> String {
+        let backend = DefaultBackend::open(database.to_str().unwrap(), 1)
+            .await
+            .expect("open the database");
+        let rows = backend
+            .query(
+                "SELECT node_id, embedding FROM node_vectors ORDER BY node_id",
+                &[],
+            )
+            .await
+            .unwrap();
+        format!("{rows:?}")
+    }
+
+    /// A rebuild under the none provider, whose embedder must never be built.
+    async fn run_model_free(dir: &Path, args: &RebuildArgs) -> (i32, String, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = rebuild(
+            args,
+            &none_config(),
+            &config_file(dir),
+            |_| -> anyhow::Result<Arc<dyn ContentEmbedder>> {
+                panic!("a model-free rebuild builds no embedder")
+            },
+            &mut out,
+            &mut err,
+        )
+        .await;
+        (
+            code,
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    }
+
+    /// A logged store whose nodes were embedded by a mock rebuild, which also
+    /// records the fingerprint.
+    async fn embedded_store(dir: &Path) -> (PathBuf, PathBuf) {
+        let (database, log_dir) = (dir.join("liam.db"), dir.join("wal"));
+        logged_store(&database, &log_dir).await;
+        let (code, _out, err) = run_rebuild(dir, &rebuild_of(&database, Some(&log_dir))).await;
+        assert_eq!(code, 0, "stderr: {err}");
+        (database, log_dir)
+    }
+
+    #[tokio::test]
+    async fn a_model_free_rebuild_builds_no_embedder_and_leaves_vectors_and_sidecar_alone() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (database, log_dir) = embedded_store(dir.path()).await;
+        let vectors = vector_dump(&database).await;
+        let sidecar = std::fs::read(embedder_fingerprint::fingerprint_path_for(&database)).unwrap();
+
+        // Act
+        let (code, out, err) =
+            run_model_free(dir.path(), &rebuild_of(&database, Some(&log_dir))).await;
+
+        // Assert
+        assert_eq!(code, 0, "stderr: {err}");
+        assert_eq!(vector_dump(&database).await, vectors);
+        assert_eq!(
+            std::fs::read(embedder_fingerprint::fingerprint_path_for(&database)).unwrap(),
+            sidecar
+        );
+        assert!(
+            out.contains("embeddings: model-free, kept 2 vectors, 0 pending"),
+            "{out}"
+        );
+        assert_lock_released(&database);
+    }
+
+    #[tokio::test]
+    async fn a_model_free_rebuild_with_force_removes_the_vector_of_an_unlogged_node() {
+        // Arrange: an unlogged node that has a vector of its own
+        let dir = tempfile::tempdir().unwrap();
+        let (database, log_dir) = embedded_store(dir.path()).await;
+        let vectors = vector_dump(&database).await;
+        let orphan = DefaultGraph::open(database.to_str().unwrap(), GraphConfig::new(DIMS))
+            .await
+            .unwrap()
+            .with_embedder(
+                models::build_embedder(&config())
+                    .map(|e| Arc::new(StoreEmbedder(e)))
+                    .unwrap(),
+            );
+        orphan
+            .insert(NewNode::now("fact", "label", "unlogged"))
+            .await
+            .unwrap();
+        orphan.reembed_missing().await.unwrap();
+        assert_ne!(vector_dump(&database).await, vectors);
+        drop(orphan);
+        let args = RebuildArgs {
+            force: true,
+            ..rebuild_of(&database, Some(&log_dir))
+        };
+
+        // Act
+        let (code, _out, err) = run_model_free(dir.path(), &args).await;
+
+        // Assert
+        assert_eq!(code, 0, "stderr: {err}");
+        assert_eq!(vector_dump(&database).await, vectors);
+    }
+
     #[tokio::test]
     async fn a_rebuild_to_another_dimension_resizes_the_vector_table() {
         // Arrange: a store embedded at 8 dimensions, rebuilt for 16
@@ -2988,7 +3143,7 @@ mod tests {
             &database,
             DIMS,
             empty,
-            store_embedder(&config()).unwrap(),
+            Some(store_embedder(&config()).unwrap()),
             true,
             &mut Vec::new(),
         )
