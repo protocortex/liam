@@ -4,8 +4,13 @@
 //! an oracle that reads the rows back with plain SQL and hashes them with the
 //! log crate, never against the store's own multiset method.
 
+use futures_util::StreamExt;
+use liam_log::dedup::{BloomConfig, HashBloom};
 use liam_log::event::{EdgeRow, LogEvent, LogPayload, NodeRow, TombstoneTable};
 use liam_log::hash::{edge_row_hash, node_row_hash};
+use liam_log::reader::{LogReader, LogStream, SequentialScanReader};
+use liam_log::wal::WalWriter;
+use liam_log::LogOffset;
 
 use super::support::{
     count, cursor, cursor_offset, edge, edge_write, event, fact, fact_at, has_node, node,
@@ -16,7 +21,7 @@ use super::*;
 use crate::error::MismatchSource;
 use crate::graph::logged_write::HeldLog;
 use crate::schema::{Clear, DERIVED_TABLES};
-use crate::types::{EpisodeEdge, EpisodeRef};
+use crate::types::{ChildKind, EpisodeEdge, EpisodeRef, EventRef, NewSummary, SummaryChild};
 use crate::DefaultBackend;
 
 const DIMS: usize = 8;
@@ -886,7 +891,10 @@ async fn reset_empties_every_derived_table_by_its_rule_and_keeps_the_log_id() {
 
         // Act
         let mut held = HeldLog::acquire(&live.log).await.unwrap();
-        live.graph.reset(&mut held, adopting).await.unwrap();
+        live.graph
+            .reset(&mut held, adopting, RebuildVectors::Reembed)
+            .await
+            .unwrap();
         drop(held);
 
         // Assert: each table is empty unless it is kept for the same log, the
@@ -1303,4 +1311,394 @@ async fn replace_fails_when_the_replay_alters_a_row_the_log_holds() {
 
     // Assert: one row replaced by another, so the counts agree
     assert_eq!(mismatch(&error), (MismatchSource::Log, [2, 2, 1, 1]));
+}
+
+// ---- keeping the vectors through a rebuild ----
+
+/// In the order `stash_tables` lists them.
+const STASH_TABLES: [&str; 3] = [
+    "rebuild_kept_quant",
+    "rebuild_kept_summaries",
+    "rebuild_kept_vectors",
+];
+const VECTOR_TABLES: [&str; 3] = ["node_vectors", "node_quant", "summary_embeddings"];
+const NARROWER_DIMS: usize = 4;
+const SUMMARY_SOURCES: [&str; 2] = ["event-1", "event-2"];
+
+/// A reader that shows a log's first `events` records to every scan and then
+/// ends the stream, so a replay over it stops short of the writer's head
+/// without any kill or timing.
+struct StopAfter {
+    inner: SequentialScanReader,
+    events: usize,
+}
+
+impl LogReader for StopAfter {
+    fn scan(&self, from: Option<LogOffset>) -> LogStream {
+        Box::pin(self.inner.scan(from).take(self.events))
+    }
+
+    fn scan_through(&self, from: Option<LogOffset>, through: LogOffset) -> LogStream {
+        Box::pin(self.inner.scan_through(from, through).take(self.events))
+    }
+}
+
+fn log_stopping_after(env: &Env, events: usize) -> SharedLog {
+    let writer = WalWriter::open_with_system_clock(&env.wal_dir(), ONE_SEGMENT).expect("open wal");
+    let inner = SequentialScanReader::local(&env.wal_dir()).expect("open reader");
+    super::support::shared(EventLog::new(
+        Box::new(writer),
+        Arc::new(StopAfter { inner, events }),
+        HashBloom::new(BloomConfig::default()),
+    ))
+}
+
+async fn open_over_log(env: &Env, db: &str, log: SharedLog) -> Opened {
+    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let (graph, log) = env
+        .open_over::<DefaultBackend>(log, db, Arc::clone(&clock))
+        .await;
+    Opened {
+        graph,
+        log,
+        clock,
+        embedder: None,
+    }
+}
+
+async fn rebuilt_with(
+    opened: Opened,
+    mode: RebuildMode,
+    vectors: RebuildVectors,
+) -> (Opened, RebuildReport) {
+    let log = Arc::clone(&opened.log);
+    let (graph, report) = opened
+        .graph
+        .rebuild_from_log_with(log, mode, vectors)
+        .await
+        .unwrap();
+    (Opened { graph, ..opened }, report)
+}
+
+/// Stores each of `contents` as a node with a vector of its own, in the order
+/// given, and returns their ids.
+async fn insert_embedded<B: Backend>(g: &Graph<B>, contents: &[&str]) -> Vec<NodeId> {
+    let mut ids = Vec::new();
+    for content in contents {
+        let vector = StubEmbedder::vector_for(DIMS, content);
+        ids.push(
+            g.insert(fact_at(content).with_embedding(vector))
+                .await
+                .unwrap(),
+        );
+    }
+    ids
+}
+
+/// The three vector tables in full, so equal values mean byte-identical rows.
+async fn vector_rows<B: Backend>(g: &Graph<B>) -> String {
+    let mut state = String::new();
+    for table in VECTOR_TABLES {
+        let rows = g
+            .backend
+            .query(&format!("SELECT * FROM {table} ORDER BY 1"), &[])
+            .await
+            .unwrap();
+        state.push_str(&format!("{table}: {rows:?}\n"));
+    }
+    state
+}
+
+async fn stash_tables<B: Backend>(g: &Graph<B>) -> Vec<String> {
+    let rows = g
+        .backend
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'rebuild_kept%'
+             ORDER BY name",
+            &[],
+        )
+        .await
+        .unwrap();
+    rows.iter().map(|row| row.get_string(0).unwrap()).collect()
+}
+
+fn indexed(g: &DefaultGraph) -> Vec<String> {
+    let mut ids: Vec<_> = g
+        .quant_index()
+        .snapshot()
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// A store of three nodes whose vectors an interrupted `Keep` rebuild stashed:
+/// the reader stopped after the first record, so the replay ended behind the
+/// log's head. Returns the node ids, and the store is closed.
+async fn interrupted_keep_rebuild(env: &Env) -> Vec<NodeId> {
+    let ids = {
+        let first = open_without_embedder(env, "live.db").await;
+        insert_embedded(&first.graph, &["alpha", "beta", "gamma"]).await
+    };
+    let stopped = open_over_log(env, "live.db", log_stopping_after(env, 1)).await;
+    let (stopped, report) = rebuilt_with(stopped, RebuildMode::Replace, RebuildVectors::Keep).await;
+    assert_eq!(report.kept_vectors, 0);
+    assert_eq!(count(&stopped.graph, "node_vectors").await, 0);
+    ids
+}
+
+#[tokio::test]
+async fn keep_restores_vectors_signatures_and_summary_embeddings_byte_for_byte() {
+    // Arrange
+    let env = Env::new();
+    let before = {
+        let first = open_without_embedder(&env, "live.db").await;
+        let ids = insert_embedded(&first.graph, &["alpha", "beta"]).await;
+        let children: Vec<_> = ids
+            .iter()
+            .map(|id| SummaryChild {
+                id: id.as_str().to_owned(),
+                kind: ChildKind::Node,
+            })
+            .collect();
+        let sources: Vec<_> = SUMMARY_SOURCES
+            .iter()
+            .map(|id| EventRef {
+                event_id: (*id).to_owned(),
+                synthetic: false,
+            })
+            .collect();
+        let summary = NewSummary {
+            level: 1,
+            scope: String::new(),
+            text: "a summary".to_owned(),
+            events_fed: 2,
+            valid_min: Millis(100),
+            valid_max: Millis(900),
+            model_id: "model-a".to_owned(),
+            prompt_version: "prompt-1".to_owned(),
+        };
+        let vector = StubEmbedder::vector_for(DIMS, "a summary");
+        first
+            .graph
+            .put_summary(
+                summary,
+                &children,
+                &sources,
+                &vector,
+                &[],
+                "consolidation:test",
+            )
+            .await
+            .unwrap();
+        vector_rows(&first.graph).await
+    };
+    let live = open_without_embedder(&env, "live.db").await;
+
+    // Act
+    let (live, report) = rebuilt_with(live, RebuildMode::ResetChecked, RebuildVectors::Keep).await;
+
+    // Assert
+    assert_eq!(vector_rows(&live.graph).await, before);
+    assert_eq!(report.kept_vectors, 2);
+    assert_eq!(report.replayed.reembedded.pending, 0);
+    assert_eq!(stash_tables(&live.graph).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn replace_with_keep_drops_the_vector_of_a_row_the_log_never_recorded() {
+    // Arrange
+    let env = Env::new();
+    let live = open_without_embedder(&env, "live.db").await;
+    let kept = insert_embedded(&live.graph, &["alpha"]).await;
+    insert_unlogged(&live.graph, "node-unlogged", "only the store knows").await;
+    let vector = StubEmbedder::vector_for(DIMS, "only the store knows");
+    live.graph
+        .backend
+        .vector_upsert("node-unlogged", &vector)
+        .await
+        .unwrap();
+
+    // Act
+    let (live, report) = rebuilt_with(live, RebuildMode::Replace, RebuildVectors::Keep).await;
+
+    // Assert
+    assert_eq!(report.kept_vectors, 1);
+    assert_eq!(count(&live.graph, "node_vectors").await, 1);
+    assert_eq!(
+        stored_vector(&live.graph, kept[0].as_str()).await,
+        StubEmbedder::vector_for(DIMS, "alpha")
+    );
+}
+
+#[tokio::test]
+async fn keep_drops_the_vector_of_a_node_whose_content_changed() {
+    // Arrange
+    let env = Env::new();
+    let live = open_without_embedder(&env, "live.db").await;
+    let ids = insert_embedded(&live.graph, &["alpha", "beta"]).await;
+    live.graph
+        .backend
+        .execute(
+            "UPDATE nodes SET content = 'edited' WHERE id = ?1",
+            &[ids[0].as_str().into()],
+        )
+        .await
+        .unwrap();
+
+    // Act
+    let (live, report) = rebuilt_with(live, RebuildMode::Replace, RebuildVectors::Keep).await;
+
+    // Assert: only the node whose content the log still agrees with keeps its vector
+    assert_eq!(report.kept_vectors, 1);
+    assert_eq!(report.replayed.reembedded.pending, 1);
+    assert_eq!(count(&live.graph, "node_vectors").await, 1);
+    assert_eq!(
+        stored_vector(&live.graph, ids[1].as_str()).await,
+        StubEmbedder::vector_for(DIMS, "beta")
+    );
+}
+
+#[tokio::test]
+async fn catch_up_to_the_head_restores_the_vectors_an_interrupted_rebuild_stashed() {
+    // Arrange
+    let env = Env::new();
+    let ids = interrupted_keep_rebuild(&env).await;
+    let reopened = open_without_embedder(&env, "live.db").await;
+    assert_eq!(stash_tables(&reopened.graph).await, STASH_TABLES);
+
+    // Act
+    reopened.graph.catch_up().await.unwrap();
+
+    // Assert
+    for (id, content) in ids.iter().zip(["alpha", "beta", "gamma"]) {
+        assert_eq!(
+            stored_vector(&reopened.graph, id.as_str()).await,
+            StubEmbedder::vector_for(DIMS, content)
+        );
+    }
+    assert_eq!(count(&reopened.graph, "node_quant").await, 3);
+    assert_eq!(stash_tables(&reopened.graph).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn catch_up_that_stops_before_the_head_leaves_the_stash_in_place() {
+    // Arrange
+    let env = Env::new();
+    interrupted_keep_rebuild(&env).await;
+    let reopened = open_over_log(&env, "live.db", log_stopping_after(&env, 1)).await;
+
+    // Act
+    let report = reopened.graph.catch_up().await.unwrap();
+
+    // Assert: the second of three records is applied, and nothing is lost
+    assert_eq!(report.applied, 1);
+    assert_eq!(stash_tables(&reopened.graph).await, STASH_TABLES);
+    assert_eq!(count(&reopened.graph, "rebuild_kept_vectors").await, 3);
+    assert_eq!(count(&reopened.graph, "rebuild_kept_quant").await, 3);
+    assert_eq!(count(&reopened.graph, "node_vectors").await, 0);
+}
+
+#[tokio::test]
+async fn keep_refuses_a_width_that_differs_from_the_stored_vectors_and_changes_nothing() {
+    // Arrange
+    let env = Env::new();
+    let wide = open_without_embedder(&env, "live.db").await;
+    insert_embedded(&wide.graph, &["alpha", "beta"]).await;
+    let before = full_state(&wide.graph).await;
+    drop(wide);
+    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let log = env.log(ONE_SEGMENT);
+    let narrow = Graph::<DefaultBackend>::open_with_clock(
+        &env.db("live.db"),
+        GraphConfig::new(NARROWER_DIMS),
+        clock,
+    )
+    .await
+    .unwrap()
+    .with_log(Arc::clone(&log))
+    .await
+    .unwrap();
+
+    // Act
+    let error = narrow
+        .rebuild_from_log_with(log, RebuildMode::Replace, RebuildVectors::Keep)
+        .await
+        .err()
+        .expect("the rebuild refuses");
+
+    // Assert
+    assert!(error.to_string().contains("embedding_dims"), "{error}");
+    let after = inspect(&env, "live.db").await;
+    assert_eq!(full_state(&after).await, before);
+    assert_eq!(stash_tables(&after).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn catch_up_over_an_empty_log_drops_a_stash_and_restores_nothing() {
+    // Arrange
+    let env = Env::new();
+    let live = open_without_embedder(&env, "live.db").await;
+    for sql in [
+        "CREATE TABLE rebuild_kept_vectors (node_id TEXT PRIMARY KEY, content TEXT, embedding BLOB)",
+        "CREATE TABLE rebuild_kept_quant (node_id TEXT PRIMARY KEY, content TEXT)",
+        "CREATE TABLE rebuild_kept_summaries (summary_id TEXT PRIMARY KEY, text TEXT)",
+        "INSERT INTO rebuild_kept_vectors VALUES ('ghost', 'alpha', x'00')",
+    ] {
+        live.graph.backend.execute(sql, &[]).await.unwrap();
+    }
+    drop(live);
+    let reopened = open_without_embedder(&env, "live.db").await;
+
+    // Act
+    reopened.graph.catch_up().await.unwrap();
+
+    // Assert
+    assert_eq!(stash_tables(&reopened.graph).await, Vec::<String>::new());
+    assert_eq!(count(&reopened.graph, "node_vectors").await, 0);
+}
+
+#[tokio::test]
+async fn reembed_rebuilds_as_before_and_never_creates_a_stash() {
+    // Arrange
+    let env = Env::new();
+    {
+        let first = open_without_embedder(&env, "live.db").await;
+        insert_embedded(&first.graph, &["alpha", "beta"]).await;
+    }
+    let stopped = open_over_log(&env, "live.db", log_stopping_after(&env, 1)).await;
+    let (stopped, _) = rebuilt_with(stopped, RebuildMode::Replace, RebuildVectors::Reembed).await;
+    let stashed_when_interrupted = stash_tables(&stopped.graph).await;
+    drop(stopped);
+    let live = open(&env, "live.db").await;
+
+    // Act
+    let (live, report) = rebuilt_with(live, RebuildMode::Replace, RebuildVectors::Reembed).await;
+
+    // Assert
+    assert_eq!(stashed_when_interrupted, Vec::<String>::new());
+    assert_eq!(stash_tables(&live.graph).await, Vec::<String>::new());
+    assert_eq!(report.kept_vectors, 0);
+    assert_eq!(report.replayed.reembedded.re_embedded, 2);
+    assert_eq!(live.embedded(), ["alpha", "beta"]);
+}
+
+#[tokio::test]
+async fn keep_leaves_the_signature_index_holding_every_kept_node() {
+    // Arrange
+    let env = Env::new();
+    let live = open_without_embedder(&env, "live.db").await;
+    let mut ids: Vec<_> = insert_embedded(&live.graph, &["alpha", "beta"])
+        .await
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    ids.sort();
+
+    // Act
+    let (live, _) = rebuilt_with(live, RebuildMode::Replace, RebuildVectors::Keep).await;
+
+    // Assert
+    assert_eq!(indexed(&live.graph), ids);
 }

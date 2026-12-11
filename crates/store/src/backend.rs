@@ -15,6 +15,10 @@ use crate::error::Result;
 use crate::ids::{Millis, NodeId};
 use crate::value::{Row, Value};
 
+/// The table a rebuild that keeps vectors copies `node_vectors` into, which a
+/// backend's keep statements create and the shared restore drops.
+pub const KEPT_VECTORS_TABLE: &str = "rebuild_kept_vectors";
+
 /// **Concurrency contract.** Writes serialize; reads do not.
 ///
 /// `execute`, `execute_batch`, `execute_atomic`, and the vector-writing
@@ -97,6 +101,21 @@ pub trait Backend: Send + Sync + Sized {
             .map(str::to_owned)
             .into_iter()
             .collect()
+    }
+
+    /// The statements, run in the reset transaction before any node is deleted,
+    /// that copy every stored vector with its node's content into
+    /// `KEPT_VECTORS_TABLE` (without overwriting a copy a failed rebuild left)
+    /// and then empty the vector storage. Empty for a backend that cannot keep
+    /// vectors, which makes a keeping rebuild re-embed instead.
+    fn vector_keep_statements(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The statements that put the kept vectors back for the nodes whose id and
+    /// content returned, without overwriting a vector stored since. Each
+    /// statement's affected rows count as vectors restored.
+    fn vector_restore_statements(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Read. The vector stored for `node_id`, closed nodes included, or `None`

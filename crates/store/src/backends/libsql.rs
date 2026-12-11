@@ -20,7 +20,7 @@ use libsql::{Builder, Connection, Database};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, MutexGuard, OwnedSemaphorePermit, Semaphore};
 
-use crate::backend::{Backend, BackendTx, CheckpointMode, CheckpointResult};
+use crate::backend::{Backend, BackendTx, CheckpointMode, CheckpointResult, KEPT_VECTORS_TABLE};
 use crate::error::{Error, Result};
 use crate::graph::scope_within;
 use crate::ids::{Millis, NodeId, FOREVER};
@@ -643,6 +643,32 @@ impl Backend for LibsqlBackend {
 
     fn vector_reset_statements(&self, dims: usize) -> Vec<String> {
         vec![VECTOR_DROP_SQL.to_owned(), self.vector_ddl(dims)]
+    }
+
+    fn vector_keep_statements(&self) -> Vec<String> {
+        vec![
+            format!(
+                "CREATE TABLE IF NOT EXISTS {KEPT_VECTORS_TABLE} (
+  node_id   TEXT NOT NULL PRIMARY KEY,
+  content   TEXT NOT NULL,
+  embedding BLOB NOT NULL
+)"
+            ),
+            format!(
+                "INSERT OR IGNORE INTO {KEPT_VECTORS_TABLE} (node_id, content, embedding)
+                 SELECT v.node_id, n.content, v.embedding
+                 FROM node_vectors v JOIN nodes n ON n.id = v.node_id"
+            ),
+            VECTOR_CLEAR_SQL.to_owned(),
+        ]
+    }
+
+    fn vector_restore_statements(&self) -> Vec<String> {
+        vec![format!(
+            "INSERT OR IGNORE INTO node_vectors (node_id, embedding)
+             SELECT k.node_id, k.embedding FROM {KEPT_VECTORS_TABLE} k
+             JOIN nodes n ON n.id = k.node_id AND n.content = k.content"
+        )]
     }
 
     async fn vector_delete(&self, node_id: &str) -> Result<()> {

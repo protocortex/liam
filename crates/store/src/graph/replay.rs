@@ -101,7 +101,9 @@ impl<B: Backend> Graph<B> {
         };
         let report = {
             let mut held = HeldLog::acquire(log).await?;
-            self.replay(&mut held).await?
+            let report = self.replay(&mut held).await?;
+            self.restore_kept_vectors(held.head()?).await?;
+            report
         };
         Ok(self.reembedded(report).await)
     }
