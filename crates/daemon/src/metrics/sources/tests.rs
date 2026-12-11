@@ -18,7 +18,7 @@ async fn started_with_nodes(dir: &Path) -> StartedStore {
         &config_in(dir),
         &database_in(dir),
         &log_dir_in(dir),
-        embedder(),
+        Some(embedder()),
         &Shutdown::default(),
     )
     .await

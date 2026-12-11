@@ -17,7 +17,7 @@ use liam_daemon::consolidation::run::{
 };
 use liam_daemon::consolidation::settings::{identity, run_settings};
 use liam_daemon::consolidation::shared_store::SharedStore;
-use liam_daemon::models::StoreEmbedder;
+use liam_daemon::models::{store_embedder, StoreEmbedder};
 use liam_daemon::store_open::LogReopener;
 use liam_log::archive::{
     archive_partitions, ArchiveError, ArchiveFault, ArchivePolicy, ArchiveReport, NoFault,
@@ -242,7 +242,7 @@ impl ConsolidationJob {
                 database_path: database_path.to_path_buf(),
                 log_dir: log_dir.to_path_buf(),
                 log,
-                embedder: embedder.clone(),
+                embedder: store_embedder(config, embedder.clone()),
             })
         });
         let extraction = hooks.extraction.clone();

@@ -20,7 +20,7 @@ use liam_log::wal::{write_atomically, OsFileOps};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::models::MOCK_PROVIDER;
+use crate::models::{MOCK_PROVIDER, NONE_PROVIDER};
 
 /// Version of the convention that turns text into model input (prefixes and
 /// the like). Bump it whenever that convention changes for a model, since the
@@ -131,26 +131,27 @@ impl PendingRecord {
 /// to hold the vectors of the pre fingerprint default model and width under the
 /// pre fingerprint prompt scheme; a missing or empty file is a fresh install,
 /// which will record `current`. Either comes back as a [`PendingRecord`] to commit after the
-/// store opens. A record that cannot be read or parsed is an error, never
-/// "absent": overwriting it would erase the evidence of a model change.
+/// store opens. A record of provider `none` fits any `current`, since such a
+/// store holds no vectors; it comes back as a pending record of `current`. A
+/// record that cannot be read or parsed is an error, never "absent":
+/// overwriting it would erase the evidence of a model change.
 pub fn verify(
     database_path: &Path,
     current: &EmbedderFingerprint,
 ) -> anyhow::Result<Option<PendingRecord>> {
     let path = fingerprint_path_for(database_path);
-    let (assumed, recorded) = match std::fs::read_to_string(&path) {
-        Ok(text) => (None, read_sidecar(&path, &text)?),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            if !holds_data(database_path)? {
-                return Ok(Some(pending(database_path, current)));
-            }
+    let (assumed, recorded) = match recorded(database_path)? {
+        Some(recorded) if recorded.provider == NONE_PROVIDER => {
+            return Ok(Some(pending(database_path, current)));
+        }
+        Some(recorded) => (None, recorded),
+        None if !holds_data(database_path)? => {
+            return Ok(Some(pending(database_path, current)));
+        }
+        None => {
             let legacy = EmbedderFingerprint::legacy_of(current);
             (Some(pending(database_path, &legacy)), legacy)
         }
-        Err(source) => anyhow::bail!(
-            "the embedder fingerprint {} could not be read: {source}",
-            path.display()
-        ),
     };
     if recorded.is_compatible_with(current) {
         return Ok(assumed);
@@ -161,6 +162,35 @@ pub fn verify(
     )
 }
 
+/// [`verify`] for the configured embedder. Under the `none` provider no vectors
+/// are written or read, so nothing is checked. A fresh store gets a pending
+/// record of none, so it is not mistaken for a pre fingerprint store later; a
+/// store that already has a record, or holds data without one, is left alone.
+pub fn verify_configured(
+    database_path: &Path,
+    config: &Config,
+) -> anyhow::Result<Option<PendingRecord>> {
+    let current = EmbedderFingerprint::from_config(config);
+    if config.embedder.provider != NONE_PROVIDER {
+        return verify(database_path, &current);
+    }
+    let fresh = recorded(database_path)?.is_none() && !holds_data(database_path)?;
+    Ok(fresh.then(|| pending(database_path, &current)))
+}
+
+/// The fingerprint recorded for the database, or `None` when it has no record.
+pub fn recorded(database_path: &Path) -> anyhow::Result<Option<EmbedderFingerprint>> {
+    let path = fingerprint_path_for(database_path);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => read_sidecar(&path, &text).map(Some),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => anyhow::bail!(
+            "the embedder fingerprint {} could not be read: {source}",
+            path.display()
+        ),
+    }
+}
+
 /// Whether the database holds data but has no record, which is how a store
 /// from before fingerprints looks. Creates no file.
 pub fn predates_fingerprints(database_path: &Path) -> anyhow::Result<bool> {
@@ -168,9 +198,13 @@ pub fn predates_fingerprints(database_path: &Path) -> anyhow::Result<bool> {
 }
 
 /// Writes `fingerprint` as the record for the database, replacing any other.
-/// `liam rebuild` calls it once it has re-embedded the store.
+/// `liam rebuild` calls it once it has re-embedded the store. A none
+/// fingerprint is written only when no record exists, never over one.
 pub fn record(database_path: &Path, fingerprint: &EmbedderFingerprint) -> anyhow::Result<()> {
     let path = fingerprint_path_for(database_path);
+    if fingerprint.provider == NONE_PROVIDER && path.exists() {
+        return Ok(());
+    }
     let sidecar = Sidecar {
         version: FORMAT_VERSION,
         fingerprint: fingerprint.clone(),
@@ -278,6 +312,7 @@ mod io_error_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::LOCAL_PROVIDER;
 
     /// Ids of embedders that no longer exist, as an old store recorded them.
     const QWEN3_MODEL_ID: &str = "Qwen/Qwen3-Embedding-0.6B";
@@ -334,6 +369,142 @@ mod tests {
             pending.commit()?;
         }
         Ok(())
+    }
+
+    fn config_with_provider(provider: &str) -> Config {
+        let mut config = Config::default();
+        config.embedder.provider = provider.to_string();
+        config
+    }
+
+    #[test]
+    fn verifying_under_none_leaves_a_recorded_local_fingerprint_alone() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = existing_database(dir.path());
+        record(&database, &fingerprint("model-a", 768, 1)).unwrap();
+        let path = fingerprint_path_for(&database);
+        let before = std::fs::read(&path).unwrap();
+
+        // Act
+        let pending = verify_configured(&database, &config_with_provider(NONE_PROVIDER)).unwrap();
+
+        // Assert
+        assert!(pending.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn recording_under_none_writes_a_sidecar_only_when_none_exists() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let none = EmbedderFingerprint::from_config(&config_with_provider(NONE_PROVIDER));
+        let local = fingerprint("model-a", 768, 1);
+
+        // Act
+        record(&database, &none).unwrap();
+        let first = read(&fingerprint_path_for(&database));
+        record(&database, &local).unwrap();
+        record(&database, &none).unwrap();
+
+        // Assert
+        assert_eq!(first, none);
+        assert_eq!(read(&fingerprint_path_for(&database)), local);
+    }
+
+    #[test]
+    fn a_fresh_store_under_none_records_none_and_is_not_legacy_on_the_next_start() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let config = config_with_provider(NONE_PROVIDER);
+
+        // Act
+        verify_configured(&database, &config)
+            .unwrap()
+            .expect("a fresh store records none")
+            .commit()
+            .unwrap();
+        std::fs::write(&database, b"rows").unwrap();
+        let second = verify_configured(&database, &config).unwrap();
+
+        // Assert
+        assert_eq!(
+            read(&fingerprint_path_for(&database)),
+            EmbedderFingerprint::from_config(&config)
+        );
+        assert!(second.is_none());
+        assert!(!predates_fingerprints(&database).unwrap());
+    }
+
+    #[test]
+    fn a_none_store_with_data_switches_to_mock_and_records_mock() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        verify_configured(&database, &config_with_provider(NONE_PROVIDER))
+            .unwrap()
+            .unwrap()
+            .commit()
+            .unwrap();
+        std::fs::write(&database, b"rows").unwrap();
+        let mock = EmbedderFingerprint::from_config(&config_with_provider(MOCK_PROVIDER));
+
+        // Act
+        let pending = verify(&database, &mock).unwrap();
+
+        // Assert
+        pending
+            .expect("the none record is replaced once the store opens")
+            .commit()
+            .unwrap();
+        assert_eq!(read(&fingerprint_path_for(&database)), mock);
+    }
+
+    #[test]
+    fn a_legacy_store_under_none_is_left_without_a_sidecar() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = existing_database(dir.path());
+
+        // Act
+        let pending = verify_configured(&database, &config_with_provider(NONE_PROVIDER)).unwrap();
+
+        // Assert
+        assert!(pending.is_none());
+        assert!(!fingerprint_path_for(&database).exists());
+    }
+
+    #[test]
+    fn verifying_a_configured_local_embedder_still_checks_the_record() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let config = config_with_provider(LOCAL_PROVIDER);
+
+        // Act
+        let pending = verify_configured(&database, &config).unwrap();
+
+        // Assert
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn the_recorded_fingerprint_is_read_back_and_absent_before_any_record() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let before = recorded(&database).unwrap();
+        let current = fingerprint("model-a", 768, 1);
+        record(&database, &current).unwrap();
+
+        // Act
+        let after = recorded(&database).unwrap();
+
+        // Assert
+        assert_eq!(before, None);
+        assert_eq!(after, Some(current));
     }
 
     #[test]

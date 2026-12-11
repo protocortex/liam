@@ -521,7 +521,7 @@ async fn startup_finishes_a_rollback_a_real_crash_left_pending() {
         &database_in(dir.path()),
         &log_dir,
         restarted.log.clone(),
-        embedder(),
+        Some(embedder()),
     )
     .await
     .unwrap();

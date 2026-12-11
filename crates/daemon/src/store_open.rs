@@ -38,20 +38,21 @@ pub async fn open_store_on_log(
     database_path: &Path,
     log_dir: &Path,
     log: SharedLog,
-    embedder: Arc<dyn Embedder>,
+    embedder: Option<Arc<dyn Embedder>>,
 ) -> anyhow::Result<DefaultGraph> {
+    let store = store.with_log(log).await.with_context(|| {
+        format!(
+            "the event log in {} cannot be used with the database {}; the cause is below",
+            log_dir.display(),
+            database_path.display()
+        )
+    })?;
     // The embedder goes in before the replay so restored nodes get vectors.
-    let store = store
-        .with_log(log)
-        .await
-        .with_context(|| {
-            format!(
-                "the event log in {} cannot be used with the database {}; the cause is below",
-                log_dir.display(),
-                database_path.display()
-            )
-        })?
-        .with_embedder(Arc::new(StoreEmbedder(embedder)));
+    // Without one the store counts them as pending instead.
+    let store = match embedder {
+        Some(embedder) => store.with_embedder(Arc::new(StoreEmbedder(embedder))),
+        None => store,
+    };
 
     backfill_if_needed(&store).await?;
     let report = store
@@ -82,7 +83,7 @@ pub struct LogReopener {
     pub database_path: PathBuf,
     pub log_dir: PathBuf,
     pub log: SharedLog,
-    pub embedder: Arc<dyn Embedder>,
+    pub embedder: Option<Arc<dyn Embedder>>,
 }
 
 #[async_trait]

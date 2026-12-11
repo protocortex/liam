@@ -170,6 +170,20 @@ pub const LOCAL_PROVIDER: &str = "local";
 /// The provider value that selects the mock embedder, for tests and dev.
 pub const MOCK_PROVIDER: &str = "mock";
 
+/// The provider value that loads no embedding model.
+pub const NONE_PROVIDER: &str = "none";
+
+/// Every accepted `embedder.provider` value.
+pub const PROVIDERS: [&str; 3] = [LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER];
+
+/// The error for an `embedder.provider` that is not in [`PROVIDERS`].
+pub fn unknown_provider(provider: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "embedder.provider = {provider:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}, \
+         {NONE_PROVIDER:?}"
+    )
+}
+
 /// Choose the embedder from config. `mock` is for tests and dev; the `local`
 /// provider loads the arctic ONNX model in-process. Any other name is an error,
 /// so a typo cannot quietly select the mock.
@@ -188,10 +202,13 @@ pub fn build_embedder_for(
     if config.embedder.provider == MOCK_PROVIDER {
         return Ok(Arc::new(MockEmbedder::new(config.embedding_dims)));
     }
-    anyhow::bail!(
-        "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}",
-        config.embedder.provider
-    )
+    if config.embedder.provider == NONE_PROVIDER {
+        return Ok(Arc::new(SlotEmbedder::new(
+            Arc::new(EmbedderSlot::absent()),
+            config.embedding_dims,
+        )));
+    }
+    Err(unknown_provider(&config.embedder.provider))
 }
 
 fn build_local_embedder(
@@ -206,6 +223,13 @@ fn build_local_embedder(
     )?))
 }
 
+/// The embedder the store embeds replayed nodes with: none under the `none`
+/// provider, so the store counts those nodes as pending instead of failing
+/// to embed each one.
+pub fn store_embedder(config: &Config, embedder: Arc<dyn Embedder>) -> Option<Arc<dyn Embedder>> {
+    (config.embedder.provider != NONE_PROVIDER).then_some(embedder)
+}
+
 /// Whether the embedder can be built now or must be fetched first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbedderStart {
@@ -214,6 +238,8 @@ pub enum EmbedderStart {
     /// Its files are not cached, so the daemon serves without it until a
     /// background fetch fills the slot.
     Deferred,
+    /// The provider is `none`: no embedder is ever built.
+    Absent,
 }
 
 /// Decides how the daemon starts for `config`. `is_cached` is given the
@@ -236,10 +262,10 @@ pub fn embedder_start(
     if config.embedder.provider == MOCK_PROVIDER {
         return Ok(EmbedderStart::Ready);
     }
-    anyhow::bail!(
-        "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}",
-        config.embedder.provider
-    )
+    if config.embedder.provider == NONE_PROVIDER {
+        return Ok(EmbedderStart::Absent);
+    }
+    Err(unknown_provider(&config.embedder.provider))
 }
 
 /// Whether the pinned arctic files are in the configured cache.
@@ -278,28 +304,91 @@ impl EmbedderLoader for ArcticLoader {
     }
 }
 
+enum SlotState {
+    /// The provider is `none`: the slot never fills.
+    Absent,
+    /// Waiting for the background fetch.
+    Empty,
+    Filled(Arc<dyn Embedder>),
+}
+
+/// Where the slot's embedder stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbedderMode {
+    Absent,
+    Loading,
+    Ready,
+}
+
 /// Holds the embedder the server serves with, empty until the pinned model
 /// files are fetched, then filled once. Readers take a cheap clone of the
-/// `Arc`, so a request never holds the lock across an embed call.
-#[derive(Default)]
-pub struct EmbedderSlot(std::sync::RwLock<Option<Arc<dyn Embedder>>>);
+/// `Arc`, so a request never holds the lock across an embed call. Under the
+/// `none` provider it is absent and stays so.
+pub struct EmbedderSlot(std::sync::RwLock<SlotState>);
+
+impl Default for EmbedderSlot {
+    fn default() -> Self {
+        Self(std::sync::RwLock::new(SlotState::Empty))
+    }
+}
 
 impl EmbedderSlot {
     pub fn empty() -> Self {
         Self::default()
     }
 
+    pub fn absent() -> Self {
+        Self(std::sync::RwLock::new(SlotState::Absent))
+    }
+
     pub fn filled(embedder: Arc<dyn Embedder>) -> Self {
-        Self(std::sync::RwLock::new(Some(embedder)))
+        Self(std::sync::RwLock::new(SlotState::Filled(embedder)))
     }
 
     pub fn get(&self) -> Option<Arc<dyn Embedder>> {
-        self.0.read().expect("embedder slot lock poisoned").clone()
+        match &*self.0.read().expect("embedder slot lock poisoned") {
+            SlotState::Filled(embedder) => Some(Arc::clone(embedder)),
+            SlotState::Absent | SlotState::Empty => None,
+        }
+    }
+
+    /// The embedder, or why there is none: `Absent` under the `none` provider,
+    /// an embed error while the model is still loading. One lock read, so the
+    /// reason always matches the state the caller saw.
+    pub fn require(&self) -> Result<Arc<dyn Embedder>, ModelError> {
+        match &*self.0.read().expect("embedder slot lock poisoned") {
+            SlotState::Filled(embedder) => Ok(Arc::clone(embedder)),
+            SlotState::Absent => Err(ModelError::Absent),
+            SlotState::Empty => Err(ModelError::Embed(
+                "the embedder is not loaded yet".to_string(),
+            )),
+        }
+    }
+
+    pub fn mode(&self) -> EmbedderMode {
+        match &*self.0.read().expect("embedder slot lock poisoned") {
+            SlotState::Absent => EmbedderMode::Absent,
+            SlotState::Empty => EmbedderMode::Loading,
+            SlotState::Filled(_) => EmbedderMode::Ready,
+        }
     }
 
     pub fn set(&self, embedder: Arc<dyn Embedder>) {
-        *self.0.write().expect("embedder slot lock poisoned") = Some(embedder);
+        let mut state = self.0.write().expect("embedder slot lock poisoned");
+        debug_assert!(
+            !matches!(*state, SlotState::Absent),
+            "an absent embedder slot cannot be filled"
+        );
+        if !matches!(*state, SlotState::Absent) {
+            *state = SlotState::Filled(embedder);
+        }
     }
+}
+
+/// Whether `err` says no embedder is configured, so a caller skips the embed
+/// without logging a failure.
+pub fn skips_quietly(err: &EmbedError) -> bool {
+    matches!(err.downcast_ref::<ModelError>(), Some(ModelError::Absent))
 }
 
 /// Builds the embedder, fetching its files when they are not cached. It is
@@ -384,7 +473,7 @@ impl Sleeper for TokioSleeper {
 }
 
 /// An `Embedder` that forwards to whatever the slot holds, and fails each call
-/// while it is empty. Callers that already tolerate an embed error degrade
+/// while it is empty or absent. Callers that already tolerate an embed error degrade
 /// instead of blocking on the fetch.
 pub struct SlotEmbedder {
     slot: Arc<EmbedderSlot>,
@@ -396,10 +485,8 @@ impl SlotEmbedder {
         Self { slot, dims }
     }
 
-    fn filled(&self) -> Result<Arc<dyn Embedder>, ModelError> {
-        self.slot
-            .get()
-            .ok_or_else(|| ModelError::Embed("the embedder is not loaded yet".to_string()))
+    pub fn mode(&self) -> EmbedderMode {
+        self.slot.mode()
     }
 }
 
@@ -410,7 +497,7 @@ impl Embedder for SlotEmbedder {
     }
 
     async fn embed(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, ModelError> {
-        self.filled()?.embed(text, kind).await
+        self.slot.require()?.embed(text, kind).await
     }
 
     async fn embed_batch(
@@ -418,7 +505,7 @@ impl Embedder for SlotEmbedder {
         texts: &[String],
         kind: TextKind,
     ) -> Result<Vec<Vec<f32>>, ModelError> {
-        self.filled()?.embed_batch(texts, kind).await
+        self.slot.require()?.embed_batch(texts, kind).await
     }
 }
 
@@ -562,6 +649,91 @@ mod tests {
 
         // Assert
         assert!(error.to_string().contains("embedding_dims"), "{error}");
+    }
+
+    #[test]
+    fn the_store_gets_an_embedder_unless_the_provider_is_none() {
+        // Arrange
+        let mock = config_with_provider(MOCK_PROVIDER, "/nowhere");
+        let none = config_with_provider(NONE_PROVIDER, "/nowhere");
+        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder::new(mock.embedding_dims));
+
+        // Act
+        let under_mock = store_embedder(&mock, embedder.clone());
+        let under_none = store_embedder(&none, embedder);
+
+        // Assert
+        assert!(under_mock.is_some());
+        assert!(under_none.is_none());
+    }
+
+    #[test]
+    fn the_none_provider_is_absent_without_asking_the_cache() {
+        // Arrange
+        let config = config_with_provider(NONE_PROVIDER, "/nowhere");
+
+        // Act
+        let start = embedder_start(&config, |_| panic!("none has no cache")).unwrap();
+
+        // Assert
+        assert_eq!(start, EmbedderStart::Absent);
+    }
+
+    #[tokio::test]
+    async fn an_absent_slot_refuses_to_embed_and_skips_quietly() {
+        // Arrange
+        let config = config_with_provider(NONE_PROVIDER, "/nowhere");
+        let embedder = build_embedder_for(&config, NoticeCaller::Daemon).unwrap();
+
+        // Act
+        let error = embedder
+            .embed("alpha", TextKind::Document)
+            .await
+            .unwrap_err();
+        let boxed: EmbedError = Box::new(error.clone());
+
+        // Assert
+        assert!(matches!(error, ModelError::Absent), "{error}");
+        assert!(skips_quietly(&boxed));
+        assert_eq!(EmbedderSlot::absent().mode(), EmbedderMode::Absent);
+    }
+
+    #[test]
+    fn an_empty_slot_is_loading_until_it_is_set() {
+        // Arrange
+        let slot = EmbedderSlot::empty();
+        let before = slot.mode();
+
+        // Act
+        slot.set(Arc::new(MockEmbedder::new(8)));
+
+        // Assert
+        assert_eq!(before, EmbedderMode::Loading);
+        assert_eq!(slot.mode(), EmbedderMode::Ready);
+    }
+
+    #[test]
+    fn a_loading_error_does_not_skip_quietly() {
+        // Arrange
+        let error: EmbedError = Box::new(ModelError::Embed("not loaded".to_string()));
+
+        // Act
+        let quiet = skips_quietly(&error);
+
+        // Assert
+        assert!(!quiet);
+    }
+
+    #[test]
+    fn an_absent_slot_serves_no_embedder() {
+        // Arrange
+        let slot = EmbedderSlot::absent();
+
+        // Act
+        let got = slot.get();
+
+        // Assert
+        assert!(got.is_none());
     }
 
     #[tokio::test]

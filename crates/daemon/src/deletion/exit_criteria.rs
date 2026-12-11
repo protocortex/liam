@@ -423,7 +423,7 @@ async fn rebuilt(released: &Released) -> (std::path::PathBuf, Vec<[u8; 32]>) {
         &released.config,
         &database,
         &crate::log_startup::test_support::log_dir_in(released.dir.path()),
-        crate::log_startup::test_support::embedder(),
+        Some(crate::log_startup::test_support::embedder()),
         &crate::shutdown::Shutdown::default(),
     )
     .await

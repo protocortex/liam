@@ -558,3 +558,64 @@ fn a_stdio_session_lists_the_tools_and_ends_when_the_client_closes_its_input() {
     assert!(tools.contains("\"name\":\"remember\""), "{tools}");
     assert!(status.success(), "{status:?}");
 }
+
+/// Where the model-free tests point the model cache, so a download would
+/// leave files there.
+const SCRATCH_MODELS_DIR: &str = "models";
+// Copied from the start messages in main.rs; keep them in step.
+const DOWNLOADING_LINE: &str =
+    "the arctic model is downloading and recall runs keyword-only until it finishes";
+const MODEL_FREE_LINE: &str = "the model-free profile is active: embedder.provider is none, so no \
+     embedding model is loaded or downloaded";
+
+/// A config that asks for `provider`, `profile` and a model cache inside the
+/// scratch directory, which `HOME` also points at.
+fn embedder_section(provider: &str, profile: &str) -> String {
+    format!(
+        "[embedder]\nprovider = \"{provider}\"\nprofile = \"{profile}\"\n\
+         cache_dir = \"~/{SCRATCH_MODELS_DIR}\"\n"
+    )
+}
+
+#[test]
+fn a_model_free_daemon_is_ready_answers_tools_and_downloads_nothing() {
+    // Arrange
+    let scratch = Scratch::with_config(&embedder_section("none", "model-free"));
+    let mut daemon = Daemon::start(&scratch);
+    let mut proxy = Running::spawn(
+        scratch
+            .liamd(&["proxy"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
+    let mut session = Session::over(&mut proxy);
+
+    // Act
+    let (_, tools) = session.open_and_list_tools();
+    drop(session);
+    proxy.wait();
+    let (status, log) = daemon.stop_with_sigterm();
+
+    // Assert
+    assert!(tools.contains("\"name\":\"recall\""), "{tools}");
+    assert!(status.success(), "{status:?}\n{log}");
+    let model_free_lines = log.lines().filter(|l| l.contains(MODEL_FREE_LINE)).count();
+    assert_eq!(model_free_lines, 1, "{log}");
+    assert!(!log.contains(DOWNLOADING_LINE), "{log}");
+    let models = scratch.path().join(SCRATCH_MODELS_DIR);
+    let downloaded = std::fs::read_dir(&models).is_ok_and(|mut entries| entries.next().is_some());
+    assert!(!downloaded, "no model may be downloaded under none");
+}
+
+#[test]
+fn a_hybrid_daemon_on_the_mock_provider_is_ready() {
+    // Arrange
+    let scratch = Scratch::with_config(&embedder_section("mock", "hybrid"));
+
+    // Act
+    let mut daemon = Daemon::start(&scratch);
+
+    // Assert
+    let (status, rest) = daemon.stop_with_sigterm();
+    assert!(status.success(), "{status:?}\n{rest}");
+}

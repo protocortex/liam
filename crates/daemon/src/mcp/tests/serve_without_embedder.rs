@@ -77,3 +77,88 @@ async fn recall_answers_by_keyword_while_the_embedder_fetch_is_blocked() {
     assert_eq!(reply.degraded(), [Degraded::EmbedFailed]);
     assert!(reply.text().contains("pineapple"), "{}", reply.text());
 }
+
+async fn server_over_slot(slot: EmbedderSlot) -> MemoryServer {
+    let store = Arc::new(
+        DefaultGraph::open(":memory:", GraphConfig::new(8))
+            .await
+            .expect("open in-memory store"),
+    );
+    let server = MemoryServer::with_embedder_slot(store, Arc::new(slot), 30);
+    seed(&server, "fact", "fruit", "the pineapple ripens in autumn").await;
+    server
+}
+
+fn recall_args() -> RecallArgs {
+    RecallArgs {
+        query: "pineapple".to_string(),
+        kind: None,
+        scope: None,
+        k: None,
+        as_of: None,
+        mode: None,
+    }
+}
+
+fn summaries_args() -> crate::mcp::summaries::SummariesArgs {
+    crate::mcp::summaries::SummariesArgs {
+        query: Some("pineapple".to_string()),
+        level: None,
+        scope: None,
+        id: None,
+        limit: None,
+    }
+}
+
+#[tokio::test]
+async fn recall_under_an_absent_slot_carries_no_degraded_tag() {
+    // Arrange
+    let server = server_over_slot(EmbedderSlot::absent()).await;
+
+    // Act
+    let reply = server
+        .recall_with(recall_args(), CancellationToken::new())
+        .await;
+
+    // Assert
+    assert!(reply.degraded().is_empty(), "{:?}", reply.degraded());
+    assert!(reply.text().contains("pineapple"), "{}", reply.text());
+}
+
+#[tokio::test]
+async fn recall_under_an_empty_slot_is_still_tagged_embed_failed() {
+    // Arrange
+    let server = server_over_slot(EmbedderSlot::empty()).await;
+
+    // Act
+    let reply = server
+        .recall_with(recall_args(), CancellationToken::new())
+        .await;
+
+    // Assert
+    assert_eq!(reply.degraded(), [Degraded::EmbedFailed]);
+}
+
+#[tokio::test]
+async fn summaries_with_a_query_under_an_absent_slot_carry_no_degraded_tag() {
+    // Arrange
+    let server = server_over_slot(EmbedderSlot::absent()).await;
+
+    // Act
+    let reply = crate::mcp::summaries::read(&server, summaries_args()).await;
+
+    // Assert
+    assert!(reply.degraded().is_empty(), "{:?}", reply.degraded());
+}
+
+#[tokio::test]
+async fn summaries_with_a_query_under_an_empty_slot_are_tagged_embed_failed() {
+    // Arrange
+    let server = server_over_slot(EmbedderSlot::empty()).await;
+
+    // Act
+    let reply = crate::mcp::summaries::read(&server, summaries_args()).await;
+
+    // Assert
+    assert_eq!(reply.degraded(), [Degraded::EmbedFailed]);
+}

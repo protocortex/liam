@@ -113,8 +113,14 @@ impl LiveStore {
         let embedder = models::build_embedder(&config)?;
         let log = open_log(&config, &log_dir)?;
         let store = open_database(&config, &database).await?;
-        let store =
-            open_store_on_log(store, &database, &log_dir, log.clone(), embedder.clone()).await?;
+        let store = open_store_on_log(
+            store,
+            &database,
+            &log_dir,
+            log.clone(),
+            models::store_embedder(&config, embedder.clone()),
+        )
+        .await?;
         Ok(OpenStore {
             store,
             config,
@@ -240,9 +246,15 @@ impl Store for LiveStore {
             restore_log(dir, &log_dir)?;
             let log = open_log(&config, &log_dir)?;
             let store = open_database(&config, &database).await?;
-            open_store_on_log(store, &database, &log_dir, log, embedder)
-                .await
-                .context("the restored store could not catch up with its log")?;
+            open_store_on_log(
+                store,
+                &database,
+                &log_dir,
+                log,
+                models::store_embedder(&config, embedder),
+            )
+            .await
+            .context("the restored store could not catch up with its log")?;
             Ok(())
         })
     }

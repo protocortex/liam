@@ -1184,12 +1184,7 @@ impl MemoryServer {
 
     /// Embeds `text` as a query; an error while the embedder is not loaded.
     pub(crate) async fn embed_query(&self, text: &str) -> liam_model::Result<Vec<f32>> {
-        match self.embedder.get() {
-            Some(embedder) => embedder.embed(text, TextKind::Query).await,
-            None => Err(liam_model::ModelError::Embed(
-                "the embedder is not loaded yet".to_string(),
-            )),
-        }
+        self.embedder.require()?.embed(text, TextKind::Query).await
     }
 
     /// Embeds `text` as a document. `None` while the embedder is not loaded,
@@ -1217,6 +1212,13 @@ impl MemoryServer {
         self.stage_end(Stage::Embed, started);
         match embedded {
             Ok(vector) => (Some(vector), None),
+            Err(liam_model::ModelError::Absent) => {
+                tracing::debug!(
+                    tool,
+                    "no embedder is configured, searching without a vector"
+                );
+                (None, None)
+            }
             Err(e) => {
                 tracing::warn!(tool, error = %e, "embed failed, searching without a vector");
                 (None, Some(Degraded::EmbedFailed))
