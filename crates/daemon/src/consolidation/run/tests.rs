@@ -18,6 +18,7 @@ use tracing::Level;
 use super::*;
 use crate::consolidation::hooks::{ExtractionHook, TierCtx, TierHook, TierReport};
 use crate::event_log;
+use crate::models::{LOCAL_PROVIDER, NONE_PROVIDER};
 use crate::test_events::count_events;
 
 pub(super) const DIMS: usize = 8;
@@ -1040,6 +1041,87 @@ async fn a_store_left_by_an_absent_run_is_deduplicated_by_a_working_embedder() {
 
     // Assert
     assert_eq!(state(&shared).await.1, duplicate_links());
+}
+
+const LOCAL_MODEL: &str = "snowflake-arctic-embed";
+
+fn fingerprint_of(provider: &str, model: &str) -> EmbedderFingerprint {
+    EmbedderFingerprint {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+        dims: DIMS,
+        prompt_scheme: 1,
+    }
+}
+
+/// A consolidator that runs as `provider` would, with the embedder it would have.
+fn consolidator_under(
+    env: &Env,
+    fingerprint: EmbedderFingerprint,
+    embedder: Arc<dyn ContentEmbedder>,
+) -> Consolidator {
+    let mut run = env.consolidator(maintenance(), honest());
+    run.identity.embedder = fingerprint;
+    run.parts.embedder = embedder;
+    run
+}
+
+fn under_none(env: &Env) -> Consolidator {
+    consolidator_under(
+        env,
+        fingerprint_of(NONE_PROVIDER, ""),
+        Arc::new(AbsentEmbedder),
+    )
+}
+
+fn under_local(env: &Env) -> Consolidator {
+    consolidator_under(
+        env,
+        fingerprint_of(LOCAL_PROVIDER, LOCAL_MODEL),
+        Arc::new(TopicEmbedder),
+    )
+}
+
+async fn crash_after_extract(run: &mut Consolidator, shared: &SharedStore) {
+    run.crash_after = Some("extract");
+    assert!(run.consolidate(shared).await.is_err());
+}
+
+#[tokio::test]
+async fn a_run_that_crashed_under_none_resumes_and_commits_under_none() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    crash_after_extract(&mut under_none(&env), &shared).await;
+    drop(shared);
+    let reopened = env.open().await;
+    let crashed_run = env.manifest().run_id;
+
+    // Act
+    let resumed = under_none(&env).consolidate(&reopened).await.unwrap();
+
+    // Assert
+    assert_eq!(resumed.run_id, crashed_run);
+    assert_eq!(resumed.outcome, Some(RunOutcome::Committed));
+}
+
+#[tokio::test]
+async fn a_run_that_crashed_under_local_is_rolled_back_under_none_and_the_next_run_commits() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    crash_after_extract(&mut under_local(&env), &shared).await;
+    drop(shared);
+    let reopened = env.open().await;
+
+    // Act
+    let restarted = under_none(&env).consolidate(&reopened).await.unwrap();
+    let next = under_none(&env).consolidate(&reopened).await.unwrap();
+
+    // Assert
+    assert_eq!(restarted.outcome, Some(RunOutcome::RolledBack));
+    assert_eq!(next.outcome, Some(RunOutcome::Committed));
+    assert_ne!(next.run_id, restarted.run_id);
 }
 
 #[test]
