@@ -578,29 +578,32 @@ fn rrf_fuse(
     rrf
 }
 
-/// What a lineage's net counted verdicts add to a fused score: bounded by
-/// `weight / (rrf_k + 1)`, so it can reorder neighbours but never lift a hit
-/// past a whole rank step on its own, and odd in `net`.
+/// What a lineage's net counted verdicts add to a fused score: at most
+/// `weight` times one arm's top-rank score, `1 / (rrf_k + 1)`, and odd in `net`.
 fn feedback_bonus(weight: f64, net: i64, rrf_k: f64) -> f64 {
     let net = net as f64;
     weight * net / (net.abs() + 1.0) / (rrf_k + 1.0)
 }
 
 /// Adds each arm-ranked id's feedback bonus to its fused score, never taking
-/// one below zero, and returns the change made per id. An id with no verdicts
-/// is left as it was.
+/// one below zero or below the expansion `floor` (unless it started lower),
+/// and returns the change made per id. An id with no verdicts is left as it
+/// was.
 fn rank_feedback(
     rrf: &mut HashMap<String, f64>,
     nets: &HashMap<String, i64>,
     weight: f64,
     rrf_k: f64,
+    floor: f64,
 ) -> HashMap<String, f64> {
     let mut applied = HashMap::new();
     for (id, score) in rrf.iter_mut() {
         let Some(net) = nets.get(id).filter(|net| **net != 0) else {
             continue;
         };
-        let raised = (*score + feedback_bonus(weight, *net, rrf_k)).max(0.0);
+        let raised = (*score + feedback_bonus(weight, *net, rrf_k))
+            .max(0.0)
+            .max(floor.min(*score));
         applied.insert(id.clone(), raised - *score);
         *score = raised;
     }
@@ -1212,9 +1215,13 @@ impl<B: Backend> Graph<B> {
 
         let ranks = Ranks::of(&lexical, &vector, &cold);
         let mut rrf = rrf_fuse(&lexical, &vector, &cold, self.rrf_k, self.cold_arm.weight);
+        // The fused score of the rank just past the end of an arm, so an
+        // expanded neighbour never outscores an id an arm ranked, even one a
+        // wrong verdict has pushed down.
+        let floor = 1.0 / (self.rrf_k + depth as f64 + 1.0);
         let feedback = if self.feedback_weight > 0.0 {
             let nets = self.net_verdicts(rrf.keys().map(String::as_str)).await?;
-            rank_feedback(&mut rrf, &nets, self.feedback_weight, self.rrf_k)
+            rank_feedback(&mut rrf, &nets, self.feedback_weight, self.rrf_k, floor)
         } else {
             HashMap::new()
         };
@@ -1223,9 +1230,6 @@ impl<B: Backend> Graph<B> {
         let rowids = self.rowids_of(rrf.keys().map(String::as_str)).await?;
         let seeds = rank_seeds(&rrf, &rowids, q.k);
 
-        // The fused score of the rank just past the end of an arm, so an
-        // expanded neighbour never outscores an id an arm ranked.
-        let floor = 1.0 / (self.rrf_k + depth as f64 + 1.0);
         let mut candidates: HashMap<String, (f64, bool)> = HashMap::new();
         for (id, s) in &rrf {
             candidates.insert(id.clone(), (*s, false));

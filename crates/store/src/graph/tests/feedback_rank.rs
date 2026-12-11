@@ -114,7 +114,7 @@ fn rank_feedback_clamps_a_score_at_zero() {
     let nets = HashMap::from([("x".to_string(), -1)]);
 
     // Act
-    let bonuses = rank_feedback(&mut rrf, &nets, WEIGHT, RRF_K);
+    let bonuses = rank_feedback(&mut rrf, &nets, WEIGHT, RRF_K, 0.0);
 
     // Assert
     assert_eq!(rrf["x"], 0.0);
@@ -178,6 +178,7 @@ async fn a_second_same_day_verdict_from_one_producer_adds_nothing() {
     // Arrange
     let g = open_with_weight(WEIGHT).await;
     let (_, b) = two_by_keyword(&g).await;
+    let before = score_of(&explained(&g).await, "b");
     verdict(&g, &b, "e1", "p1", true).await;
     let once = score_of(&explained(&g).await, "b");
 
@@ -186,7 +187,45 @@ async fn a_second_same_day_verdict_from_one_producer_adds_nothing() {
     let twice = score_of(&explained(&g).await, "b");
 
     // Assert
+    assert!(once > before);
     assert_eq!(once, twice);
+}
+
+#[tokio::test]
+async fn wrong_verdicts_never_sink_a_direct_hit_below_an_expansion_only_neighbour() {
+    // Arrange
+    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let g = DefaultGraph::open_with_clock(
+        ":memory:",
+        GraphConfig::new(DIMS)
+            .with_rrf_k(10.0)
+            .with_feedback_weight(1.0),
+        clock,
+    )
+    .await
+    .unwrap();
+    let (a, b) = two_by_keyword(&g).await;
+    let neighbour = g
+        .insert(
+            NewNode::now("fact", "neighbour", "unrelated words only")
+                .with_subject("neighbour")
+                .with_producer(PRODUCER),
+        )
+        .await
+        .unwrap();
+    g.link(NewEdge::new(&a, &neighbour, relation::MENTIONS))
+        .await
+        .unwrap();
+
+    // Act
+    for (i, producer) in ["p1", "p2", "p3", "p4"].into_iter().enumerate() {
+        verdict(&g, &b, &format!("e{i}"), producer, false).await;
+    }
+    let hits = explained(&g).await;
+
+    // Assert
+    assert_eq!(labels(&hits), ["a", "b", "neighbour"]);
+    assert!(score_of(&hits, "b") > score_of(&hits, "neighbour"));
 }
 
 #[tokio::test]
