@@ -6,8 +6,10 @@ Summaries are short overviews of clusters of recorded memory, built level by
 level into a tree: level 1 summarizes clusters of memories, and level 2 and 3
 summarize clusters of the level below. They are on by default. No model writes
 them: each summary is the one sentence of its cluster that lies nearest the
-cluster's centroid, found with the arctic embeddings the store already holds. A
-tie goes to the lowest memory id. A `summarize` step in each of the daemon's scheduled consolidation runs writes the missing or out of date ones for every scope, and closes the ones whose cluster is gone. `liam consolidate` does not run this step. A rolled back run leaves none of its summaries behind.
+cluster's centroid, found with the arctic embeddings the store already holds.
+Under the model-free profile there are no embeddings, so it is the sentence
+nearest the centroid of the cluster's TF-IDF word weights, and no summary
+embedding is stored. A tie goes to the lowest memory id. A `summarize` step in each of the daemon's scheduled consolidation runs writes the missing or out of date ones for every scope, and closes the ones whose cluster is gone. `liam consolidate` does not run this step. A rolled back run leaves none of its summaries behind.
 
 Because the text is quoted from the memories, a summary never says more than they
 do. Each one stores the log events behind it, which are the events of its

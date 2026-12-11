@@ -2,7 +2,9 @@
 //! The summary writer: a cluster's summary is the one sentence of its members
 //! whose embedding lies nearest the centroid of the members' own embeddings.
 //! The text is quoted from the memories, so a summary never says more than
-//! they do.
+//! they do. Under the model-free profile the sentence nearest the centroid of
+//! the members' TF-IDF word weights is chosen instead, and no summary embedding
+//! is stored.
 
 use tokio::time::Instant;
 
