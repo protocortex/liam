@@ -796,7 +796,8 @@ async fn rebuild(
 /// lock is ours before the log or the database is opened, and the embedder is
 /// built before the store deletes anything. A missing config, a path that is not
 /// a log and a log with no records are refused here because each would otherwise
-/// rebuild an empty or wrongly embedded store and report success.
+/// rebuild an empty or wrongly embedded store and report success. Under
+/// provider none no embedder is built and stored vectors are kept.
 async fn try_rebuild(
     args: &RebuildArgs,
     config: &Config,
@@ -820,12 +821,6 @@ async fn try_rebuild(
          lives elsewhere",
         log_dir.display()
     );
-    writeln!(
-        err,
-        "rebuilding {} with {}",
-        database.display(),
-        embedder_name(config)
-    )?;
     let _lock = StoreLock::acquire(&database)
         .context("liam rebuild needs the store to itself: stop liamd, then rerun")?;
     tracing::debug!("rebuild: store lock taken");
@@ -853,7 +848,14 @@ async fn rebuild_locked(
 ) -> anyhow::Result<()> {
     let database = rebuild_database(args, config)?;
     let log_dir = rebuild_log_dir(args, config, &database)?;
+    // Decided once: the report and the embedder build both follow it.
     let model_free = config.embedder.provider == models::NONE_PROVIDER;
+    writeln!(
+        err,
+        "rebuilding {} with {}",
+        database.display(),
+        embedder_name(config, model_free)
+    )?;
     let embedder = if model_free {
         None
     } else {
@@ -882,7 +884,15 @@ async fn rebuild_locked(
         err,
     )
     .await?;
-    print_report(out, config_path, config, &database, &log_dir, &report)?;
+    print_report(
+        out,
+        config_path,
+        config,
+        model_free,
+        &database,
+        &log_dir,
+        &report,
+    )?;
     let Some(embedder) = embedder else {
         // No vector was made, so there is nothing to vouch for or to record.
         return Ok(());
@@ -1069,6 +1079,7 @@ fn print_report(
     out: &mut dyn Write,
     config_path: &Path,
     config: &Config,
+    model_free: bool,
     database: &Path,
     log_dir: &Path,
     report: &RebuildReport,
@@ -1088,7 +1099,7 @@ fn print_report(
         "events: {} applied, {} voided, {} quarantined",
         replayed.applied, replayed.skipped_voided, replayed.quarantined
     )?;
-    if config.embedder.provider == models::NONE_PROVIDER {
+    if model_free {
         return writeln!(
             out,
             "embeddings: model-free, kept {} vectors, {} pending",
@@ -1099,18 +1110,19 @@ fn print_report(
         out,
         "embeddings: re-embedded {} nodes and summaries with {} at {} dimensions, {} failed, {} pending",
         embedded.re_embedded,
-        embedder_name(config),
+        embedder_name(config, model_free),
         config.embedding_dims,
         embedded.failed,
         embedded.pending
     )
 }
 
-/// What to call the configured embedder in a report. A mock has no model.
-fn embedder_name(config: &Config) -> &str {
+/// What to call the configured embedder in a report. A mock has no model, and
+/// under provider none no embedder is built and stored vectors are kept.
+fn embedder_name(config: &Config, model_free: bool) -> &str {
     if config.embedder.provider == models::MOCK_PROVIDER {
         "the mock embedder"
-    } else if config.embedder.provider == models::NONE_PROVIDER {
+    } else if model_free {
         "no embedder (model-free)"
     } else {
         &config.embedder.model
@@ -2675,8 +2687,8 @@ mod tests {
         local.embedder.provider = models::LOCAL_PROVIDER.to_string();
 
         // Act / Assert
-        assert_eq!(embedder_name(&local), liam_model::EMBEDDER_MODEL_ID);
-        assert_eq!(embedder_name(&config()), "the mock embedder");
+        assert_eq!(embedder_name(&local, false), liam_model::EMBEDDER_MODEL_ID);
+        assert_eq!(embedder_name(&config(), false), "the mock embedder");
     }
 
     #[tokio::test]

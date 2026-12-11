@@ -260,5 +260,5 @@ async fn a_model_free_config_rebuilds_without_an_embedder_and_says_so() {
 
     // Assert
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
-    assert!(text(&output.stdout).contains("model-free"));
+    assert!(text(&output.stdout).contains("embeddings: model-free, kept 0 vectors, 1 pending\n"));
 }
