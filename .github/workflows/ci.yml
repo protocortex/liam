@@ -183,9 +183,9 @@ jobs:
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
           tool: cargo-deny
-      # It checks every feature, so the model stack that only the `onnx` build
-      # links (fastembed, ort, hf-hub) is covered, and so are the ignores in
-      # deny.toml that name it.
+      # It checks the default features, which include `onnx`, so the model
+      # stack that only the `onnx` build links (fastembed, ort, hf-hub) is
+      # covered, and so are the ignores in deny.toml that name it.
       # cargo-deny reads Cargo metadata only, so it cannot see the native
       # libraries a dependency links. That blind spot is covered by the manual
       # review note in deny.toml, not by this job.
