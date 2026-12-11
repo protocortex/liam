@@ -191,6 +191,11 @@ impl SummaryConfig {
             );
         }
         for (key, value) in [
+            ("word_min_similarity", f64::from(self.word_min_similarity)),
+            (
+                "word_min_attach_similarity",
+                f64::from(self.word_min_attach_similarity),
+            ),
             ("recluster_change_ratio", self.recluster_change_ratio),
             ("dissolve_overlap", self.dissolve_overlap),
         ] {
@@ -283,6 +288,22 @@ mod tests {
                 "min_summary_similarity = nan",
                 "summary.min_summary_similarity",
             ),
+            ("word_min_similarity = 0.0", "summary.word_min_similarity"),
+            ("word_min_similarity = 1.1", "summary.word_min_similarity"),
+            ("word_min_similarity = -0.1", "summary.word_min_similarity"),
+            ("word_min_similarity = nan", "summary.word_min_similarity"),
+            (
+                "word_min_attach_similarity = 0.0",
+                "summary.word_min_attach_similarity",
+            ),
+            (
+                "word_min_attach_similarity = 1.1",
+                "summary.word_min_attach_similarity",
+            ),
+            (
+                "word_min_attach_similarity = nan",
+                "summary.word_min_attach_similarity",
+            ),
             (
                 "recluster_change_ratio = 0.0",
                 "summary.recluster_change_ratio",
@@ -312,6 +333,9 @@ mod tests {
             "min_similarity = 1.0",
             "min_attach_similarity = -1.0",
             "min_attach_similarity = 1.0",
+            "word_min_similarity = 1.0",
+            "word_min_similarity = 0.01",
+            "word_min_attach_similarity = 1.0",
             "min_summary_similarity = -1.0",
             "min_summary_similarity = 1.0",
             "recluster_change_ratio = 1.0",

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use liam_daemon::config::Config;
+use liam_daemon::config::{Config, EmbedderConfig, EmbedderProfile};
 use liam_daemon::consolidation::hooks::{
     ConsolidationHookSet, ExtractionHook, SummaryHook, TierHook,
 };
@@ -126,13 +126,21 @@ fn extraction_hook(setup: &JobSetup<'_>) -> anyhow::Result<Option<Arc<dyn Extrac
     Ok(Some(Arc::new(extraction_setup::build(config, files)?)))
 }
 
+/// Summaries compare items by their words where the profile has no model.
+fn summary_basis(embedder: &EmbedderConfig) -> SummaryBasis {
+    match embedder.resolved_profile() {
+        EmbedderProfile::ModelFree => SummaryBasis::Words,
+        EmbedderProfile::Hybrid | EmbedderProfile::Adaptive => SummaryBasis::Vectors,
+    }
+}
+
 fn summary_hook(setup: &JobSetup<'_>) -> Option<Arc<dyn SummaryHook>> {
     let config = &setup.config.summary;
     config.enabled.then(|| {
         Arc::new(SummaryHooks {
             config: config.clone(),
             embedder: Arc::new(StoreEmbedder(setup.embedder.clone())),
-            basis: SummaryBasis::Vectors,
+            basis: summary_basis(&setup.config.embedder),
         }) as Arc<dyn SummaryHook>
     })
 }

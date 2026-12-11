@@ -106,3 +106,22 @@ async fn a_run_with_summaries_disabled_skips_the_summary_step() {
         .iter()
         .any(|step| step == "summarize:skipped"));
 }
+
+#[test]
+fn the_summary_basis_is_words_without_a_model_and_vectors_with_one() {
+    for (provider, expected) in [
+        ("none", SummaryBasis::Words),
+        ("local", SummaryBasis::Vectors),
+        ("mock", SummaryBasis::Vectors),
+    ] {
+        // Arrange
+        let mut config = Harness::new().config;
+        config.embedder.provider = provider.to_string();
+
+        // Act
+        let basis = summary_basis(&config.embedder);
+
+        // Assert
+        assert_eq!(basis, expected, "{provider}");
+    }
+}
