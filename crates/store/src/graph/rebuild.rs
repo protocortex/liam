@@ -8,6 +8,7 @@ use liam_log::event::{EdgeRow, LogPayload, NodeRow, RowEffect, TombstoneTable};
 use liam_log::hash::{edge_row_hash, node_row_hash};
 use uuid::Uuid;
 
+use super::kept_vectors;
 use super::log_cursor;
 use super::log_open::hash_of;
 use super::logged_write::{commit_or_abandon, HeldLog, SharedLog};
@@ -329,19 +330,25 @@ impl<B: Backend> Graph<B> {
         // re-created at the configured width, which a changed embedder may have
         // moved. Kept, it is stashed and emptied in this same transaction, so
         // a crash never leaves vectors deleted without their stash.
-        let kept = match vectors {
-            RebuildVectors::Keep => self.keep_statements(),
-            RebuildVectors::Reembed => None,
+        // Re-embedding must also drop a stash an interrupted keeping rebuild
+        // left, or its old-model vectors would come back after the replay.
+        let vector_statements = match vectors {
+            RebuildVectors::Keep => self
+                .keep_statements()
+                .unwrap_or_else(|| self.backend.vector_reset_statements(self.dims)),
+            RebuildVectors::Reembed => self
+                .backend
+                .vector_reset_statements(self.dims)
+                .into_iter()
+                .chain(kept_vectors::drop_stash_statements())
+                .collect(),
         };
-        let statements = kept
-            .unwrap_or_else(|| self.backend.vector_reset_statements(self.dims))
-            .into_iter()
-            .chain(
-                DERIVED_TABLES
-                    .iter()
-                    .filter(|(_, clear)| adopting || *clear == Clear::Always)
-                    .map(|(table, _)| format!("DELETE FROM {table}")),
-            );
+        let statements = vector_statements.into_iter().chain(
+            DERIVED_TABLES
+                .iter()
+                .filter(|(_, clear)| adopting || *clear == Clear::Always)
+                .map(|(table, _)| format!("DELETE FROM {table}")),
+        );
         let mut tx = self.backend.begin().await?;
         let cleared = async {
             for sql in statements {

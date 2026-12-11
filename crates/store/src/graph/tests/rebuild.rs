@@ -1684,6 +1684,56 @@ async fn reembed_rebuilds_as_before_and_never_creates_a_stash() {
     assert_eq!(live.embedded(), ["alpha", "beta"]);
 }
 
+/// Embeds a text under a different seed than `StubEmbedder`, so its vectors
+/// tell apart from the ones an earlier embedder stored.
+struct ReseededEmbedder;
+
+impl ReseededEmbedder {
+    fn vector_for(text: &str) -> Vec<f32> {
+        StubEmbedder::vector_for(DIMS, &format!("reseeded:{text}"))
+    }
+}
+
+#[async_trait::async_trait]
+impl ContentEmbedder for ReseededEmbedder {
+    async fn embed(&self, text: &str) -> std::result::Result<Vec<f32>, EmbedError> {
+        Ok(Self::vector_for(text))
+    }
+}
+
+#[tokio::test]
+async fn reembed_after_an_interrupted_keep_drops_the_stash_and_embeds_every_node_anew() {
+    // Arrange
+    let env = Env::new();
+    let ids = interrupted_keep_rebuild(&env).await;
+    let contents = ["alpha", "beta", "gamma"];
+    for content in contents {
+        assert_ne!(
+            ReseededEmbedder::vector_for(content),
+            StubEmbedder::vector_for(DIMS, content)
+        );
+    }
+    let live = open_without_embedder(&env, "live.db").await;
+    assert_eq!(stash_tables(&live.graph).await, STASH_TABLES);
+    let live = Opened {
+        graph: live.graph.with_embedder(Arc::new(ReseededEmbedder)),
+        ..live
+    };
+
+    // Act
+    let (live, report) = rebuilt_with(live, RebuildMode::Replace, RebuildVectors::Reembed).await;
+
+    // Assert
+    assert_eq!(report.kept_vectors, 0);
+    assert_eq!(stash_tables(&live.graph).await, Vec::<String>::new());
+    for (id, content) in ids.iter().zip(contents) {
+        assert_eq!(
+            stored_vector(&live.graph, id.as_str()).await,
+            ReseededEmbedder::vector_for(content)
+        );
+    }
+}
+
 #[tokio::test]
 async fn keep_leaves_the_signature_index_holding_every_kept_node() {
     // Arrange

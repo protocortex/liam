@@ -19,6 +19,13 @@ const STASH_TABLES: [&str; 3] = [KEPT_VECTORS_TABLE, KEPT_QUANT_TABLE, KEPT_SUMM
 const STASH_EXISTS_SQL: &str = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1";
 const ANY_VECTOR_SQL: &str = "SELECT node_id FROM node_vectors LIMIT 1";
 
+/// Drops every stash table, whether or not it exists.
+pub(super) fn drop_stash_statements() -> impl Iterator<Item = String> {
+    STASH_TABLES
+        .into_iter()
+        .map(|table| format!("DROP TABLE IF EXISTS {table}"))
+}
+
 /// `INSERT OR IGNORE` throughout, so a stash a failed rebuild left keeps what it
 /// held and a second rebuild never overwrites it.
 fn stash_statements() -> [String; 4] {
@@ -145,9 +152,8 @@ impl<B: Backend> Graph<B> {
                     tx.execute(&sql, &[]).await?;
                 }
             }
-            for table in STASH_TABLES {
-                tx.execute(&format!("DROP TABLE IF EXISTS {table}"), &[])
-                    .await?;
+            for sql in drop_stash_statements() {
+                tx.execute(&sql, &[]).await?;
             }
             Ok(restored)
         }
