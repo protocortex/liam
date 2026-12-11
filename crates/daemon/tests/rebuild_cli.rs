@@ -235,3 +235,30 @@ async fn a_store_older_than_the_log_is_cleared_by_a_refused_start_then_a_rebuild
     assert_eq!(rebuild.status.code(), Some(0), "{}", text(&rebuild.stderr));
     assert!(text(&rebuild.stdout).contains("nodes: 1"));
 }
+
+#[tokio::test]
+async fn a_model_free_config_rebuilds_without_an_embedder_and_says_so() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    fixture(dir.path()).await;
+    let config = dir.path().join("liam.toml");
+    let mut toml = std::fs::read_to_string(&config).unwrap();
+    toml.push_str("[embedder]\nprovider = \"none\"\n");
+    std::fs::write(&config, toml).unwrap();
+
+    // Act
+    let output = liam(
+        dir.path(),
+        &[
+            "--config",
+            config.to_str().unwrap(),
+            "rebuild",
+            "--database",
+            "liam.db",
+        ],
+    );
+
+    // Assert
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(text(&output.stdout).contains("model-free"));
+}
