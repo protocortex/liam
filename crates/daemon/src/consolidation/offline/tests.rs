@@ -112,18 +112,19 @@ async fn a_run_over_a_stopped_store_commits_and_says_so() {
 }
 
 #[tokio::test]
-async fn a_run_under_the_none_provider_writes_no_fingerprint() {
+async fn a_run_under_the_none_provider_leaves_an_existing_fingerprint_unchanged() {
     // Arrange
-    let mut setup = Setup::new();
+    let mut setup = Setup::new().seeded().await;
+    let sidecar = embedder_fingerprint::fingerprint_path_for(&setup.database());
+    let before = std::fs::read(&sidecar).unwrap();
     setup.config.embedder.provider = models::NONE_PROVIDER.to_string();
-    let setup = setup.seeded().await;
 
     // Act
     let (outcome, _) = setup.run().await.unwrap();
 
     // Assert
     assert_eq!(outcome, RunOutcome::Committed);
-    assert!(!embedder_fingerprint::fingerprint_path_for(&setup.database()).exists());
+    assert_eq!(std::fs::read(&sidecar).unwrap(), before);
 }
 
 #[tokio::test]

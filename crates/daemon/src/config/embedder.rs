@@ -301,18 +301,29 @@ mod tests {
     }
 
     #[test]
-    fn a_hybrid_profile_without_a_provider_line_sets_local_and_accepts_mock() {
+    fn a_hybrid_profile_without_a_provider_line_sets_local() {
         // Arrange
         let bare = "[embedder]\nprofile = \"hybrid\"\n";
-        let with_mock = "[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\n";
 
         // Act
         let implied = load(bare).unwrap();
-        let mocked = load(with_mock).unwrap();
 
         // Assert
         assert_eq!(implied.embedder.provider, "local");
-        assert_eq!(mocked.embedder.provider, "mock");
+    }
+
+    #[test]
+    fn the_hybrid_and_adaptive_profiles_accept_the_mock_provider() {
+        for profile in ["hybrid", "adaptive"] {
+            // Arrange
+            let text = format!("[embedder]\nprofile = \"{profile}\"\nprovider = \"mock\"\n");
+
+            // Act
+            let config = load(&text).unwrap();
+
+            // Assert
+            assert_eq!(config.embedder.provider, "mock", "{profile}");
+        }
     }
 
     #[test]

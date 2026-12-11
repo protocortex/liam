@@ -562,8 +562,11 @@ fn a_stdio_session_lists_the_tools_and_ends_when_the_client_closes_its_input() {
 /// Where the model-free tests point the model cache, so a download would
 /// leave files there.
 const SCRATCH_MODELS_DIR: &str = "models";
-const DOWNLOADING_LINE: &str = "downloading";
-const MODEL_FREE_PROFILE: &str = "model-free";
+// Copied from the start messages in main.rs; keep them in step.
+const DOWNLOADING_LINE: &str =
+    "the arctic model is downloading and recall runs keyword-only until it finishes";
+const MODEL_FREE_LINE: &str = "the model-free profile is active: embedder.provider is none, so no \
+     embedding model is loaded or downloaded";
 
 /// A config that asks for `provider`, `profile` and a model cache inside the
 /// scratch directory, which `HOME` also points at.
@@ -596,7 +599,8 @@ fn a_model_free_daemon_is_ready_answers_tools_and_downloads_nothing() {
     // Assert
     assert!(tools.contains("\"name\":\"recall\""), "{tools}");
     assert!(status.success(), "{status:?}\n{log}");
-    assert!(log.contains(MODEL_FREE_PROFILE), "{log}");
+    let model_free_lines = log.lines().filter(|l| l.contains(MODEL_FREE_LINE)).count();
+    assert_eq!(model_free_lines, 1, "{log}");
     assert!(!log.contains(DOWNLOADING_LINE), "{log}");
     let models = scratch.path().join(SCRATCH_MODELS_DIR);
     let downloaded = std::fs::read_dir(&models).is_ok_and(|mut entries| entries.next().is_some());
