@@ -1025,6 +1025,61 @@ async fn an_absent_embedder_skips_dedup_with_one_info_line_and_one_embed_call() 
     assert_eq!(events.at(Level::WARN), 0);
 }
 
+/// Counts loads and fails them: a dormant slot must never ask for one.
+struct RefusingLoader(AtomicUsize);
+
+impl crate::models::EmbedderLoader for RefusingLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn liam_model::Embedder>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        anyhow::bail!("a consolidation run must not load the model")
+    }
+}
+
+struct NoRelief;
+
+impl crate::memory_relief::FreedMemory for NoRelief {
+    fn release(&self) {}
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dormant_embedder_skips_dedup_with_no_load_and_the_cursor_unchanged() {
+    // Arrange: a run that moved the cursor, then many new nodes
+    let env = Env::new();
+    let shared = env.seeded().await;
+    env.consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+    let cursor_path = dedup_cursor::cursor_path_for(&env.database_path());
+    let cursor_before = dedup_cursor::load(&cursor_path).unwrap();
+    {
+        let store = shared.get().await.unwrap();
+        for i in 0..ABSENT_RUN_NODES {
+            store.insert(note(&format!("x{i}"))).await.unwrap();
+        }
+    }
+    let loader = Arc::new(RefusingLoader(AtomicUsize::new(0)));
+    let slot = Arc::new(crate::models::EmbedderSlot::on_demand(
+        loader.clone(),
+        std::time::Duration::from_secs(60),
+        Arc::new(NoRelief),
+        tokio_util::sync::CancellationToken::new(),
+    ));
+    let mut run = env.consolidator(maintenance(), honest());
+    run.parts.embedder = Arc::new(crate::models::StoreEmbedder(Arc::new(
+        crate::models::SlotEmbedder::new(slot, 8),
+    )));
+
+    // Act
+    let manifest = run.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert!(cursor_before.is_some(), "the first run moved the cursor");
+    assert_eq!(manifest.outcome, Some(RunOutcome::Committed));
+    assert_eq!(loader.0.load(Ordering::SeqCst), 0);
+    assert_eq!(dedup_cursor::load(&cursor_path).unwrap(), cursor_before);
+}
+
 #[tokio::test]
 async fn an_absent_embedder_leaves_the_resume_position_where_the_caller_passed_it() {
     // Arrange

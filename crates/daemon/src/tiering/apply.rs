@@ -305,7 +305,7 @@ async fn embed_missing(
         drop(permit);
         match embedded {
             Err(_) => return Err(Embedding::DeadlineHit),
-            Ok(Err(ModelError::Absent)) => return Err(Embedding::Absent),
+            Ok(Err(ModelError::Absent | ModelError::Dormant)) => return Err(Embedding::Absent),
             Ok(Err(error)) => return Err(Embedding::Failed(error.to_string())),
             Ok(Ok(vector)) => vectors.push((text.node_id, vector)),
         }

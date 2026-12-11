@@ -114,6 +114,33 @@ test_quick_with_daemon_only_exits_2() {
     fail "--quick with --daemon-only must exit 2"
 }
 
+test_profile_without_value_exits_2() {
+  [ "$(exit_code "$script" --profile)" = 2 ] || fail "--profile without a value must exit 2"
+}
+
+test_unknown_profile_exits_2_with_a_message() {
+  local code=0 error
+  error="$("$script" --profile bogus 2>&1 >/dev/null)" || code=$?
+  [ "$code" = 2 ] || fail "an unknown profile must exit 2, got $code"
+  [[ "$error" == *"unknown profile: bogus"* ]] ||
+    fail "the unknown profile message must name the profile: $error"
+}
+
+# A cargo stub that passes the gate, so a --quick run reaches the end.
+test_adaptive_profile_is_accepted() {
+  local bin="$tmp/okbin" code=0
+  mkdir -p "$bin"
+  cat > "$bin/cargo" <<'CARGO'
+#!/usr/bin/env bash
+printf 'BASELINE recall_at_10=0.9000\nBASELINE ndcg_at_10=0.8000\n'
+printf 'BASELINE page_count=130\nBASELINE page_size=4096\n'
+CARGO
+  chmod +x "$bin/cargo"
+  PATH="$bin:$PATH" "$script" --quick --profile adaptive --out "$tmp/adaptive.toml" \
+    >/dev/null 2>&1 || code=$?
+  [ "$code" = 0 ] || fail "--profile adaptive must be accepted, got exit $code"
+}
+
 # A cargo stub that fails after printing the gate's BASELINE lines.
 test_failing_gate_still_writes_the_output() {
   local bin="$tmp/failbin" code=0
@@ -139,6 +166,38 @@ test_gate_parser_writes_toml() {
   expected=$'[deterministic]\nrecall_at_10 = 0.9714\nndcg_at_10 = 0.8192\npage_count = 122\npage_size = 4096'
   actual="$(source "$script"; gate_toml "$canned")"
   [ "$actual" = "$expected" ] || fail "gate parser output differs: $actual"
+}
+
+test_adaptive_config_keeps_its_keys_under_the_embedder_table() {
+  local config="$tmp/adaptive.toml" embedder
+  (
+    source "$script"
+    # shellcheck disable=SC2034 # read by write_daemon_config
+    daemon_sock="$tmp/s.sock"
+    write_daemon_config "$tmp/home" "$tmp/cache" adaptive
+    cp "$tmp/home/liam.toml" "$config"
+  )
+  embedder="$(sed -n '/^\[embedder\]/,/^\[encryption\]/p' "$config")"
+  [[ "$embedder" == *'profile = "adaptive"'* ]] ||
+    fail "the adaptive profile must sit under [embedder]: $embedder"
+  [[ "$embedder" == *'idle_unload_secs = '* ]] ||
+    fail "idle_unload_secs must sit under [embedder]: $embedder"
+  [ "$(grep -c 'profile = ' "$config")" = 1 ] || fail "profile must be written once"
+}
+
+test_the_unload_line_is_the_one_the_daemon_logs() {
+  local line
+  line="$(source "$script"; echo "$UNLOAD_LOG_LINE")"
+  grep -qF "\"$line\"" "$here/../crates/daemon/src/models/on_demand.rs" ||
+    fail "the daemon never logs the unload line: $line"
+}
+
+test_the_recall_is_an_mcp_tool_call() {
+  local lines
+  lines="$(source "$script"; recall_messages baseline)"
+  [[ "$lines" == *'"method":"initialize"'* ]] || fail "the recall must open a session: $lines"
+  [[ "$lines" == *'"method":"tools/call"'* && "$lines" == *'"name":"recall"'* ]] ||
+    fail "the recall must call the recall tool: $lines"
 }
 
 test_missing_baseline_line_names_the_key() {
@@ -217,8 +276,14 @@ test_signal_leaves_nothing() {
 test_unknown_flag_exits_2
 test_out_without_value_exits_2
 test_quick_with_daemon_only_exits_2
+test_profile_without_value_exits_2
+test_unknown_profile_exits_2_with_a_message
+test_adaptive_profile_is_accepted
 test_failing_gate_still_writes_the_output
 test_gate_parser_writes_toml
+test_adaptive_config_keeps_its_keys_under_the_embedder_table
+test_the_unload_line_is_the_one_the_daemon_logs
+test_the_recall_is_an_mcp_tool_call
 test_missing_baseline_line_names_the_key
 test_real_report_parser_writes_toml
 test_bench_report_parser_writes_toml

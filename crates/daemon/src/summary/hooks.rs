@@ -16,9 +16,10 @@ use async_trait::async_trait;
 use liam_daemon::config::SummaryConfig;
 use liam_daemon::consolidation::hooks::{SummaryCtx, SummaryHook, SummaryReport};
 use liam_daemon::lexical::WordVectors;
+use liam_daemon::models::skips_quietly;
 use liam_store::{
-    ChildKind, ContentEmbedder, DefaultGraph, EventRef, Millis, NewSummary, PutOutcome, Summary,
-    SummaryChild, SummaryInput,
+    ChildKind, ContentEmbedder, DefaultGraph, EmbedError, EventRef, Millis, NewSummary, PutOutcome,
+    Summary, SummaryChild, SummaryInput,
 };
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -324,6 +325,11 @@ impl<'a> Run<'a> {
                 self.report.unwritten += 1;
                 return Ok(false);
             }
+            Err(error) if skips_quietly(&error) => {
+                debug!(level, "summary: no model is loaded to embed a sentence");
+                self.report.unwritten += 1;
+                return Ok(false);
+            }
             Err(error) => {
                 warn!(level, %error, "summary: a sentence could not be embedded");
                 self.report.unwritten += 1;
@@ -377,7 +383,7 @@ impl<'a> Run<'a> {
 
     /// The sentence of `members` the summary quotes, chosen by embeddings or
     /// by words as the basis says.
-    async fn write_text(&self, members: &[&Item]) -> anyhow::Result<Written> {
+    async fn write_text(&self, members: &[&Item]) -> Result<Written, EmbedError> {
         match self.params.basis {
             SummaryBasis::Vectors => {
                 let facts: Vec<Member<'_>> = members

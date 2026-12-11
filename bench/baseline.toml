@@ -37,3 +37,9 @@ idle_samples = 60
 idle_rss_kb_max = 1051888
 idle_rss_kb_last = 1051872
 idle_cpu_percent_mean = 0.70
+
+# Placeholder: the owner fills this from `scripts/baseline.sh --daemon-only --profile adaptive`
+# with the real model on the Mac. Targets: adaptive idle RSS after the unload within 50 MB of
+# the model-free idle (about 15 MB); hybrid idle at or below the 2026-12-11 relief
+# measurement (549 MB footprint, about 790 MB RSS).
+[reference.daemon_adaptive]

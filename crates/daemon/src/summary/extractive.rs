@@ -9,7 +9,7 @@
 use tokio::time::Instant;
 
 use liam_daemon::lexical::WordVectors;
-use liam_store::ContentEmbedder;
+use liam_store::{ContentEmbedder, EmbedError};
 
 use super::tree::Features;
 
@@ -116,12 +116,13 @@ pub enum Written {
 ///
 /// # Errors
 ///
-/// Fails when a sentence cannot be embedded.
+/// Fails with the embedder's own error when a sentence cannot be embedded, so
+/// a caller can tell an unloaded model from a broken one.
 pub async fn write(
     embedder: &dyn ContentEmbedder,
     members: &[Member<'_>],
     deadline: Instant,
-) -> anyhow::Result<Written> {
+) -> Result<Written, EmbedError> {
     let dense: Vec<Features> = members
         .iter()
         .map(|member| Features::Dense(member.vector.to_vec()))
@@ -135,9 +136,7 @@ pub async fn write(
             if Instant::now() >= deadline {
                 return Ok(Written::DeadlineReached);
             }
-            let vector = embedder.embed(&text).await.map_err(|error| {
-                anyhow::anyhow!("could not embed a sentence of {}: {error}", member.id)
-            })?;
+            let vector = embedder.embed(&text).await?;
             candidates.push(Candidate {
                 member_id: member.id.to_string(),
                 position,

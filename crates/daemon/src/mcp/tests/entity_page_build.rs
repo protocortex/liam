@@ -773,6 +773,47 @@ async fn an_absent_embedder_builds_the_page_from_words_and_records_no_retry() {
     assert!(server.page_retries().recorded().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_dormant_embedder_builds_the_page_from_words_and_loads_nothing() {
+    // Arrange: a mention with no stored vector, over an adaptive slot with no model
+    let loader = Arc::new(super::adaptive_dormant::CountingLoader::default());
+    let (server, slot) = super::adaptive_dormant::adaptive_server(&loader).await;
+    let store = server.store().await.unwrap();
+    let page = entity(&store, "Kim").await;
+    let bare = store
+        .insert(NewNode::now("fact", "note", "Kim likes tea."))
+        .await
+        .unwrap();
+    store
+        .relate(&page, &bare, relation::MENTIONS)
+        .await
+        .unwrap();
+
+    // Act
+    crate::resynthesize_stale(
+        &server,
+        &store,
+        &crate::Resynthesis {
+            max_per_tick: 5,
+            synthesis_timeout_secs: 5,
+        },
+        None,
+    )
+    .await;
+
+    // Assert
+    let text = page_named(&store, "Kim")
+        .await
+        .hit
+        .retrieved
+        .as_text()
+        .to_string();
+    assert!(text.ends_with(": Kim likes tea."), "{text}");
+    assert!(server.page_retries().recorded().is_empty());
+    assert_eq!(loader.loads(), 0);
+    assert!(slot.take_loads().is_empty());
+}
+
 #[tokio::test]
 async fn a_loading_embedder_still_fails_the_build_for_a_mention_without_a_vector() {
     // Arrange
