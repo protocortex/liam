@@ -15,7 +15,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use liam_store::{ContentEmbedder, DefaultGraph, Millis, NodeId, FOREVER};
 
-use super::dedup::merge_near_duplicates;
+use super::dedup::{merge_near_duplicates, LOG_TARGET as DEDUP_LOG_TARGET};
 use super::dedup_cursor;
 use super::determinism::rng_for;
 use super::hooks::{ConsolidationHookSet, ExtractCtx, SummaryCtx, TierCtx};
@@ -444,6 +444,13 @@ impl Consolidator {
         )
         .await;
         match merged {
+            Ok(report) if report.embedder_absent => {
+                tracing::info!(
+                    target: DEDUP_LOG_TARGET,
+                    "no embedder is configured, the near-duplicate pass is skipped"
+                );
+                Ok(StepOutcome::Done)
+            }
             Ok(report) => {
                 tracing::info!(?report, "consolidation: near-duplicates merged");
                 if report.candidates == 0 && report.unembedded > 0 {

@@ -11,11 +11,14 @@ use liam_log::dedup::BloomConfig;
 use liam_log::event::{LogEvent, LogPayload};
 use liam_log::wal::{SystemClock, WalConfig, WalError, WalWriter};
 use liam_log::{LogOffset, LogWriter};
+use liam_model::ModelError;
 use liam_store::{EmbedError, GraphConfig, NewNode, SharedLog, BEGINNING};
+use tracing::Level;
 
 use super::*;
 use crate::consolidation::hooks::{ExtractionHook, TierCtx, TierHook, TierReport};
 use crate::event_log;
+use crate::test_events::count_events;
 
 pub(super) const DIMS: usize = 8;
 pub(super) const MARGIN: f64 = 0.02;
@@ -27,6 +30,8 @@ pub(super) const TOPICS: usize = 6;
 pub(super) const DUPLICATE: &str = "topic0 detail again";
 const MANY_NODES: usize = 520;
 const NEARLY_EXACT: f32 = 0.9999;
+const ABSENT_RUN_NODES: usize = 600;
+const DEDUP_TARGET: &str = "liam_daemon::consolidation::dedup";
 pub(super) const WAL: WalConfig = WalConfig {
     segment_max_bytes: 1 << 20,
     rotate_interval_secs: 3600,
@@ -946,6 +951,95 @@ async fn nodes_a_run_could_not_embed_are_deduplicated_once_the_embedder_is_loade
         !state(&shared).await.1.is_empty(),
         "the duplicate is linked"
     );
+}
+
+/// Counts every embed call, then answers like the embedder it wraps.
+struct CountingEmbedder {
+    inner: Arc<dyn ContentEmbedder>,
+    calls: AtomicUsize,
+}
+
+impl CountingEmbedder {
+    fn over(inner: Arc<dyn ContentEmbedder>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ContentEmbedder for CountingEmbedder {
+    async fn embed(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.embed(text).await
+    }
+}
+
+/// The embedder of a store whose provider is none.
+struct AbsentEmbedder;
+
+#[async_trait]
+impl ContentEmbedder for AbsentEmbedder {
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Err(Box::new(ModelError::Absent))
+    }
+}
+
+#[tokio::test]
+async fn an_absent_embedder_skips_dedup_with_one_info_line_and_one_embed_call() {
+    // Arrange: a run that moved the cursor, then many new nodes
+    let env = Env::new();
+    let shared = env.seeded().await;
+    env.consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+    let cursor_path = dedup_cursor::cursor_path_for(&env.database_path());
+    let cursor_before = dedup_cursor::load(&cursor_path).unwrap();
+    {
+        let store = shared.get().await.unwrap();
+        for i in 0..ABSENT_RUN_NODES {
+            store.insert(note(&format!("x{i}"))).await.unwrap();
+        }
+    }
+    let absent = CountingEmbedder::over(Arc::new(AbsentEmbedder));
+    let mut run = env.consolidator(maintenance(), honest());
+    run.parts.embedder = absent.clone();
+    let (events, _guard) = count_events(DEDUP_TARGET);
+
+    // Act
+    let manifest = run.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert!(cursor_before.is_some(), "the first run moved the cursor");
+    assert_eq!(manifest.outcome, Some(RunOutcome::Committed));
+    assert_eq!(absent.calls(), 1);
+    assert_eq!(dedup_cursor::load(&cursor_path).unwrap(), cursor_before);
+    assert_eq!(events.at(Level::INFO), 1);
+    assert_eq!(events.at(Level::WARN), 0);
+}
+
+#[tokio::test]
+async fn a_store_left_by_an_absent_run_is_deduplicated_by_a_working_embedder() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    let mut absent = env.consolidator(maintenance(), honest());
+    absent.parts.embedder = Arc::new(AbsentEmbedder);
+    absent.consolidate(&shared).await.unwrap();
+    let mut run = env.consolidator(maintenance(), honest());
+    run.parts.embedder = Arc::new(TopicEmbedder);
+
+    // Act
+    run.consolidate(&shared).await.unwrap();
+
+    // Assert
+    assert_eq!(state(&shared).await.1, duplicate_links());
 }
 
 #[test]

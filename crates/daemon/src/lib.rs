@@ -51,5 +51,7 @@ pub mod store_open;
 pub mod storelock;
 pub mod system_ram;
 pub mod telemetry;
+#[cfg(test)]
+mod test_events;
 pub mod uninstall;
 pub mod upgrade;
