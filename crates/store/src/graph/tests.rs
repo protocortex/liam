@@ -21,6 +21,7 @@ mod fact_arbitration;
 mod fact_batch;
 mod fact_log;
 mod fact_read;
+mod feedback_rank;
 mod fingerprint_and_staleness;
 mod fts5_and_lexical;
 mod gc;

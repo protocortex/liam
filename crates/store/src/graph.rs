@@ -578,6 +578,35 @@ fn rrf_fuse(
     rrf
 }
 
+/// What a lineage's net counted verdicts add to a fused score: bounded by
+/// `weight / (rrf_k + 1)`, so it can reorder neighbours but never lift a hit
+/// past a whole rank step on its own, and odd in `net`.
+fn feedback_bonus(weight: f64, net: i64, rrf_k: f64) -> f64 {
+    let net = net as f64;
+    weight * net / (net.abs() + 1.0) / (rrf_k + 1.0)
+}
+
+/// Adds each arm-ranked id's feedback bonus to its fused score, never taking
+/// one below zero, and returns the change made per id. An id with no verdicts
+/// is left as it was.
+fn rank_feedback(
+    rrf: &mut HashMap<String, f64>,
+    nets: &HashMap<String, i64>,
+    weight: f64,
+    rrf_k: f64,
+) -> HashMap<String, f64> {
+    let mut applied = HashMap::new();
+    for (id, score) in rrf.iter_mut() {
+        let Some(net) = nets.get(id).filter(|net| **net != 0) else {
+            continue;
+        };
+        let raised = (*score + feedback_bonus(weight, *net, rrf_k)).max(0.0);
+        applied.insert(id.clone(), raised - *score);
+        *score = raised;
+    }
+    applied
+}
+
 /// The ids that seed graph expansion: the top `k` by fused score, ties broken
 /// by `rowid` as in the final ranking. An id with no rowid (its row vanished
 /// since the search) sorts last among its ties.
@@ -656,6 +685,7 @@ fn score_and_rank(
                 decay,
                 valid_from: c.valid_from,
                 expanded: is_expanded,
+                feedback: 0.0,
             },
         ));
     }
@@ -672,6 +702,7 @@ pub struct Graph<B: Backend> {
     dims: usize,
     rrf_k: f64,
     expansion_weight: f64,
+    feedback_weight: f64,
     log: Option<SharedLog>,
     embedder: Option<Arc<dyn ContentEmbedder>>,
     /// The binary signature of every live node that has one.
@@ -746,6 +777,7 @@ impl<B: Backend> Graph<B> {
             dims: config.embedding_dims,
             rrf_k: config.rrf_k,
             expansion_weight: config.expansion_weight,
+            feedback_weight: config.feedback_weight,
             log: None,
             embedder: None,
             quant: QuantIndex::default(),
@@ -1179,7 +1211,13 @@ impl<B: Backend> Graph<B> {
         timings.cold = q.embedding.is_some().then(|| started.elapsed());
 
         let ranks = Ranks::of(&lexical, &vector, &cold);
-        let rrf = rrf_fuse(&lexical, &vector, &cold, self.rrf_k, self.cold_arm.weight);
+        let mut rrf = rrf_fuse(&lexical, &vector, &cold, self.rrf_k, self.cold_arm.weight);
+        let feedback = if self.feedback_weight > 0.0 {
+            let nets = self.net_verdicts(rrf.keys().map(String::as_str)).await?;
+            rank_feedback(&mut rrf, &nets, self.feedback_weight, self.rrf_k)
+        } else {
+            HashMap::new()
+        };
 
         // Seeds: top of the fused list. Expand their neighbours, down-weighted.
         let rowids = self.rowids_of(rrf.keys().map(String::as_str)).await?;
@@ -1245,7 +1283,7 @@ impl<B: Backend> Graph<B> {
             rows.retain(|c| !c.retrieved.is_inferred());
         }
 
-        let out = score_and_rank(
+        let mut out = score_and_rank(
             rows,
             &candidates,
             &ranks,
@@ -1255,6 +1293,9 @@ impl<B: Backend> Graph<B> {
             floor,
             q.k,
         );
+        for hit in &mut out {
+            hit.feedback = feedback.get(hit.hit.id.as_str()).copied().unwrap_or(0.0);
+        }
         Ok((out, timings))
     }
 
@@ -1396,6 +1437,41 @@ impl<B: Backend> Graph<B> {
                 .backend
                 .query(
                     &format!("SELECT id, rowid FROM nodes WHERE id IN ({placeholders})"),
+                    &params,
+                )
+                .await?;
+            for row in &rows {
+                out.insert(row.get_string(0)?, row.get_i64(1)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Each id's net counted verdicts (correct minus wrong) over its lineage,
+    /// in one query per chunk. An id with none is absent from the result.
+    async fn net_verdicts<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Result<HashMap<String, i64>> {
+        const CHUNK: usize = 500;
+        let ids: Vec<&str> = ids.collect();
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(CHUNK) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let params: Vec<Value> = chunk.iter().map(|id| (*id).into()).collect();
+            let rows = self
+                .backend
+                .query(
+                    &format!(
+                        "SELECT l.node_id, SUM(CASE WHEN f.correct = 1 THEN 1 ELSE -1 END)
+                         FROM node_lineage l
+                         JOIN item_feedback f ON f.lineage_key = l.lineage_key
+                         WHERE f.counted = 1 AND l.node_id IN ({placeholders})
+                         GROUP BY l.node_id"
+                    ),
                     &params,
                 )
                 .await?;
