@@ -142,7 +142,14 @@ fn summary_of(tag: usize) -> (NewSummary, Vec<SummaryChild>, Vec<EventRef>) {
 async fn seed<B: Backend>(g: &Graph<B>, tag: usize) -> Seeded {
     let (summary, children, sources) = summary_of(tag);
     let PutOutcome::Inserted(summary) = g
-        .put_summary(summary, &children, &sources, &[0.5; 8], &[], SUMMARY_WRITER)
+        .put_summary(
+            summary,
+            &children,
+            &sources,
+            Some(&[0.5; 8]),
+            &[],
+            SUMMARY_WRITER,
+        )
         .await
         .unwrap()
     else {
@@ -189,7 +196,7 @@ async fn run_op<B: Backend>(g: &Graph<B>, op: Op, seeded: &Seeded) -> Result<()>
                 summary,
                 &children,
                 &sources,
-                &[0.5; 8],
+                Some(&[0.5; 8]),
                 std::slice::from_ref(&seeded.summary),
                 SUMMARY_WRITER,
             )

@@ -52,7 +52,7 @@ fn candidate(member_id: &str, position: usize, text: &str, vector: Vec<f32>) -> 
         member_id: member_id.to_string(),
         position,
         text: text.to_string(),
-        vector,
+        features: Features::Dense(vector),
     }
 }
 
@@ -136,7 +136,7 @@ async fn the_sentence_nearest_the_centroid_wins() {
 #[test]
 fn a_centroid_tie_goes_to_the_lowest_memory_id_whatever_the_order() {
     // Arrange
-    let centre = axis(0);
+    let centre = Features::Dense(axis(0));
     let candidates = [
         candidate("m-2", 0, "from two", axis(0)),
         candidate("m-1", 0, "from one", axis(0)),
@@ -153,7 +153,7 @@ fn a_centroid_tie_goes_to_the_lowest_memory_id_whatever_the_order() {
 #[test]
 fn a_tie_inside_one_memory_goes_to_its_earlier_sentence() {
     // Arrange
-    let centre = axis(0);
+    let centre = Features::Dense(axis(0));
     let candidates = [
         candidate("m-1", 1, "second", axis(0)),
         candidate("m-1", 0, "first", axis(0)),
@@ -189,7 +189,7 @@ fn sentences_split_on_stops_followed_by_space_and_on_line_breaks_not_inside_numb
 #[test]
 fn a_sentence_whose_similarity_is_not_a_number_never_wins() {
     // Arrange
-    let centre = axis(0);
+    let centre = Features::Dense(axis(0));
     let candidates = [
         candidate("m-1", 0, "broken", vec![f32::NAN; DIMS]),
         candidate("m-2", 0, "sound", axis(1)),
@@ -222,7 +222,7 @@ async fn the_chosen_sentence_carries_its_own_vector() {
         written,
         Written::Sentence(Chosen {
             text: "zero is all there is.".to_string(),
-            vector: axis(0),
+            vector: Some(axis(0)),
         })
     );
 }
@@ -244,4 +244,87 @@ async fn a_deadline_that_has_passed_stops_the_cluster_before_it_embeds() {
 
     // Assert
     assert_eq!(written, Written::DeadlineReached);
+}
+
+fn word_member<'a>(id: &'a str, text: &'a str) -> WordMember<'a> {
+    WordMember { id, text }
+}
+
+fn word_candidate(member_id: &str, position: usize, text: &str) -> Candidate {
+    let words = WordVectors::fit(&[text]);
+    Candidate {
+        member_id: member_id.to_string(),
+        position,
+        text: text.to_string(),
+        features: Features::Words(words.vector(text)),
+    }
+}
+
+#[test]
+fn the_words_writer_quotes_the_sentence_nearest_the_tfidf_centroid() {
+    // Arrange
+    let members = [
+        word_member(
+            "a",
+            "The deploy pipeline builds the release image. Lunch is at noon.",
+        ),
+        word_member("b", "The deploy pipeline pushes the release image."),
+        word_member("c", "The release image goes through the deploy pipeline."),
+    ];
+
+    // Act
+    let text = write_words(&members);
+
+    // Assert
+    let text = text.unwrap();
+    assert!(text.contains("release image"), "{text}");
+    assert_ne!(text, "Lunch is at noon.");
+}
+
+#[test]
+fn the_words_writer_gives_the_same_text_for_the_same_members_in_any_order() {
+    // Arrange
+    let forward = [
+        word_member("a", "Deploys run nightly. The pipeline builds the image."),
+        word_member("b", "The pipeline builds the image for staging."),
+        word_member("c", "Staging gets the image from the pipeline."),
+    ];
+    let backward = [forward[2].clone(), forward[1].clone(), forward[0].clone()];
+
+    // Act
+    let first = write_words(&forward);
+    let second = write_words(&backward);
+
+    // Assert
+    assert!(first.is_some());
+    assert_eq!(first, second);
+}
+
+#[test]
+fn the_words_writer_has_no_summary_for_members_without_a_sentence() {
+    // Arrange
+    let members = [word_member("a", "  \n "), word_member("b", "")];
+
+    // Act
+    let text = write_words(&members);
+
+    // Assert
+    assert_eq!(text, None);
+}
+
+#[test]
+fn a_word_centroid_tie_goes_to_the_lowest_memory_id_then_the_earlier_sentence() {
+    // Arrange
+    let centre = word_candidate("m-0", 0, "alpha beta").features;
+    let candidates = [
+        word_candidate("m-2", 0, "alpha beta"),
+        word_candidate("m-1", 1, "alpha beta"),
+        word_candidate("m-1", 0, "alpha beta"),
+    ];
+
+    // Act
+    let chosen = nearest(&centre, &candidates).unwrap();
+
+    // Assert
+    assert_eq!((chosen.member_id.as_str(), chosen.position), ("m-1", 0));
 }

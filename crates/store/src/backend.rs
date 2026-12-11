@@ -7,6 +7,7 @@
 //! extension), so those are their own methods and each backend owns its dialect
 //! and its physical layout.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -123,6 +124,23 @@ pub trait Backend: Send + Sync + Sized {
     /// a stored vector of another width is an error. Does not serialize with
     /// writes or with other reads; see the trait's concurrency contract above.
     async fn vector_get(&self, node_id: &str, dims: usize) -> Result<Option<Vec<f32>>>;
+
+    /// Read. The vectors stored for `node_ids`, keyed by node id, with no entry
+    /// for an id that has none. The default reads them one at a time; a backend
+    /// overrides it to read them in batches.
+    async fn vector_get_many(
+        &self,
+        node_ids: &[&str],
+        dims: usize,
+    ) -> Result<HashMap<String, Vec<f32>>> {
+        let mut found = HashMap::new();
+        for id in node_ids {
+            if let Some(vector) = self.vector_get(id, dims).await? {
+                found.insert((*id).to_string(), vector);
+            }
+        }
+        Ok(found)
+    }
 
     /// Read. Nearest node ids to `query`, restricted to the live set at
     /// `as_of` and, when given, to `kind` and `scope`. Inferred nodes are left

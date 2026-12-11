@@ -42,8 +42,8 @@ pub use types::{
     NewNode, NewSummary, NodeText, OriginClaim, OriginVerdict, PredicateSpec, ProducerUsage,
     PurgeReport, PutOutcome, Query, ReconcileReport, RecordedHit, RecordedText, Residual,
     RetentionPolicy, RetentionRule, RetractOutcome, Retrieved, Summary, SummaryChild, SummaryEntry,
-    SummaryFailure, SummaryInput, SummaryInputs, Tier, TierMove, TreeState, UsageEntry,
-    UsageSnapshot, Vocabulary, DEFAULT_FEEDBACK_RANK_WEIGHT,
+    SummaryFailure, SummaryInput, Tier, TierMove, TreeState, UsageEntry, UsageSnapshot, Vocabulary,
+    DEFAULT_FEEDBACK_RANK_WEIGHT,
 };
 pub use value::{Row, Value};
 

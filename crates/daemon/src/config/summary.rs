@@ -23,6 +23,12 @@ const DEFAULT_MAX_DEPTH: u8 = 3;
 const DEFAULT_RECLUSTER_CHANGE_RATIO: f64 = 0.2;
 const DEFAULT_RECLUSTER_INTERVAL_DAYS: u64 = 7;
 const DEFAULT_MIN_ATTACH_SIMILARITY: f32 = 0.6;
+/// Cosine of TF-IDF word vectors over `embedder_bench/facts.tsv`: facts of a
+/// topic reach 0.2 for 19% of pairs and facts of other topics for 0.4%.
+const DEFAULT_WORD_MIN_SIMILARITY: f32 = 0.2;
+/// Same fixture, a fact against its topic's centroid: 0.25 admits 19% of own
+/// topics and 0.2% of other topics.
+const DEFAULT_WORD_MIN_ATTACH_SIMILARITY: f32 = 0.25;
 const DEFAULT_MAX_UNATTACHED: u32 = 20;
 const DEFAULT_MAX_SUMMARIES_PER_RUN: usize = 20;
 const DEFAULT_RUN_DEADLINE_SECS: u64 = 600;
@@ -63,6 +69,11 @@ pub struct SummaryConfig {
     pub recluster_interval_days: u64,
     /// Least similarity to a cluster's centroid at which a new item joins it.
     pub min_attach_similarity: f32,
+    /// Least cosine similarity of word vectors at which two items are linked,
+    /// where the model-free profile compares items by their words.
+    pub word_min_similarity: f32,
+    /// Least word similarity to a cluster's centroid at which a new item joins it.
+    pub word_min_attach_similarity: f32,
     /// New items that may wait unattached before a level is clustered again.
     pub max_unattached: u32,
     /// Most summaries one run generates.
@@ -100,6 +111,8 @@ impl Default for SummaryConfig {
             recluster_change_ratio: DEFAULT_RECLUSTER_CHANGE_RATIO,
             recluster_interval_days: DEFAULT_RECLUSTER_INTERVAL_DAYS,
             min_attach_similarity: DEFAULT_MIN_ATTACH_SIMILARITY,
+            word_min_similarity: DEFAULT_WORD_MIN_SIMILARITY,
+            word_min_attach_similarity: DEFAULT_WORD_MIN_ATTACH_SIMILARITY,
             max_unattached: DEFAULT_MAX_UNATTACHED,
             max_summaries_per_run: DEFAULT_MAX_SUMMARIES_PER_RUN,
             run_deadline_secs: DEFAULT_RUN_DEADLINE_SECS,
@@ -178,6 +191,11 @@ impl SummaryConfig {
             );
         }
         for (key, value) in [
+            ("word_min_similarity", f64::from(self.word_min_similarity)),
+            (
+                "word_min_attach_similarity",
+                f64::from(self.word_min_attach_similarity),
+            ),
             ("recluster_change_ratio", self.recluster_change_ratio),
             ("dissolve_overlap", self.dissolve_overlap),
         ] {
@@ -270,6 +288,22 @@ mod tests {
                 "min_summary_similarity = nan",
                 "summary.min_summary_similarity",
             ),
+            ("word_min_similarity = 0.0", "summary.word_min_similarity"),
+            ("word_min_similarity = 1.1", "summary.word_min_similarity"),
+            ("word_min_similarity = -0.1", "summary.word_min_similarity"),
+            ("word_min_similarity = nan", "summary.word_min_similarity"),
+            (
+                "word_min_attach_similarity = 0.0",
+                "summary.word_min_attach_similarity",
+            ),
+            (
+                "word_min_attach_similarity = 1.1",
+                "summary.word_min_attach_similarity",
+            ),
+            (
+                "word_min_attach_similarity = nan",
+                "summary.word_min_attach_similarity",
+            ),
             (
                 "recluster_change_ratio = 0.0",
                 "summary.recluster_change_ratio",
@@ -299,6 +333,9 @@ mod tests {
             "min_similarity = 1.0",
             "min_attach_similarity = -1.0",
             "min_attach_similarity = 1.0",
+            "word_min_similarity = 1.0",
+            "word_min_similarity = 0.01",
+            "word_min_attach_similarity = 1.0",
             "min_summary_similarity = -1.0",
             "min_summary_similarity = 1.0",
             "recluster_change_ratio = 1.0",

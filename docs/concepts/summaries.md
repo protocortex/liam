@@ -6,8 +6,10 @@ Summaries are short overviews of clusters of recorded memory, built level by
 level into a tree: level 1 summarizes clusters of memories, and level 2 and 3
 summarize clusters of the level below. They are on by default. No model writes
 them: each summary is the one sentence of its cluster that lies nearest the
-cluster's centroid, found with the arctic embeddings the store already holds. A
-tie goes to the lowest memory id. A `summarize` step in each of the daemon's scheduled consolidation runs writes the missing or out of date ones for every scope, and closes the ones whose cluster is gone. `liam consolidate` does not run this step. A rolled back run leaves none of its summaries behind.
+cluster's centroid, found with the arctic embeddings the store already holds.
+Under the model-free profile there are no embeddings, so it is the sentence
+nearest the centroid of the cluster's TF-IDF word weights, and no summary
+embedding is stored. A tie goes to the lowest memory id. A `summarize` step in each of the daemon's scheduled consolidation runs writes the missing or out of date ones for every scope, and closes the ones whose cluster is gone. `liam consolidate` does not run this step. A rolled back run leaves none of its summaries behind.
 
 Because the text is quoted from the memories, a summary never says more than they
 do. Each one stores the log events behind it, which are the events of its
@@ -27,6 +29,8 @@ Keys, all under `[summary]` in `liam.toml`:
 | `recluster_change_ratio` | `0.2` | Share of a level that may change before it is clustered again. |
 | `recluster_interval_days` | `7` | Age of the last full build after which a level is clustered again. |
 | `min_attach_similarity` | `0.6` | Least similarity to a cluster's centroid for a new item to join it. |
+| `word_min_similarity` | `0.2` | Least word similarity at which two items are linked, under the model-free profile. |
+| `word_min_attach_similarity` | `0.25` | Least word similarity to a cluster's centroid for a new item to join it, under the model-free profile. |
 | `max_unattached` | `20` | New items that may wait unattached before a level is clustered again. |
 | `max_summaries_per_run` | `20` | Most summaries one run writes. A capped level is finished by the next run. |
 | `run_deadline_secs` | `600` | Bounds the writing of one run. |

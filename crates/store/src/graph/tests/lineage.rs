@@ -104,7 +104,7 @@ async fn put_summary<B: Backend>(
             summary(level),
             kids,
             &[event_ref(ALICE_EVENT)],
-            &[0.5; DIMS],
+            Some(&[0.5; DIMS]),
             closes,
             WRITER,
         )

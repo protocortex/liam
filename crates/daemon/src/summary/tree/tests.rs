@@ -3,6 +3,8 @@
 //! keeps, regenerates or dissolves, and when it is clustered again.
 
 use super::*;
+use crate::summary::extractive::WORDS_WRITER_VERSION;
+use liam_daemon::lexical::WordVectors;
 
 const DIMS: usize = 4;
 const SCOPE: &str = "work/liam";
@@ -23,6 +25,19 @@ fn params() -> TreeParams {
         recluster_interval: INTERVAL,
         min_attach_similarity: 0.5,
         max_unattached: 5,
+        basis: SummaryBasis::Vectors,
+        word_min_similarity: WORD_LINK,
+        word_min_attach_similarity: WORD_ATTACH,
+    }
+}
+
+const WORD_LINK: f32 = 0.2;
+const WORD_ATTACH: f32 = 0.25;
+
+fn word_params() -> TreeParams {
+    TreeParams {
+        basis: SummaryBasis::Words,
+        ..params()
     }
 }
 
@@ -35,7 +50,7 @@ fn axis(index: usize) -> Vec<f32> {
 fn point(id: &str, vector: Vec<f32>, time: i64) -> Point {
     Point {
         id: id.to_string(),
-        vector,
+        features: Features::Dense(vector),
         time: Millis(time),
     }
 }
@@ -164,7 +179,7 @@ fn a_link_needs_the_time_window_and_the_similarity_and_only_the_nearest_count() 
     let at_window = point("b", axis(0), WINDOW.0);
     let past_window = point("b", axis(0), WINDOW.0 + 1);
     let slanted = point("b", vec![1.0, 1.0, 0.0, 0.0], 0);
-    let threshold = cosine(&a.vector, &slanted.vector);
+    let threshold = a.features.similarity(&slanted.features);
     let above_threshold = f32::from_bits(threshold.to_bits() + 1);
     let cases = [
         (
@@ -579,26 +594,266 @@ fn a_configured_depth_beyond_the_maximum_is_capped() {
     assert!(!descend);
 }
 
+const DEPLOY: [&str; 3] = [
+    "The deploy pipeline builds the release container image for staging.",
+    "The deploy pipeline pushes the release container image to the registry.",
+    "The deploy pipeline rolls the release container image out to production.",
+];
+const BILLING: [&str; 3] = [
+    "Invoice totals are rounded half even in the billing ledger.",
+    "The billing ledger posts invoice totals every night.",
+    "Each billing ledger entry keeps invoice totals.",
+];
+
+/// Points at one millisecond apart whose features are TF-IDF vectors of `texts`.
+fn word_points(texts: &[(&str, &str)]) -> Vec<Point> {
+    let words = WordVectors::fit(&texts.iter().map(|(_, text)| *text).collect::<Vec<_>>());
+    texts
+        .iter()
+        .enumerate()
+        .map(|(n, (id, text))| Point {
+            id: (*id).to_string(),
+            features: Features::Words(words.vector(text)),
+            time: Millis(n as i64),
+        })
+        .collect()
+}
+
+fn two_topics() -> Vec<Point> {
+    let texts: Vec<(String, &str)> = DEPLOY
+        .iter()
+        .enumerate()
+        .map(|(n, text)| (format!("deploy-{n}"), *text))
+        .chain(
+            BILLING
+                .iter()
+                .enumerate()
+                .map(|(n, text)| (format!("billing-{n}"), *text)),
+        )
+        .collect();
+    word_points(
+        &texts
+            .iter()
+            .map(|(id, text)| (id.as_str(), *text))
+            .collect::<Vec<_>>(),
+    )
+}
+
 #[test]
-fn a_point_from_an_input_takes_its_id_vector_and_valid_time() {
+fn word_features_score_texts_of_one_topic_above_texts_of_another() {
     // Arrange
-    let input = SummaryInput {
-        id: liam_store::NodeId::from_raw("node-1"),
-        kind: "note".to_string(),
-        label: "label".to_string(),
-        content: liam_store::RecordedText::for_test("text"),
-        valid_from: Millis(42),
-        scope: None,
-        origin_events: Vec::new(),
-        sources: Vec::new(),
-        vector: axis(2),
+    let points = two_topics();
+
+    // Act
+    let within = points[0].features.similarity(&points[1].features);
+    let across = points[0].features.similarity(&points[3].features);
+
+    // Assert
+    assert!(within >= WORD_LINK, "{within}");
+    assert!(across < WORD_LINK, "{across}");
+}
+
+#[test]
+fn features_of_different_kinds_are_not_alike() {
+    // Arrange
+    let dense = Features::Dense(axis(0));
+    let words = two_topics().remove(0).features;
+
+    // Act
+    let score = dense.similarity(&words);
+
+    // Assert
+    assert_eq!(score, 0.0);
+}
+
+#[test]
+fn the_centroid_of_word_features_is_nearer_its_members_than_other_topics() {
+    // Arrange
+    let points = two_topics();
+    let deploy: Vec<&Features> = points[..3].iter().map(|p| &p.features).collect();
+
+    // Act
+    let centre = Features::centroid(deploy).unwrap();
+
+    // Assert
+    assert!(centre.similarity(&points[1].features) > centre.similarity(&points[4].features));
+}
+
+#[test]
+fn a_centroid_of_nothing_is_none() {
+    // Act
+    let centre = Features::centroid(std::iter::empty());
+
+    // Assert
+    assert_eq!(centre, None);
+}
+
+#[test]
+fn two_topics_of_words_are_two_clusters_at_the_word_threshold() {
+    // Arrange
+    let points = two_topics();
+
+    // Act
+    let planned = plan_level(
+        &request(&points, &[], None, NOW),
+        &word_params(),
+        &detect_cold,
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(
+        as_sets(&planned),
+        BTreeSet::from([
+            vec![
+                "deploy-0".to_string(),
+                "deploy-1".to_string(),
+                "deploy-2".to_string()
+            ],
+            vec![
+                "billing-0".to_string(),
+                "billing-1".to_string(),
+                "billing-2".to_string()
+            ],
+        ])
+    );
+}
+
+#[test]
+fn the_word_threshold_and_not_the_vector_one_links_word_points() {
+    // Arrange
+    let points = two_topics();
+    let strict = TreeParams {
+        word_min_similarity: 1.0,
+        ..word_params()
     };
 
     // Act
-    let converted = Point::from(&input);
+    let planned = plan_level(&request(&points, &[], None, NOW), &strict, &detect_cold).unwrap();
 
     // Assert
-    assert_eq!(converted, point("node-1", axis(2), 42));
+    assert_eq!(planned.cluster_count(), 0);
+}
+
+#[test]
+fn a_new_word_item_joins_the_cluster_its_words_match_by_the_word_attach_threshold() {
+    // Arrange
+    let mut texts: Vec<(String, &str)> = Vec::new();
+    for (n, text) in DEPLOY.iter().enumerate() {
+        texts.push((format!("deploy-{n}"), *text));
+    }
+    for (n, text) in BILLING.iter().enumerate() {
+        texts.push((format!("billing-{n}"), *text));
+    }
+    texts.push((
+        "deploy-new".to_string(),
+        "The deploy pipeline tags the release container image after staging.",
+    ));
+    let borrowed: Vec<(&str, &str)> = texts.iter().map(|(i, t)| (i.as_str(), *t)).collect();
+    let points = word_points(&borrowed);
+    let first = word_points(&borrowed[..6]);
+    let built = plan_level(
+        &request(&first, &[], None, NOW),
+        &word_params(),
+        &detect_cold,
+    )
+    .unwrap();
+    let previous = stored_by(&built, SummaryBasis::Words.writer_version());
+    let state = built.next_state.clone();
+
+    // Act
+    let planned = plan_level(
+        &request(&points, &previous, Some(&state), NOW),
+        &TreeParams {
+            recluster_change_ratio: 1.0,
+            ..word_params()
+        },
+        &detect_cold,
+    )
+    .unwrap();
+
+    // Assert
+    assert!(!planned.full_build);
+    let grown: Vec<&Regeneration> = planned
+        .regenerate
+        .iter()
+        .filter(|r| r.cluster.members.contains(&"deploy-new".to_string()))
+        .collect();
+    assert_eq!(grown.len(), 1);
+    assert!(grown[0].cluster.members.contains(&"deploy-0".to_string()));
+}
+
+/// The live summaries a plan would leave behind, as a writer of `version` wrote them.
+fn stored_by(plan: &ChangePlan, version: &str) -> Vec<PreviousCluster> {
+    stored(plan)
+        .into_iter()
+        .map(|old| PreviousCluster {
+            prompt_version: version.to_string(),
+            ..old
+        })
+        .collect()
+}
+
+#[test]
+fn summaries_of_the_vector_writer_are_regenerated_when_the_basis_is_words() {
+    // Arrange
+    let points = two_topics();
+    let built = plan_level(
+        &request(&points, &[], None, NOW),
+        &word_params(),
+        &detect_cold,
+    )
+    .unwrap();
+    let previous = stored_by(&built, SummaryBasis::Vectors.writer_version());
+
+    // Act
+    let planned = plan_level(
+        &request(&points, &previous, None, NOW),
+        &word_params(),
+        &detect_cold,
+    )
+    .unwrap();
+
+    // Assert
+    assert!(planned.keep.is_empty());
+    assert_eq!(planned.regenerate.len(), 2);
+    assert!(planned.regenerate.iter().all(|r| r.replaces.is_some()));
+}
+
+#[test]
+fn summaries_of_the_word_writer_are_kept_when_the_basis_is_words() {
+    // Arrange
+    let points = two_topics();
+    let built = plan_level(
+        &request(&points, &[], None, NOW),
+        &word_params(),
+        &detect_cold,
+    )
+    .unwrap();
+    let previous = stored_by(&built, SummaryBasis::Words.writer_version());
+
+    // Act
+    let planned = plan_level(
+        &request(&points, &previous, None, NOW),
+        &word_params(),
+        &detect_cold,
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(planned.keep.len(), 2);
+    assert!(planned.regenerate.is_empty());
+}
+
+#[test]
+fn each_basis_names_its_own_writer() {
+    // Assert
+    assert_eq!(SummaryBasis::Vectors.writer_version(), WRITER_VERSION);
+    assert_eq!(SummaryBasis::Words.writer_version(), WORDS_WRITER_VERSION);
+    assert_ne!(
+        SummaryBasis::Vectors.writer_id(),
+        SummaryBasis::Words.writer_id()
+    );
 }
 
 #[test]
@@ -644,4 +899,20 @@ fn a_cluster_whose_summary_is_of_an_older_writer_is_regenerated_on_an_incrementa
         planned.regenerate[0].replaces.as_deref(),
         Some(stale.as_str())
     );
+}
+
+#[test]
+fn a_similarity_that_is_not_finite_is_negative_infinity_so_it_never_ranks() {
+    // Arrange
+    let broken = Features::Dense(vec![f32::NAN, 0.0, 0.0, 0.0]);
+    let sound = Features::Dense(axis(0));
+
+    // Act
+    let against_sound = broken.similarity(&sound);
+    let against_itself = broken.similarity(&broken);
+
+    // Assert
+    assert_eq!(against_sound, f32::NEG_INFINITY);
+    assert_eq!(against_itself, f32::NEG_INFINITY);
+    assert_eq!(sound.similarity(&sound), 1.0);
 }

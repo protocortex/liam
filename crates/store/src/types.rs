@@ -553,15 +553,8 @@ pub struct SummaryInput {
     /// The producer that wrote the node, empty when the log is not sealed and
     /// so keeps no producer per node.
     pub sources: Vec<String>,
-    pub vector: Vec<f32>,
-}
-
-/// The items of one scope that can be summarized.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SummaryInputs {
-    pub items: Vec<SummaryInput>,
-    /// Live nodes left out because they have no stored vector.
-    pub skipped_no_vector: usize,
+    /// The stored vector, absent while the node is not yet embedded.
+    pub vector: Option<Vec<f32>>,
 }
 
 /// A node to insert. Embedding is optional and supplied by the caller.

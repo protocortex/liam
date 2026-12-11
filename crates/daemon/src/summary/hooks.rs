@@ -15,6 +15,7 @@ use anyhow::{anyhow, Context};
 use async_trait::async_trait;
 use liam_daemon::config::SummaryConfig;
 use liam_daemon::consolidation::hooks::{SummaryCtx, SummaryHook, SummaryReport};
+use liam_daemon::lexical::WordVectors;
 use liam_store::{
     ChildKind, ContentEmbedder, DefaultGraph, EventRef, Millis, NewSummary, PutOutcome, Summary,
     SummaryChild, SummaryInput,
@@ -22,10 +23,10 @@ use liam_store::{
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
-use super::extractive::{self, Chosen, Member, Written};
+use super::extractive::{self, Chosen, Member, WordMember, Written};
 use super::tree::{
-    detect_cold, plan_level, should_descend, LevelRequest, Point, PreviousCluster, Regeneration,
-    TreeParams,
+    detect_cold, plan_level, should_descend, Features, LevelRequest, Point, PreviousCluster,
+    Regeneration, SummaryBasis, TreeParams,
 };
 
 const MILLIS_PER_HOUR: i64 = 3_600_000;
@@ -33,6 +34,7 @@ const MILLIS_PER_HOUR: i64 = 3_600_000;
 pub struct SummaryHooks {
     pub config: SummaryConfig,
     pub embedder: Arc<dyn ContentEmbedder>,
+    pub basis: SummaryBasis,
 }
 
 /// An item of one level, with what a summary of it needs.
@@ -45,29 +47,71 @@ struct Item {
     valid_max: Millis,
 }
 
-fn node_item(input: &SummaryInput) -> Item {
-    Item {
-        point: Point::from(input),
+/// An item before it is placed: its vector, where the basis uses vectors.
+struct Draft {
+    id: String,
+    time: Millis,
+    text: String,
+    sources: Vec<EventRef>,
+    valid_min: Millis,
+    valid_max: Millis,
+    vector: Option<Vec<f32>>,
+}
+
+fn node_draft(input: &SummaryInput) -> Draft {
+    Draft {
+        id: input.id.as_str().to_string(),
+        time: input.valid_from,
         text: input.content.as_str().to_string(),
         sources: input.origin_events.clone(),
         valid_min: input.valid_from,
         valid_max: input.valid_from,
+        vector: input.vector.clone(),
     }
 }
 
-fn summary_item(summary: &Summary, vector: Vec<f32>, sources: Vec<EventRef>) -> Item {
+fn summary_draft(summary: &Summary, vector: Option<Vec<f32>>, sources: Vec<EventRef>) -> Draft {
     let half_span = summary.valid_max.0.saturating_sub(summary.valid_min.0) / 2;
-    Item {
-        point: Point {
-            id: summary.id.clone(),
-            vector,
-            time: Millis(summary.valid_min.0.saturating_add(half_span)),
-        },
+    Draft {
+        id: summary.id.clone(),
+        time: Millis(summary.valid_min.0.saturating_add(half_span)),
         text: summary.text.as_str().to_string(),
         sources,
         valid_min: summary.valid_min,
         valid_max: summary.valid_max,
+        vector,
     }
+}
+
+/// Places drafts by the basis. Under vectors a draft with none is left out;
+/// under words every draft is placed, by weights fitted on the level's texts.
+fn place(drafts: Vec<Draft>, basis: SummaryBasis) -> Vec<Item> {
+    let words = match basis {
+        SummaryBasis::Vectors => None,
+        SummaryBasis::Words => Some(WordVectors::fit(
+            &drafts.iter().map(|draft| &draft.text).collect::<Vec<_>>(),
+        )),
+    };
+    drafts
+        .into_iter()
+        .filter_map(|draft| {
+            let features = match &words {
+                Some(words) => Features::Words(words.vector(&draft.text)),
+                None => Features::Dense(draft.vector?),
+            };
+            Some(Item {
+                point: Point {
+                    id: draft.id,
+                    features,
+                    time: draft.time,
+                },
+                text: draft.text,
+                sources: draft.sources,
+                valid_min: draft.valid_min,
+                valid_max: draft.valid_max,
+            })
+        })
+        .collect()
 }
 
 /// The share of `old`'s items that `new` holds.
@@ -147,6 +191,9 @@ impl<'a> Run<'a> {
                 ),
                 min_attach_similarity: config.min_attach_similarity,
                 max_unattached: config.max_unattached,
+                basis: hooks.basis,
+                word_min_similarity: config.word_min_similarity,
+                word_min_attach_similarity: config.word_min_attach_similarity,
             },
             deadline: Instant::now() + Duration::from_secs(config.run_deadline_secs),
             budget: config.max_summaries_per_run,
@@ -160,13 +207,14 @@ impl<'a> Run<'a> {
             .summary_inputs(scope)
             .await
             .context("could not read the nodes to summarize")?;
-        if inputs.skipped_no_vector > 0 {
+        let mut items = place(inputs.iter().map(node_draft).collect(), self.params.basis);
+        let skipped_no_vector = inputs.len() - items.len();
+        if skipped_no_vector > 0 {
             warn!(
-                skipped = inputs.skipped_no_vector,
+                skipped = skipped_no_vector,
                 "summary: nodes without a vector are left out until they are embedded"
             );
         }
-        let mut items: Vec<Item> = inputs.items.iter().map(node_item).collect();
         for level in 1..=self.params.max_depth {
             if !self.build_level(scope, level, &items).await? {
                 break;
@@ -260,15 +308,7 @@ impl<'a> Run<'a> {
             })
             .collect::<anyhow::Result<Vec<&Item>>>()?;
         self.budget -= 1;
-        let facts: Vec<Member<'_>> = members
-            .iter()
-            .map(|item| Member {
-                id: &item.point.id,
-                vector: &item.point.vector,
-                text: &item.text,
-            })
-            .collect();
-        let written = extractive::write(self.hooks.embedder.as_ref(), &facts, self.deadline).await;
+        let written = self.write_text(&members).await;
         let Chosen {
             text,
             vector: embedding,
@@ -303,8 +343,8 @@ impl<'a> Run<'a> {
             events_fed: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             valid_min,
             valid_max,
-            model_id: extractive::WRITER_ID.to_string(),
-            prompt_version: extractive::WRITER_VERSION.to_string(),
+            model_id: self.params.basis.writer_id().to_string(),
+            prompt_version: self.params.basis.writer_version().to_string(),
         };
         let children: Vec<SummaryChild> = regeneration
             .cluster
@@ -322,7 +362,7 @@ impl<'a> Run<'a> {
                 summary,
                 &children,
                 &sources,
-                &embedding,
+                embedding.as_deref(),
                 &closes,
                 self.source,
             )
@@ -333,6 +373,41 @@ impl<'a> Run<'a> {
             PutOutcome::Unchanged(_) => self.report.kept += 1,
         }
         Ok(true)
+    }
+
+    /// The sentence of `members` the summary quotes, chosen by embeddings or
+    /// by words as the basis says.
+    async fn write_text(&self, members: &[&Item]) -> anyhow::Result<Written> {
+        match self.params.basis {
+            SummaryBasis::Vectors => {
+                let facts: Vec<Member<'_>> = members
+                    .iter()
+                    .filter_map(|item| match &item.point.features {
+                        Features::Dense(vector) => Some(Member {
+                            id: &item.point.id,
+                            vector,
+                            text: &item.text,
+                        }),
+                        Features::Words(_) => None,
+                    })
+                    .collect();
+                extractive::write(self.hooks.embedder.as_ref(), &facts, self.deadline).await
+            }
+            SummaryBasis::Words => {
+                let facts: Vec<WordMember<'_>> = members
+                    .iter()
+                    .map(|item| WordMember {
+                        id: &item.point.id,
+                        text: &item.text,
+                    })
+                    .collect();
+                Ok(
+                    extractive::write_words(&facts).map_or(Written::NoSentence, |text| {
+                        Written::Sentence(Chosen { text, vector: None })
+                    }),
+                )
+            }
+        }
     }
 
     /// Closes the dissolved summaries that something else now stands in for,
@@ -397,8 +472,8 @@ impl<'a> Run<'a> {
         Ok(previous)
     }
 
-    /// The open summaries of `level`, as the items of the level above. One
-    /// with no vector, because its embedding failed, is left out.
+    /// The open summaries of `level`, as the items of the level above. Under
+    /// vectors one with no vector, because its embedding failed, is left out.
     async fn summary_items(&self, scope: &str, level: u8) -> anyhow::Result<Vec<Item>> {
         let mut vectors: HashMap<String, Vec<f32>> = self
             .store
@@ -406,15 +481,13 @@ impl<'a> Run<'a> {
             .await?
             .into_iter()
             .collect();
-        let mut items = Vec::new();
+        let mut drafts = Vec::new();
         for summary in self.store.live_summaries(level, scope).await? {
-            let Some(vector) = vectors.remove(&summary.id) else {
-                continue;
-            };
+            let vector = vectors.remove(&summary.id);
             let sources = self.store.summary_sources(&summary.id).await?;
-            items.push(summary_item(&summary, vector, sources));
+            drafts.push(summary_draft(&summary, vector, sources));
         }
-        Ok(items)
+        Ok(place(drafts, self.params.basis))
     }
 }
 

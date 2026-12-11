@@ -12,12 +12,40 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use liam_daemon::config::MAX_SUMMARY_DEPTH;
 use liam_store::cluster::{self, Edge};
-use liam_store::{child_hash, Millis, SummaryInput, TreeState};
+use liam_store::{child_hash, Millis, TreeState};
 
-use super::extractive::WRITER_VERSION;
+use super::extractive::{WORDS_WRITER_ID, WORDS_WRITER_VERSION, WRITER_ID, WRITER_VERSION};
+use liam_daemon::lexical::{self, SparseVector};
 
 /// The deepest tree the builder plans, whatever the configuration asks for.
 pub const MAX_DEPTH: u8 = MAX_SUMMARY_DEPTH;
+
+/// What the tree compares items by: the stored embeddings, or the words of
+/// their text where no embedder is available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryBasis {
+    Vectors,
+    Words,
+}
+
+impl SummaryBasis {
+    /// The writer recorded with each summary built on this basis.
+    pub const fn writer_id(self) -> &'static str {
+        match self {
+            Self::Vectors => WRITER_ID,
+            Self::Words => WORDS_WRITER_ID,
+        }
+    }
+
+    /// The version a summary must carry to be current on this basis, so a
+    /// change of basis rewrites each summary once.
+    pub const fn writer_version(self) -> &'static str {
+        match self {
+            Self::Vectors => WRITER_VERSION,
+            Self::Words => WORDS_WRITER_VERSION,
+        }
+    }
+}
 
 /// How items are linked, grouped and kept stable from one run to the next.
 #[derive(Clone, Debug)]
@@ -37,24 +65,90 @@ pub struct TreeParams {
     pub min_attach_similarity: f32,
     /// How many new items may wait unattached before the level is clustered again.
     pub max_unattached: u32,
+    pub basis: SummaryBasis,
+    /// `min_similarity` for items compared by their words.
+    pub word_min_similarity: f32,
+    /// `min_attach_similarity` for items compared by their words.
+    pub word_min_attach_similarity: f32,
+}
+
+impl TreeParams {
+    fn link_similarity(&self) -> f32 {
+        match self.basis {
+            SummaryBasis::Vectors => self.min_similarity,
+            SummaryBasis::Words => self.word_min_similarity,
+        }
+    }
+
+    fn attach_similarity(&self) -> f32 {
+        match self.basis {
+            SummaryBasis::Vectors => self.min_attach_similarity,
+            SummaryBasis::Words => self.word_min_attach_similarity,
+        }
+    }
+}
+
+/// What an item is placed by.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Features {
+    Dense(Vec<f32>),
+    Words(SparseVector),
+}
+
+impl Features {
+    /// Cosine similarity, 0 between features of different kinds and negative
+    /// infinity when it is not a finite number, so it never beats a real score.
+    pub fn similarity(&self, other: &Self) -> f32 {
+        let similarity = match (self, other) {
+            (Self::Dense(a), Self::Dense(b)) => cosine(a, b),
+            (Self::Words(a), Self::Words(b)) => lexical::cosine(a, b),
+            _ => 0.0,
+        };
+        if similarity.is_finite() {
+            similarity
+        } else {
+            f32::NEG_INFINITY
+        }
+    }
+
+    /// The centre of `features`, which must all be of one kind. None for no
+    /// features.
+    pub fn centroid<'a>(features: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        let features: Vec<&Self> = features.into_iter().collect();
+        match features.first()? {
+            Self::Dense(_) => {
+                let mut sum: Vec<f32> = Vec::new();
+                for vector in features.iter().filter_map(|f| match f {
+                    Self::Dense(vector) => Some(vector),
+                    Self::Words(_) => None,
+                }) {
+                    sum.resize(vector.len().max(sum.len()), 0.0);
+                    for (total, value) in sum.iter_mut().zip(vector) {
+                        *total += value;
+                    }
+                }
+                Some(Self::Dense(sum))
+            }
+            Self::Words(_) => {
+                let vectors: Vec<SparseVector> = features
+                    .iter()
+                    .filter_map(|f| match f {
+                        Self::Words(vector) => Some(vector.clone()),
+                        Self::Dense(_) => None,
+                    })
+                    .collect();
+                Some(Self::Words(lexical::centroid(&vectors)))
+            }
+        }
+    }
 }
 
 /// An item of one level: a node at level 1, a summary above that.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Point {
     pub id: String,
-    pub vector: Vec<f32>,
+    pub features: Features,
     pub time: Millis,
-}
-
-impl From<&SummaryInput> for Point {
-    fn from(input: &SummaryInput) -> Self {
-        Self {
-            id: input.id.as_str().to_string(),
-            vector: input.vector.clone(),
-            time: input.valid_from,
-        }
-    }
 }
 
 /// Groups `node_count` items by the edges between them, as one community number
@@ -96,9 +190,9 @@ pub struct PreviousCluster {
 }
 
 impl PreviousCluster {
-    /// Whether the extractive writer in this build wrote the summary.
-    fn is_current(&self) -> bool {
-        self.prompt_version == WRITER_VERSION
+    /// Whether the writer of `basis` in this build wrote the summary.
+    fn is_current(&self, basis: SummaryBasis) -> bool {
+        self.prompt_version == basis.writer_version()
     }
 }
 
@@ -147,7 +241,7 @@ pub struct LevelRequest<'a> {
     pub now: Millis,
 }
 
-/// The cosine similarity of `a` and `b`, 0 when either has no length.
+/// The cosine similarity of dense vectors `a` and `b`, 0 when either has no length.
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
     let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -172,7 +266,7 @@ pub fn build_graph(
     for (i, point) in points.iter().enumerate() {
         let mut scored: Vec<(f32, usize)> = (0..points.len())
             .filter(|&j| j != i)
-            .map(|j| (cosine(&point.vector, &points[j].vector), j))
+            .map(|j| (point.features.similarity(&points[j].features), j))
             .collect();
         scored.sort_by(|(score_a, a), (score_b, b)| {
             score_b
@@ -220,7 +314,7 @@ fn cluster_points(
     let edges: Vec<Edge> = build_graph(
         points,
         params.knn,
-        params.min_similarity,
+        params.link_similarity(),
         params.time_window,
     )
     .into_iter()
@@ -301,7 +395,7 @@ fn full_plan(
     let live_hashes: BTreeSet<&str> = request
         .previous
         .iter()
-        .filter(|old| old.is_current())
+        .filter(|old| old.is_current(params.basis))
         .map(|old| old.child_hash.as_str())
         .collect();
     let (keep, fresh): (Vec<_>, Vec<_>) = clusters
@@ -369,16 +463,8 @@ struct Incremental<'a> {
     waiting: usize,
 }
 
-fn centroid(members: &[String], by_id: &BTreeMap<&str, &Point>) -> Vec<f32> {
-    let mut sum: Vec<f32> = Vec::new();
-    for id in members {
-        let vector = &by_id[id.as_str()].vector;
-        sum.resize(vector.len().max(sum.len()), 0.0);
-        for (total, value) in sum.iter_mut().zip(vector) {
-            *total += value;
-        }
-    }
-    sum
+fn centroid(members: &[String], by_id: &BTreeMap<&str, &Point>) -> Option<Features> {
+    Features::centroid(members.iter().map(|id| &by_id[id.as_str()].features))
 }
 
 /// Drops the members that are gone from each live cluster, dissolves one left
@@ -415,7 +501,7 @@ fn incremental<'a>(request: &LevelRequest<'a>, params: &TreeParams) -> Increment
         .iter()
         .flat_map(|slot| slot.members.iter().cloned())
         .collect();
-    let centroids: Vec<Vec<f32>> = slots
+    let centroids: Vec<Option<Features>> = slots
         .iter()
         .map(|slot| centroid(&slot.members, &by_id))
         .collect();
@@ -428,7 +514,9 @@ fn incremental<'a>(request: &LevelRequest<'a>, params: &TreeParams) -> Increment
         let nearest = centroids
             .iter()
             .enumerate()
-            .map(|(slot, centroid)| (cosine(centroid, &point.vector), slot))
+            .filter_map(|(slot, centroid)| {
+                Some((centroid.as_ref()?.similarity(&point.features), slot))
+            })
             .max_by(|(score_a, a), (score_b, b)| {
                 score_a.total_cmp(score_b).then_with(|| {
                     slots[*b]
@@ -438,7 +526,7 @@ fn incremental<'a>(request: &LevelRequest<'a>, params: &TreeParams) -> Increment
                 })
             });
         match nearest {
-            Some((score, slot)) if score >= params.min_attach_similarity => {
+            Some((score, slot)) if score >= params.attach_similarity() => {
                 slots[slot].members.push(point.id.clone());
             }
             _ => waiting += 1,
@@ -456,12 +544,13 @@ fn incremental_plan(
     request: &LevelRequest<'_>,
     state: &TreeState,
     pass: Incremental<'_>,
+    basis: SummaryBasis,
 ) -> ChangePlan {
     let mut keep = Vec::new();
     let mut regenerate = Vec::new();
     for slot in pass.slots {
         let cluster = planned(request.scope, request.level, slot.members);
-        if cluster.child_hash == slot.previous.child_hash && slot.previous.is_current() {
+        if cluster.child_hash == slot.previous.child_hash && slot.previous.is_current(basis) {
             keep.push(cluster);
         } else {
             regenerate.push(Regeneration {
@@ -517,7 +606,7 @@ pub fn plan_level(
     {
         return full_plan(request, params, cluster_fn);
     }
-    Ok(incremental_plan(request, state, pass))
+    Ok(incremental_plan(request, state, pass, params.basis))
 }
 
 /// Whether to plan the level above `level`, which was planned from `inputs`

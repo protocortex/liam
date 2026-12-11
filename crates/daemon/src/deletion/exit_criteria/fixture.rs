@@ -339,7 +339,7 @@ impl Fixture {
         match self
             .subjects
             .store
-            .put_summary(summary, children, &sources, &[0.5; DIMS], &[], source)
+            .put_summary(summary, children, &sources, Some(&[0.5; DIMS]), &[], source)
             .await
             .unwrap()
         {
