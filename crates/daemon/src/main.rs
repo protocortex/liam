@@ -296,10 +296,15 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     if let Some(warning) = config.missing_config_warning() {
         tracing::warn!("{warning}");
     }
-    let slot = Arc::new(EmbedderSlot::empty());
+    let mut slot = Arc::new(EmbedderSlot::empty());
     let fetch = match embedder_start(&config, arctic_files_cached)? {
         EmbedderStart::Ready => {
             slot.set(build_embedder(&config)?);
+            None
+        }
+        EmbedderStart::Absent => {
+            tracing::info!("embedder.provider is none, no embedding model is loaded");
+            slot = Arc::new(EmbedderSlot::absent());
             None
         }
         EmbedderStart::Deferred => {

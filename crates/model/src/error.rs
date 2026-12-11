@@ -13,6 +13,10 @@ type Cause = Arc<dyn std::error::Error + Send + Sync>;
 #[derive(Debug, Clone, Error)]
 #[non_exhaustive]
 pub enum ModelError {
+    /// No embedder is configured, so there is nothing to wait for.
+    #[error("no embedder is configured, embedder.provider is none")]
+    Absent,
+
     #[error("embedder: {0}")]
     Embed(String),
 
