@@ -1517,7 +1517,7 @@ async fn keep_restores_vectors_signatures_and_summary_embeddings_byte_for_byte()
                 summary,
                 &children,
                 &sources,
-                &vector,
+                Some(&vector),
                 &[],
                 "consolidation:test",
             )
