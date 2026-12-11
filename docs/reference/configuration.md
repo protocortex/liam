@@ -36,6 +36,7 @@ unknown key fails loudly.
 | `consolidation.dedup_similarity_threshold` | `0.95` | Cosine similarity at or above which two nodes are linked as near-duplicates. Above `0` and at most `1`. |
 | `consolidation.probe_count` | `20` | Most probes drawn from the store to gate a run. From `1` to `1000`. |
 | `consolidation.snapshot_dir` | `<database stem>.snapshots` beside the database | Where runs keep their snapshots. `~` is expanded, and a relative path is taken from the database's directory. Must not be empty. |
+| `ranking.feedback_weight` | `0.1` | How far a lineage's net counted verdicts move a recalled hit's score, as a share of one top rank, so a hit with correct verdicts rises and one with wrong verdicts falls. Between `0` and `1`. `0` turns it off and skips the read of the verdicts. |
 | `encryption.master_key` | unset | Where the master key lives: `keychain` (the macOS login keychain) or `file`. Unset means `keychain` on macOS and `file` elsewhere. The log is always encrypted, and there is no setting that turns it off. A plaintext log is not opened: run `liamd encrypt-log`. |
 | `encryption.key_file` | unset | The master key file for `master_key = "file"`. Unset uses `~/.liam/liam.key` where `file` is the default. `~` is expanded. Only its owner may read it. Not allowed with `keychain`. |
 | `deletion.deadline_days` | `30` | Days a delete job has before it is reported as overdue. At least `1`. |

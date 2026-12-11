@@ -21,6 +21,7 @@ mod embedder;
 mod encryption;
 mod extraction;
 mod metrics;
+mod ranking;
 mod summary;
 mod tiering;
 
@@ -33,6 +34,7 @@ pub use embedder::{provider_line_present, EmbedderConfig, EmbedderProfile};
 pub use encryption::{EncryptionConfig, MasterKeySource};
 pub use extraction::{resolve_vocabulary, ExtractionConfig, PredicateOverride};
 pub use metrics::{MetricsConfig, SinkKind};
+pub use ranking::RankingConfig;
 pub use summary::{
     SummaryConfig, DEFAULT_MAX_BASIS_IDS_RENDERED, DEFAULT_MIN_SUMMARY_SIMILARITY,
     MAX_SUMMARY_DEPTH,
@@ -152,6 +154,8 @@ pub struct Config {
     pub summary: SummaryConfig,
     /// Moving unused items' vectors out of the hot tier. Off by default.
     pub tiering: TieringConfig,
+    /// How recorded verdicts move a hit's score.
+    pub ranking: RankingConfig,
     /// Sealing the log's payloads so a delete can destroy their keys. Off by default.
     pub encryption: EncryptionConfig,
     /// How a delete behaves: its deadline and whether freed pages are zeroed.
@@ -257,6 +261,7 @@ impl Default for Config {
             consolidation: ConsolidationConfig::default(),
             summary: SummaryConfig::default(),
             tiering: TieringConfig::default(),
+            ranking: RankingConfig::default(),
             encryption: EncryptionConfig::default(),
             deletion: DeletionConfig::default(),
             admin: AdminConfig::default(),
@@ -534,6 +539,7 @@ impl Config {
         config.consolidation.validate()?;
         config.summary.validate()?;
         config.tiering.validate()?;
+        config.ranking.validate()?;
         config.encryption.validate()?;
         config.deletion.validate()?;
         config.admin.validate()?;
