@@ -31,9 +31,7 @@ liam consolidate [--database PATH]          # run, or resume an unfinished run
 liam consolidate status [--database PATH]   # show the last run
 ```
 
-`liam consolidate` needs the store to itself, so stop `liamd` first. It runs
-no generation model, but it loads the embedder and may fetch it. It leaves the rebuild of entity pages to the daemon's next scheduled run. `status` reads
-one file and works while the daemon runs.
+`liam consolidate` needs the store to itself, so stop `liamd` first. It runs no generation model. Under the default `provider = "none"` it loads no embedder. With `provider = "local"` it loads the embedder and may fetch it. It leaves the rebuild of entity pages to the daemon's next scheduled run. `status` reads one file and works while the daemon runs.
 
 | Exit code | Meaning |
 |---|---|

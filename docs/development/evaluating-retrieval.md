@@ -6,8 +6,7 @@
 liam eval retrieval [--dims <N>] [--json]
 ```
 
-It scores the embedder on a fixed golden set and measures its speed. The model
-is downloaded into `embedder.cache_dir` on first use.
+It scores the embedder on a fixed golden set and measures its speed. The model is opt-in for the daemon, but this command always uses it. The first run fetches it into `embedder.cache_dir`.
 
 | Flag | Meaning |
 |---|---|

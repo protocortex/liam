@@ -2,6 +2,8 @@
 
 [Back to the docs index](../README.md)
 
+LIAM is model-free by default. Under `provider = "none"` no vectors are written or read, so the check passes and a fresh store records `none`. Arctic is opt-in through `provider = "local"` or a profile. If the store holds arctic vectors and you leave the provider at `none`, `liamd` logs a warning and `liam doctor` prints one. `liam rebuild` under `none` builds no embedder and keeps the stored vectors.
+
 A store's vectors only make sense next to others from the same embedder. Beside
 the database, `liamd` keeps a record of what wrote them: `<database>.embedder.json`
 (for `liam.db`, that is `liam.db.embedder.json`). It holds four fields and a
@@ -37,13 +39,12 @@ skips the check.
   because that could hide a change of embedder.
 
 `embedder.model` is `Snowflake/snowflake-arctic-embed-m-v2.0` (int8 ONNX on the CPU),
-the only embedder. A store built with any other embedder, such as
+the only embedder, used when `provider = "local"`. A store built with any other embedder, such as
 `Qwen/Qwen3-Embedding-0.6B`, is refused at start. Run `liam rebuild` to re-embed it with arctic.
 The id is recorded as the model library spells it, whatever the letter case in
 `liam.toml`.
 
-To change `embedder.provider` or `embedding_dims`, stop
-`liamd`, edit `liam.toml`, and run:
+To change `embedder.provider` or `embedding_dims`, stop `liamd`, edit `liam.toml`, and run:
 
 ```sh
 liam rebuild --database PATH

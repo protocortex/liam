@@ -10,7 +10,7 @@ A memory can carry a `subject`. When a new memory has the same subject as a live
 
 Retrieval blends three signals instead of relying on vectors alone: full-text match, vector similarity, and one-hop graph expansion, fused into one ranked list.
 
-Everything runs on your machine. One `liamd` daemon serves every agent over a Unix socket and keeps its data in `~/.liam`. The embedding model runs locally. The only network calls are the model download when it is missing and `liam upgrade`.
+Everything runs on your machine. One `liamd` daemon serves every agent over a Unix socket and keeps its data in `~/.liam`. LIAM is model-free by default, so it loads no model and downloads none. If you opt in to arctic with `provider = "local"`, the model runs locally. The only network calls are the model download when you opt in and it is missing, and `liam upgrade`.
 
 ## What you get
 

@@ -17,7 +17,7 @@ What happens depends on how you installed liam.
 2. stops the launchd job;
 3. snapshots the store, which needs free disk space of twice the database size;
 4. swaps in the new `liam` and `liamd`, keeping the old ones as `.prev` files;
-5. migrates the store with the new binary;
+5. migrates the store with the new binary, and pins `provider = "local"` in a config that names no provider when the store was built with arctic, so an upgrade keeps your embedder;
 6. starts the job again and waits until the daemon answers.
 
 If a step after the swap fails, `liam upgrade` stops the job, puts the old
@@ -49,9 +49,7 @@ Back up the master key before an upgrade: `liam key export PATH`. See
 liam doctor
 ```
 
-`daemon: ready` means the daemon opened its store and answered. A warning named
-`arctic` means the embedding model is still missing or downloading. Recall is
-keyword-only until it finishes. See [Running LIAM](../getting-started/running.md#check-that-it-works).
+`daemon: ready` means the daemon opened its store and answered. A warning named `arctic` means you opted in to the embedding model and it is still missing or downloading. Recall is keyword-only until it finishes. A warning named `embedder` means the store holds arctic vectors but `provider` is `none`. See [Running LIAM](../getting-started/running.md#check-that-it-works).
 
 ## Move the key
 

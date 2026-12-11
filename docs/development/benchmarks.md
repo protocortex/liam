@@ -15,7 +15,7 @@ instead of `~/.liam/models`.
 
 | Flag | Meaning |
 |---|---|
-| `--quick` | Run only the deterministic gate test. No model is loaded and nothing is downloaded. |
+| `--quick` | Run only the deterministic gate test. No model loads and nothing is fetched. |
 | `--daemon-only` | Run only the `liamd` cold start and idle memory step. |
 | `--out <file>` | Where to write the results. The default is `target/baseline-results.toml`. |
 
@@ -30,8 +30,7 @@ building `target/release/liamd`. `BASELINE_IDLE_SECONDS` sets how long the idle
 step samples (default 60). `BASELINE_HOME` names an existing directory to use as
 `liamd`'s `HOME`; the script never deletes it.
 
-A full run builds in release mode and downloads the arctic model (about 330 MB)
-into the temporary cache. Expect several minutes.
+A full run builds in release mode and downloads the arctic model (about 330 MB) into the temporary cache, because it measures the opt-in embedder. Expect several minutes.
 
 ## What it measures
 

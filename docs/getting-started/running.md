@@ -64,7 +64,7 @@ every fact records who wrote it.
 
 The launchd job `dev.protocortex.liamd` owns the socket and starts the daemon
 on the first connection, so nothing has to run `liamd serve` by hand. If liam
-is not set up yet, `liamd proxy` runs a shorter setup first, then connects. That setup creates the folder, the config, the key and the launchd job, but fetches no model and installs no plugin, and it runs only with the default config path. Run `liam setup` to add the model and the plugin.
+is not set up yet, `liamd proxy` runs a shorter setup first, then connects. That setup creates the folder, the config, the key and the launchd job, but fetches no model and installs no plugin, and it runs only with the default config path. Run `liam setup` to add the plugin, or `liam setup --with-model` to add the model too.
 
 ## The socket
 
@@ -113,23 +113,26 @@ one warning when the directory is readable by others, and you can fix it with
 `liam.toml` is your file, so LIAM never changes its mode. It holds paths and
 settings and no secrets, and a key written into `liam.toml` is rejected.
 
-If `liam.toml` is not found, `liamd` runs with the built-in default config, which uses the local embedder, and logs one warning that names the path it looked for. Pass `--config <path>` or set `LIAM_CONFIG`.
+If `liam.toml` is not found, `liamd` runs with the built-in default config, which is model-free, and logs one warning that names the path it looked for. Pass `--config <path>` or set `LIAM_CONFIG`.
 
 The tools a client sees, with their fields, are listed in
 [Tools](../reference/tools.md).
 
 ## The model and recall
 
-The shipped `liam.toml` uses the local embedder: `Snowflake/snowflake-arctic-embed-m-v2.0`
-as an int8 ONNX model on the CPU, cut to 384 dimensions. It is the only
-embedder. `liamd` starts
-before the model is downloaded. Until the download finishes, `recall` is
-keyword-only. When the model is loaded, `liamd` switches to vector recall and
-embeds the memories it stored in the meantime. To fetch the model without
-starting the daemon, run `liam setup`. See the
-[Configuration table](../reference/configuration.md) for the rest of the keys.
-With `provider = "mock"` the embedder is a hash-derived placeholder, so recall
-leans on full-text and graph signals. Use it for tests and dev only.
+LIAM is model-free by default. The shipped `liam.toml` sets `provider = "none"`, so `liamd` loads and downloads no model. Recall uses full-text and graph signals. Writes, consolidation, rebuild and recovery all work without a model.
+
+Arctic is opt-in. It is `Snowflake/snowflake-arctic-embed-m-v2.0`, an int8 ONNX model on the CPU, cut to 384 dimensions. Turn it on with `provider = "local"` in `liam.toml`, or pick a profile:
+
+| Profile | What it does |
+|---|---|
+| `model-free` | No model. The same as `provider = "none"`. |
+| `hybrid` | The model loads at start and stays loaded. Recall uses vectors as well as keywords. |
+| `adaptive` | The model loads on the first recall or write and unloads after `embedder.idle_unload_secs` (300 by default) without a request. |
+
+With a model on, `liamd` starts before the model has downloaded. Until the download finishes, `recall` is keyword-only. When the model is loaded, `liamd` switches to vector recall and embeds the memories it stored in the meantime. To fetch the model without starting the daemon, run `liam setup --with-model`. See the [Configuration table](../reference/configuration.md) for the rest of the keys.
+
+With `provider = "mock"` the embedder is a hash-derived placeholder, so recall leans on full-text and graph signals. Use it for tests and dev only.
 
 ## Check that it works
 
@@ -143,9 +146,7 @@ line `daemon: ready` means the daemon opened its store and answered an MCP
 `initialize` and `ping` over the socket. A daemon that is only running, but
 has not opened its store, fails the check.
 
-While the model is missing or downloading, `liam doctor` prints a warning named
-`arctic`. It is a warning, not a failure: the daemon serves keyword recall
-until the download ends.
+With a model on, `liam doctor` prints a warning named `arctic` while the model is missing or downloading. It is a warning, not a failure: the daemon serves keyword recall until the download ends. With `provider = "none"` and a store that holds arctic vectors, it prints a warning named `embedder`. Set `provider = "local"` to use those vectors again.
 
 ## Remove liam
 

@@ -242,6 +242,26 @@ fn the_getting_started_pages_name_the_default_embedder() {
 }
 
 #[test]
+fn the_getting_started_pages_name_the_model_free_default_and_the_opt_in() {
+    for page in [
+        "docs/getting-started/running.md",
+        "docs/getting-started/install.md",
+    ] {
+        // Arrange
+        let text = read_root(page);
+
+        // Act
+        let missing: Vec<&str> = ["model-free", "provider = \"local\"", "--with-model"]
+            .into_iter()
+            .filter(|phrase| !text.contains(phrase))
+            .collect();
+
+        // Assert
+        assert!(missing.is_empty(), "{page} must name {missing:?}");
+    }
+}
+
+#[test]
 fn the_notices_name_each_dependency_the_core_changes_added() {
     // Arrange
     let text = read_root("THIRD-PARTY-NOTICES.md");
