@@ -18,7 +18,7 @@ use super::run::{Consolidator, Parts, StoreProbes};
 use super::settings::{identity, run_settings};
 use super::shared_store::SharedStore;
 use crate::config::Config;
-use crate::embedder_fingerprint::{self, EmbedderFingerprint};
+use crate::embedder_fingerprint;
 use crate::event_log;
 use crate::models::{self, StoreEmbedder};
 use crate::store_open::{open_database, open_store_on_log, LogReopener};
@@ -55,8 +55,7 @@ pub async fn run_offline(
     );
     let _lock = StoreLock::acquire(database)
         .context("liam consolidate needs the store to itself: stop liamd, then rerun")?;
-    let fingerprint =
-        embedder_fingerprint::verify(database, &EmbedderFingerprint::from_config(config))?;
+    let fingerprint = embedder_fingerprint::verify_configured(database, config)?;
 
     let writer = event_log::open_writer(&log_dir, config.log.wal())?;
     let keys = event_log::open_key_registry(&log_dir, &config.encryption)?;

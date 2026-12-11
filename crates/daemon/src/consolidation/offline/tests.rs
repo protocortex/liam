@@ -57,16 +57,15 @@ impl Setup {
             keys,
         )
         .unwrap();
-        let pending = embedder_fingerprint::verify(
-            &self.database(),
-            &EmbedderFingerprint::from_config(&self.config),
-        )
-        .unwrap();
+        let pending =
+            embedder_fingerprint::verify_configured(&self.database(), &self.config).unwrap();
         let store = open_database(&self.config, &self.database()).await.unwrap();
         let store = open_store_on_log(store, &self.database(), &log_dir, log, self.embedder())
             .await
             .unwrap();
-        pending.unwrap().commit().unwrap();
+        if let Some(pending) = pending {
+            pending.commit().unwrap();
+        }
         for i in 0..3 {
             let content = format!("fact number {i}");
             store
@@ -104,6 +103,21 @@ async fn a_run_over_a_stopped_store_commits_and_says_so() {
     assert!(printed.contains("committed"), "{printed}");
     let recorded = RunManifest::load(&manifest_path_for(&setup.database())).unwrap();
     assert_eq!(recorded.unwrap().outcome, Some(RunOutcome::Committed));
+}
+
+#[tokio::test]
+async fn a_run_under_the_none_provider_writes_no_fingerprint() {
+    // Arrange
+    let mut setup = Setup::new();
+    setup.config.embedder.provider = models::NONE_PROVIDER.to_string();
+    let setup = setup.seeded().await;
+
+    // Act
+    let (outcome, _) = setup.run().await.unwrap();
+
+    // Assert
+    assert_eq!(outcome, RunOutcome::Committed);
+    assert!(!embedder_fingerprint::fingerprint_path_for(&setup.database()).exists());
 }
 
 #[tokio::test]

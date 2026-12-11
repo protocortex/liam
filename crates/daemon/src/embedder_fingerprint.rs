@@ -20,7 +20,7 @@ use liam_log::wal::{write_atomically, OsFileOps};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::models::MOCK_PROVIDER;
+use crate::models::{MOCK_PROVIDER, NONE_PROVIDER};
 
 /// Version of the convention that turns text into model input (prefixes and
 /// the like). Bump it whenever that convention changes for a model, since the
@@ -161,6 +161,31 @@ pub fn verify(
     )
 }
 
+/// [`verify`] for the configured embedder. Under the `none` provider no vectors
+/// are written or read, so nothing is checked and nothing is left to record.
+pub fn verify_configured(
+    database_path: &Path,
+    config: &Config,
+) -> anyhow::Result<Option<PendingRecord>> {
+    if config.embedder.provider == NONE_PROVIDER {
+        return Ok(None);
+    }
+    verify(database_path, &EmbedderFingerprint::from_config(config))
+}
+
+/// The fingerprint recorded for the database, or `None` when it has no record.
+pub fn recorded(database_path: &Path) -> anyhow::Result<Option<EmbedderFingerprint>> {
+    let path = fingerprint_path_for(database_path);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => read_sidecar(&path, &text).map(Some),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => anyhow::bail!(
+            "the embedder fingerprint {} could not be read: {source}",
+            path.display()
+        ),
+    }
+}
+
 /// Whether the database holds data but has no record, which is how a store
 /// from before fingerprints looks. Creates no file.
 pub fn predates_fingerprints(database_path: &Path) -> anyhow::Result<bool> {
@@ -170,6 +195,9 @@ pub fn predates_fingerprints(database_path: &Path) -> anyhow::Result<bool> {
 /// Writes `fingerprint` as the record for the database, replacing any other.
 /// `liam rebuild` calls it once it has re-embedded the store.
 pub fn record(database_path: &Path, fingerprint: &EmbedderFingerprint) -> anyhow::Result<()> {
+    if fingerprint.provider == NONE_PROVIDER {
+        return Ok(());
+    }
     let path = fingerprint_path_for(database_path);
     let sidecar = Sidecar {
         version: FORMAT_VERSION,
@@ -278,6 +306,7 @@ mod io_error_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::LOCAL_PROVIDER;
 
     /// Ids of embedders that no longer exist, as an old store recorded them.
     const QWEN3_MODEL_ID: &str = "Qwen/Qwen3-Embedding-0.6B";
@@ -334,6 +363,74 @@ mod tests {
             pending.commit()?;
         }
         Ok(())
+    }
+
+    fn config_with_provider(provider: &str) -> Config {
+        let mut config = Config::default();
+        config.embedder.provider = provider.to_string();
+        config
+    }
+
+    #[test]
+    fn verifying_under_none_leaves_a_recorded_local_fingerprint_alone() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = existing_database(dir.path());
+        record(&database, &fingerprint("model-a", 768, 1)).unwrap();
+        let path = fingerprint_path_for(&database);
+        let before = std::fs::read(&path).unwrap();
+
+        // Act
+        let pending = verify_configured(&database, &config_with_provider(NONE_PROVIDER)).unwrap();
+
+        // Assert
+        assert!(pending.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn recording_under_none_writes_no_sidecar() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let none = EmbedderFingerprint::from_config(&config_with_provider(NONE_PROVIDER));
+
+        // Act
+        record(&database, &none).unwrap();
+
+        // Assert
+        assert!(!fingerprint_path_for(&database).exists());
+    }
+
+    #[test]
+    fn verifying_a_configured_local_embedder_still_checks_the_record() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let config = config_with_provider(LOCAL_PROVIDER);
+
+        // Act
+        let pending = verify_configured(&database, &config).unwrap();
+
+        // Assert
+        assert!(pending.is_some());
+    }
+
+    #[test]
+    fn the_recorded_fingerprint_is_read_back_and_absent_before_any_record() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("liam.db");
+        let before = recorded(&database).unwrap();
+        let current = fingerprint("model-a", 768, 1);
+        record(&database, &current).unwrap();
+
+        // Act
+        let after = recorded(&database).unwrap();
+
+        // Assert
+        assert_eq!(before, None);
+        assert_eq!(after, Some(current));
     }
 
     #[test]
