@@ -1057,10 +1057,11 @@ mod tests {
             // Arrange
             let dir = tempfile::tempdir().unwrap();
             let database = dir.path().join("liam.db");
-            let config = Config {
+            let mut config = Config {
                 database_path: database.to_string_lossy().into_owned(),
                 ..Config::default()
             };
+            config.embedder.provider = liam_daemon::models::MOCK_PROVIDER.to_string();
             std::fs::write(
                 liam_daemon::embedder_fingerprint::fingerprint_path_for(&database),
                 contents,

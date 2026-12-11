@@ -2208,13 +2208,15 @@ mod tests {
     }
 
     fn config() -> Config {
+        let mut mock = Config::default();
+        mock.embedder.provider = models::MOCK_PROVIDER.to_string();
         Config {
             embedding_dims: DIMS,
             encryption: liam_daemon::config::EncryptionConfig {
                 master_key: Some(liam_daemon::config::MasterKeySource::File),
                 key_file: Some(key_file()),
             },
-            ..Config::default()
+            ..mock
         }
     }
 

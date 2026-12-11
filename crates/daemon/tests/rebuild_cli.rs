@@ -191,7 +191,7 @@ async fn store_older_than_the_log(dir: &Path) {
     std::fs::write(
         dir.join("liam.toml"),
         format!(
-            "embedding_dims = {DIMS}\ndatabase_path = {:?}\n[encryption]\nmaster_key = \"file\"\nkey_file = {:?}\n",
+            "embedding_dims = {DIMS}\ndatabase_path = {:?}\n[embedder]\nprovider = \"mock\"\n[encryption]\nmaster_key = \"file\"\nkey_file = {:?}\n",
             database.to_str().unwrap(),
             dir.join("master.key").to_str().unwrap()
         ),

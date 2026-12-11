@@ -478,6 +478,15 @@ pub fn resolve_config_source(flag: Option<&Path>, env_config: Option<&str>, home
 }
 
 impl Config {
+    /// The default config with the mock embedder, for tests that need vectors
+    /// without a model.
+    #[cfg(test)]
+    pub fn with_mock_embedder() -> Self {
+        let mut config = Self::default();
+        config.embedder.provider = crate::models::MOCK_PROVIDER.to_string();
+        config
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let home = std::env::var("HOME").unwrap_or_default();
         Self::load_with_home(path, &home)

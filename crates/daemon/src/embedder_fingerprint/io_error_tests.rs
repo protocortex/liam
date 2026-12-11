@@ -5,7 +5,7 @@
 use super::*;
 
 fn mock_fingerprint() -> EmbedderFingerprint {
-    EmbedderFingerprint::from_config(&Config::default())
+    EmbedderFingerprint::from_config(&Config::with_mock_embedder())
 }
 
 #[test]
