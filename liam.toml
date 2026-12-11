@@ -153,7 +153,7 @@ rollback_ceiling           = 1.0       # rollbacks at which an alert is raised
 extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at which an alert is raised
 
 [embedder]
-# Model-free by default. To opt in to arctic, set provider = "local" or pick a profile ("hybrid" or "adaptive").
+# Model-free by default. To use arctic, change the provider line below to provider = "local", or delete that line and pick a profile ("hybrid" or "adaptive").
 provider  = "none"                       # "none" (no model), "local" (in-process) or "mock" (tests and dev)
 # profile = "hybrid"                     # "model-free", "hybrid" or "adaptive"; sets provider when it is left out
 idle_unload_secs = 300                   # adaptive only: seconds without a request before the model unloads; at least 1

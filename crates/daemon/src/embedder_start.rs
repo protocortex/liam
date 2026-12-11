@@ -15,8 +15,17 @@ pub const LOCAL_VECTORS_WARNING: &str =
 
 /// Follows the reason the record could not be read.
 const UNREADABLE_RECORD_ADVICE: &str =
-    "The store may hold arctic vectors, and recall is keyword-only while embedder.provider is \
-     none. Fix or restore the file, or set embedder.provider = \"local\" in liam.toml";
+    "the store may hold arctic vectors, and recall is keyword-only while embedder.provider is \
+     none; set embedder.provider = \"local\" in liam.toml if it was built with the local embedder";
+
+/// The reason the record could not be read, then what to do about the vectors.
+pub(crate) fn unreadable_record_notice(error: &anyhow::Error) -> String {
+    let reason = format!("{error:#}");
+    format!(
+        "{}: {UNREADABLE_RECORD_ADVICE}",
+        reason.trim_end_matches('.')
+    )
+}
 
 /// What the start and `liam doctor` say about the store's vectors, if anything.
 pub fn unused_vectors_notice(database: &Path, config: &Config) -> Option<String> {
@@ -26,7 +35,7 @@ pub fn unused_vectors_notice(database: &Path, config: &Config) -> Option<String>
     match holds_local_vectors(database) {
         Ok(true) => Some(LOCAL_VECTORS_WARNING.to_owned()),
         Ok(false) => None,
-        Err(error) => Some(format!("{error:#}. {UNREADABLE_RECORD_ADVICE}")),
+        Err(error) => Some(unreadable_record_notice(&error)),
     }
 }
 

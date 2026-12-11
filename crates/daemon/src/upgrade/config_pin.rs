@@ -7,9 +7,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use liam_log::private_fs::private_file_options;
 
 use crate::config::provider_line_present;
 use crate::embedder_fingerprint;
+use crate::embedder_start::unreadable_record_notice;
 
 const EMBEDDER_HEADER: &str = "[embedder]";
 const PIN_KEY_VALUE: &str = "provider = \"local\"";
@@ -18,11 +20,22 @@ const CRLF: &str = "\r\n";
 
 /// Pins `embedder.provider = "local"` in the config file when it names neither
 /// a provider nor a profile and the store at `database` was built with the
-/// local embedder. A missing file is left missing.
+/// local embedder. A missing file is created holding the pin in that case,
+/// because `Config::load` would otherwise fall back to the none default.
 pub fn pin_local_provider(config_path: &Path, database: &Path) -> anyhow::Result<()> {
     let text = match std::fs::read_to_string(config_path) {
         Ok(text) => text,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            if store_was_built_locally(database) {
+                write_atomically(config_path, &with_pin(""))?;
+                tracing::info!(
+                    config = %config_path.display(),
+                    "created the config with embedder.provider = \"local\" so the store keeps \
+                     the embedder it was built with"
+                );
+            }
+            return Ok(());
+        }
         Err(source) => {
             return Err(source).with_context(|| {
                 format!("could not read the config file {}", config_path.display())
@@ -36,20 +49,23 @@ pub fn pin_local_provider(config_path: &Path, database: &Path) -> anyhow::Result
             config_path.display()
         )
     })?;
-    if provider_line_present(&value) || profile_line_present(&value) {
+    if names_embedder_choice(&value) {
         return Ok(());
     }
-    if !store_was_built_locally(database)? {
+    if !store_was_built_locally(database) {
         return Ok(());
     }
     let pinned = with_pin(&text);
-    anyhow::ensure!(
-        toml::from_str::<toml::Value>(&pinned).is_ok(),
-        "the config file {} could not take a provider line, add `provider = \"local\"` under \
-         [embedder] by hand",
-        config_path.display()
-    );
-    write_keeping_mode(config_path, &pinned)?;
+    if toml::from_str::<toml::Value>(&pinned).is_err() {
+        tracing::warn!(
+            config = %config_path.display(),
+            "the config file could not take a provider line, so it is left as it is: add \
+             `provider = \"local\"` under [embedder] by hand if the store was built with the \
+             local embedder"
+        );
+        return Ok(());
+    }
+    write_atomically(config_path, &pinned)?;
     tracing::info!(
         config = %config_path.display(),
         "pinned embedder.provider = \"local\" so the store keeps the embedder it was built with"
@@ -57,44 +73,42 @@ pub fn pin_local_provider(config_path: &Path, database: &Path) -> anyhow::Result
     Ok(())
 }
 
-fn profile_line_present(value: &toml::Value) -> bool {
-    value
-        .get("embedder")
-        .and_then(|embedder| embedder.get("profile"))
-        .is_some()
+/// Whether the config already picks an embedder, by a provider or a profile line.
+pub(crate) fn names_embedder_choice(value: &toml::Value) -> bool {
+    provider_line_present(value)
+        || value
+            .get("embedder")
+            .and_then(|embedder| embedder.get("profile"))
+            .is_some()
 }
 
 /// Whether the store holds local vectors. A record that cannot be read counts
-/// as no.
-fn store_was_built_locally(database: &Path) -> anyhow::Result<bool> {
+/// as no, with a warning.
+fn store_was_built_locally(database: &Path) -> bool {
     match embedder_fingerprint::holds_local_vectors(database) {
-        Ok(locally) => Ok(locally),
+        Ok(locally) => locally,
         Err(error) => {
-            tracing::warn!(
-                "{error:#}. The config file is left as it is: add `provider = \"local\"` under \
-                 [embedder] if the store was built with the local embedder"
-            );
-            Ok(false)
+            tracing::warn!("{}", unreadable_record_notice(&error));
+            false
         }
     }
 }
 
 /// `text` with the provider line after the `[embedder]` header, or in a new
 /// section at the end when there is no header. Every other byte stays.
-fn with_pin(text: &str) -> String {
+pub(crate) fn with_pin(text: &str) -> String {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         offset += line.len();
         if is_embedder_header(line) {
             let eol = if line.ends_with(CRLF) { CRLF } else { LF };
             let mut pinned = text[..offset].to_string();
-            if !line.ends_with(LF) {
+            if line.ends_with(LF) {
+                pinned.push_str(PIN_KEY_VALUE);
                 pinned.push_str(eol);
-            }
-            pinned.push_str(PIN_KEY_VALUE);
-            // The line that followed the header keeps its own start.
-            if offset < text.len() || line.ends_with(LF) {
+            } else {
                 pinned.push_str(eol);
+                pinned.push_str(PIN_KEY_VALUE);
             }
             pinned.push_str(&text[offset..]);
             return pinned;
@@ -120,23 +134,38 @@ fn is_embedder_header(line: &str) -> bool {
         })
 }
 
-/// Replaces the file through a staged copy in the same directory, with the
-/// original's permissions, so a crash leaves the old file or the new one.
-fn write_keeping_mode(path: &Path, text: &str) -> anyhow::Result<()> {
-    let permissions = std::fs::metadata(path)
-        .with_context(|| format!("could not inspect the config file {}", path.display()))?
-        .permissions();
-    let mut staged = path.as_os_str().to_owned();
+/// Replaces the file through a staged copy in the same directory, so a crash
+/// leaves the old file or the new one. A symlink is followed, so the link
+/// survives. The file keeps its permissions; a new one is owner-only.
+pub(crate) fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let permissions = std::fs::metadata(&target)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    let mut staged = target.as_os_str().to_owned();
     staged.push(".tmp");
     let staged = PathBuf::from(staged);
     let write = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&staged)?;
-        file.set_permissions(permissions)?;
+        let mut file = private_file_options()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&staged)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&staged, path)
+        std::fs::rename(&staged, &target)
     };
-    write().with_context(|| format!("could not write the config file {}", path.display()))
+    write().map_err(|source| {
+        // The staged copy is of no use once the replace failed.
+        let _ = std::fs::remove_file(&staged);
+        anyhow::Error::new(source).context(format!(
+            "could not write the config file {}",
+            path.display()
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -145,11 +174,16 @@ mod tests {
     use crate::config::Config;
     use crate::embedder_fingerprint::{fingerprint_path_for, record, EmbedderFingerprint};
     use crate::models::{LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER};
+    use crate::test_events::count_events;
+    use tracing::Level;
 
     const PIN_LINE: &str = "provider = \"local\"";
     const DATABASE_BYTES: &[u8] = b"existing rows";
     #[cfg(unix)]
     const CONFIG_MODE: u32 = 0o640;
+    #[cfg(unix)]
+    const PRIVATE_MODE: u32 = 0o600;
+    const PIN_TARGET: &str = "liam_daemon::upgrade::config_pin";
 
     /// What the store beside the config looks like.
     enum Store {
@@ -169,6 +203,8 @@ mod tests {
         LoadsAsLocal,
         /// Unchanged, and the error names the file.
         ParseError,
+        /// A new file holding exactly this text, readable by its owner only.
+        Created(&'static str),
     }
 
     struct Case {
@@ -262,8 +298,44 @@ mod tests {
                 expect: Expect::ParseError,
             },
             Case {
-                name: "no file means no write",
+                name: "no file and a local record gets a new file with the pin",
                 file: None,
+                store: Store::Recorded(LOCAL_PROVIDER),
+                expect: Expect::Created("[embedder]\nprovider = \"local\"\n"),
+            },
+            Case {
+                name: "no file and a store from before fingerprints gets a new file with the pin",
+                file: None,
+                store: Store::Legacy,
+                expect: Expect::Created("[embedder]\nprovider = \"local\"\n"),
+            },
+            Case {
+                name: "no file and no store writes nothing",
+                file: None,
+                store: Store::Missing,
+                expect: Expect::Unchanged,
+            },
+            Case {
+                name: "no file and a none record writes nothing",
+                file: None,
+                store: Store::Recorded(NONE_PROVIDER),
+                expect: Expect::Unchanged,
+            },
+            Case {
+                name: "no file and a mock record writes nothing",
+                file: None,
+                store: Store::Recorded(MOCK_PROVIDER),
+                expect: Expect::Unchanged,
+            },
+            Case {
+                name: "a dotted embedder key at the top level is left as it is",
+                file: Some("embedder.cache_dir = \"/m\"\n"),
+                store: Store::Recorded(LOCAL_PROVIDER),
+                expect: Expect::Unchanged,
+            },
+            Case {
+                name: "a header with spaces inside the brackets is left as it is",
+                file: Some("[ embedder ]\ncache_dir = \"/m\"\n"),
                 store: Store::Recorded(LOCAL_PROVIDER),
                 expect: Expect::Unchanged,
             },
@@ -327,6 +399,12 @@ mod tests {
                     let config = Config::load(&config_path).unwrap();
                     assert_eq!(config.embedder.provider, LOCAL_PROVIDER, "{}", case.name);
                 }
+                Expect::Created(expected) => {
+                    result.unwrap_or_else(|error| panic!("{}: {error}", case.name));
+                    assert_eq!(after.as_deref(), Some(expected), "{}", case.name);
+                    #[cfg(unix)]
+                    assert_eq!(mode_of(&config_path), PRIVATE_MODE, "{}", case.name);
+                }
                 Expect::ParseError => {
                     let error = result.expect_err(case.name).to_string();
                     assert!(
@@ -342,6 +420,67 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    #[test]
+    fn an_unreadable_record_warns_once_and_leaves_the_file_alone() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("liam.toml");
+        let database = dir.path().join("liam.db");
+        arrange_store(&database, &Store::UnreadableRecord);
+        std::fs::write(&config_path, "[embedder]\n").unwrap();
+        let (events, _guard) = count_events(PIN_TARGET);
+
+        // Act
+        pin_local_provider(&config_path, &database).unwrap();
+
+        // Assert
+        assert_eq!(events.at(Level::WARN), 1);
+    }
+
+    #[test]
+    fn a_config_that_cannot_take_the_line_warns_once_and_the_upgrade_goes_on() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("liam.toml");
+        let database = dir.path().join("liam.db");
+        arrange_store(&database, &Store::Recorded(LOCAL_PROVIDER));
+        std::fs::write(&config_path, "embedder.cache_dir = \"/m\"\n").unwrap();
+        let (events, _guard) = count_events(PIN_TARGET);
+
+        // Act
+        let result = pin_local_provider(&config_path, &database);
+
+        // Assert
+        assert!(result.is_ok());
+        assert_eq!(events.at(Level::WARN), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_keeps_its_link_and_the_target_takes_the_pin() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dotfiles-liam.toml");
+        let link = dir.path().join("liam.toml");
+        let database = dir.path().join("liam.db");
+        std::fs::write(&target, "[embedder]\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        arrange_store(&database, &Store::Recorded(LOCAL_PROVIDER));
+
+        // Act
+        pin_local_provider(&link, &database).unwrap();
+
+        // Assert
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "[embedder]\nprovider = \"local\"\n"
+        );
     }
 
     #[cfg(unix)]
