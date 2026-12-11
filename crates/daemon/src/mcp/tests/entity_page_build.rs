@@ -725,3 +725,76 @@ async fn an_unscoped_entity_page_may_hold_mentions_of_every_scope() {
     assert!(text.contains("Kim likes tea."), "{text}");
     assert!(text.contains("Kim runs the build."), "{text}");
 }
+
+/// A server over a slot that never fills, as under the `none` provider.
+async fn server_with_absent_embedder() -> MemoryServer {
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+        .await
+        .expect("open in-memory store");
+    MemoryServer::with_embedder_slot(
+        Arc::new(store),
+        Arc::new(liam_daemon::models::EmbedderSlot::absent()),
+        30,
+    )
+}
+
+#[tokio::test]
+async fn an_absent_embedder_builds_the_page_from_words_and_records_no_retry() {
+    // Arrange: a mention with no stored vector
+    let server = server_with_absent_embedder().await;
+    let store = server.store().await.unwrap();
+    let page = entity(&store, "Kim").await;
+    let bare = store
+        .insert(NewNode::now("fact", "note", "Kim likes tea."))
+        .await
+        .unwrap();
+    store
+        .relate(&page, &bare, relation::MENTIONS)
+        .await
+        .unwrap();
+
+    // Act
+    let built = server
+        .resynthesize_entity_as(&store, page, soon(), None)
+        .await;
+
+    // Assert
+    assert_eq!(built, Ok(()));
+    let written = page_named(&store, "Kim").await;
+    let text = written.hit.retrieved.as_text();
+    assert!(text.starts_with("Kim (person)\n"), "{text}");
+    assert!(text.ends_with(": Kim likes tea."), "{text}");
+    assert!(server.page_retries().recorded().is_empty());
+}
+
+#[tokio::test]
+async fn a_loading_embedder_still_fails_the_build_for_a_mention_without_a_vector() {
+    // Arrange
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+        .await
+        .expect("open in-memory store");
+    let server = MemoryServer::with_embedder_slot(
+        Arc::new(store),
+        Arc::new(liam_daemon::models::EmbedderSlot::empty()),
+        30,
+    );
+    let store = server.store().await.unwrap();
+    let page = entity(&store, "Kim").await;
+    let bare = store
+        .insert(NewNode::now("fact", "note", "Kim likes tea."))
+        .await
+        .unwrap();
+    store
+        .relate(&page, &bare, relation::MENTIONS)
+        .await
+        .unwrap();
+
+    // Act
+    let built = server
+        .resynthesize_entity_as(&store, page, soon(), None)
+        .await;
+
+    // Assert
+    let error = built.expect_err("the build should fail while the embedder loads");
+    assert!(error.contains("the embedder is not loaded yet"), "{error}");
+}

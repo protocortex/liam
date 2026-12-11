@@ -3,15 +3,23 @@
 //! entity. It is cut from those sentences and never rewritten, so it cannot
 //! state anything a memory did not.
 
+use std::collections::HashMap;
+
 use liam_store::NodeId;
 use serde_json::{Map, Value};
 
 use crate::render::fmt_millis;
 use crate::summary::tree::cosine;
+use liam_daemon::lexical::{self, SparseVector, WordVectors};
 
 /// Two mentions at least this alike count as the same fact, and only the newer
 /// one is kept.
 const NEAR_DUPLICATE_COSINE: f32 = 0.92;
+
+/// The same threshold for word vectors, which score lower than embeddings.
+// Measured on restated facts and same-topic facts of the embedder bench corpus
+// (facts.tsv): restatements scored 0.78 to 0.98, distinct facts 0.07 to 0.51.
+const NEAR_DUPLICATE_WORDS: f32 = 0.65;
 
 /// Newest mentions always kept, so the page shows the latest state.
 const KEEP_NEWEST: usize = 2;
@@ -41,12 +49,13 @@ const CUT_MARKER: &str = "...";
 /// version wrote, which a model composed and which is never shown or trusted.
 pub const PAGE_MARKER_KEY: &str = "page_builder";
 
-/// One mention of an entity with the vector its text is stored under.
+/// One mention of an entity with the vector its text is stored under, when
+/// there is one.
 pub struct Mention {
     pub id: NodeId,
     pub valid_from_ms: i64,
     pub text: String,
-    pub embedding: Vec<f32>,
+    pub embedding: Option<Vec<f32>>,
 }
 
 /// A page and the mentions it was built from, oldest first.
@@ -55,9 +64,54 @@ pub struct EntityPage {
     pub text: String,
     pub source_ids: Vec<NodeId>,
 }
+/// How the mentions of a page are compared.
+enum Likeness {
+    /// By the vectors stored for them.
+    Stored,
+    /// By their words, by the vector of each mention.
+    Words(HashMap<NodeId, SparseVector>),
+}
+
+impl Likeness {
+    /// Stored vectors when every mention has one and all are of one width,
+    /// otherwise the words of every mention, so one page never mixes the two
+    /// scales.
+    fn of(mentions: &[Mention]) -> Self {
+        let mut widths = mentions.iter().map(|m| m.embedding.as_ref().map(Vec::len));
+        let first = widths.next().flatten();
+        if first.is_some() && widths.all(|width| width == first) {
+            return Self::Stored;
+        }
+        let texts: Vec<&str> = mentions.iter().map(|m| m.text.as_str()).collect();
+        let words = WordVectors::fit(&texts);
+        Self::Words(
+            mentions
+                .iter()
+                .map(|m| (m.id.clone(), words.vector(&m.text)))
+                .collect(),
+        )
+    }
+
+    fn near_duplicate(&self) -> f32 {
+        match self {
+            Self::Stored => NEAR_DUPLICATE_COSINE,
+            Self::Words(_) => NEAR_DUPLICATE_WORDS,
+        }
+    }
+
+    fn cosine(&self, a: &Mention, b: &Mention) -> f32 {
+        match self {
+            Self::Stored => cosine(
+                a.embedding.as_deref().unwrap_or_default(),
+                b.embedding.as_deref().unwrap_or_default(),
+            ),
+            Self::Words(vectors) => lexical::cosine(&vectors[&a.id], &vectors[&b.id]),
+        }
+    }
+}
 
 /// Mentions newest first, without any that is a near duplicate of a newer one.
-fn without_near_duplicates(mentions: &[Mention]) -> Vec<&Mention> {
+fn without_near_duplicates<'a>(mentions: &'a [Mention], likeness: &Likeness) -> Vec<&'a Mention> {
     let mut newest_first: Vec<&Mention> = mentions.iter().collect();
     newest_first.sort_by(|a, b| {
         b.valid_from_ms
@@ -68,7 +122,7 @@ fn without_near_duplicates(mentions: &[Mention]) -> Vec<&Mention> {
     for mention in newest_first {
         let duplicate = kept
             .iter()
-            .any(|k| cosine(&k.embedding, &mention.embedding) >= NEAR_DUPLICATE_COSINE);
+            .any(|k| likeness.cosine(k, mention) >= likeness.near_duplicate());
         if !duplicate {
             kept.push(mention);
         }
@@ -77,11 +131,11 @@ fn without_near_duplicates(mentions: &[Mention]) -> Vec<&Mention> {
 }
 
 /// Mean cosine of `target` to every other mention in `all`.
-fn centrality(target: &Mention, all: &[&Mention]) -> f32 {
+fn centrality(target: &Mention, all: &[&Mention], likeness: &Likeness) -> f32 {
     let others: Vec<f32> = all
         .iter()
         .filter(|m| m.id != target.id)
-        .map(|m| cosine(&target.embedding, &m.embedding))
+        .map(|m| likeness.cosine(target, m))
         .collect();
     // `max(1)` only guards the division: the target is always compared with
     // at least one other mention when a page is built.
@@ -132,11 +186,11 @@ fn line(mention: &Mention) -> String {
 }
 
 /// The mentions to show, newest first, then the most central of the rest.
-fn selection<'a>(deduplicated: &[&'a Mention]) -> Vec<&'a Mention> {
+fn selection<'a>(deduplicated: &[&'a Mention], likeness: &Likeness) -> Vec<&'a Mention> {
     let (newest, rest) = deduplicated.split_at(KEEP_NEWEST.min(deduplicated.len()));
     let mut central: Vec<(f32, &Mention)> = rest
         .iter()
-        .map(|m| (centrality(m, deduplicated), *m))
+        .map(|m| (centrality(m, deduplicated, likeness), *m))
         .collect();
     // The sort is stable and `rest` is newest first, so equal scores keep the
     // newer mention.
@@ -162,7 +216,8 @@ pub fn build_page(kind: &str, name: &str, mentions: &[Mention]) -> EntityPage {
     let mut used = header.chars().count();
     let mut shown: Vec<&Mention> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    for mention in selection(&without_near_duplicates(mentions)) {
+    let likeness = Likeness::of(mentions);
+    for mention in selection(&without_near_duplicates(mentions, &likeness), &likeness) {
         let mut text = line(mention);
         // The separating newline counts as one character.
         let cost = text.chars().count() + NEWLINE_CHARS;

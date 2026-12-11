@@ -1129,7 +1129,8 @@ impl MemoryServer {
     }
 
     /// Each row as a page mention: with the vector the store holds for it, or
-    /// one from the embedder when the store holds none (a demoted memory).
+    /// one from the embedder when the store holds none (a demoted memory), or
+    /// none when there is no embedder.
     async fn page_mentions(
         &self,
         store: &DefaultGraph,
@@ -1140,11 +1141,15 @@ impl MemoryServer {
             let text = row.retrieved.as_text().to_string();
             let stored = store.embedding(&row.id).await.map_err(|e| e.to_string())?;
             let embedding = match stored {
-                Some(vector) => vector,
-                None => self
-                    .embed_document(&text)
-                    .await?
-                    .ok_or_else(|| "the embedder is not loaded yet".to_string())?,
+                Some(vector) => Some(vector),
+                None => match self.embed_document(&text).await? {
+                    Some(vector) => Some(vector),
+                    // Without an embedder the page is cut from the words.
+                    None if self.embedder.mode() == liam_daemon::models::EmbedderMode::Absent => {
+                        None
+                    }
+                    None => return Err("the embedder is not loaded yet".to_string()),
+                },
             };
             mentions.push(entity_page::Mention {
                 id: row.id.clone(),

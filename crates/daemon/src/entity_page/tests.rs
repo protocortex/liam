@@ -22,7 +22,15 @@ fn mention(id: &str, day: i64, text: &str, embedding: Vec<f32>) -> Mention {
         id: NodeId::from_raw(id),
         valid_from_ms: day * DAY_MS,
         text: text.to_string(),
-        embedding,
+        embedding: Some(embedding),
+    }
+}
+
+/// A mention with no stored vector.
+fn bare_mention(id: &str, day: i64, text: &str) -> Mention {
+    Mention {
+        embedding: None,
+        ..mention(id, day, text, Vec::new())
     }
 }
 
@@ -305,4 +313,114 @@ fn the_marker_is_added_to_attributes_and_a_legacy_page_is_text_without_it() {
     assert!(is_legacy_page("old profile", &attributes));
     assert!(!is_legacy_page("old profile", &stamped_attributes));
     assert!(!is_legacy_page("", &attributes));
+}
+
+/// Two restatements of one fact and a different fact on the same topic, from
+/// the embedder bench corpus.
+const SERVED_PORT: &str = "ledger-core serves its HTTP API on port 8080 inside the container.";
+const SERVED_PORT_AGAIN: &str = "ledger-core serves its HTTP API on port 8080 in the container.";
+const OTHER_PORT: &str =
+    "ingest-gateway terminates TLS and serves its public HTTP API on port 8443 inside the container.";
+
+#[test]
+fn without_vectors_a_near_duplicate_is_dropped_and_the_newer_copy_stays() {
+    // Arrange
+    let mentions = [
+        bare_mention("old", 10, SERVED_PORT),
+        bare_mention("new", 20, SERVED_PORT_AGAIN),
+        bare_mention("other", 15, OTHER_PORT),
+    ];
+
+    // Act
+    let page = build_page("service", "ledger-core", &mentions);
+
+    // Assert
+    assert_eq!(ids(&page), ["other", "new"]);
+}
+
+#[test]
+fn one_mention_without_a_vector_makes_the_whole_page_compare_by_words() {
+    // Arrange: by their vectors the first two are far apart, by words they
+    // are the same fact
+    let mentions = [
+        mention("old", 10, SERVED_PORT, vec![1.0, 0.0]),
+        mention("new", 20, SERVED_PORT_AGAIN, vec![0.0, 1.0]),
+        bare_mention("other", 15, OTHER_PORT),
+    ];
+
+    // Act
+    let page = build_page("service", "ledger-core", &mentions);
+
+    // Assert
+    assert_eq!(ids(&page), ["other", "new"]);
+}
+
+#[test]
+fn vectors_of_different_widths_make_the_page_compare_by_words() {
+    // Arrange
+    let mentions = [
+        mention("old", 10, SERVED_PORT, vec![1.0, 0.0]),
+        mention("new", 20, SERVED_PORT_AGAIN, vec![0.0, 1.0, 0.0]),
+    ];
+
+    // Act
+    let page = build_page("service", "ledger-core", &mentions);
+
+    // Assert
+    assert_eq!(ids(&page), ["new"]);
+}
+
+#[test]
+fn words_pick_the_central_mentions_when_there_are_no_vectors() {
+    // Arrange: four mentions share words, and three outliers share none, the
+    // newest two of them and one newer than the four
+    let mut mentions: Vec<Mention> = (0..4)
+        .map(|i| {
+            let text = format!("kafka broker alpha{i} beta{i}");
+            bare_mention(&format!("topic{i}"), i + 1, &text)
+        })
+        .collect();
+    mentions.push(bare_mention("odd1", 7, "unrelated gardening notes"));
+    mentions.push(bare_mention("odd2", 8, "holiday plans somewhere"));
+    mentions.push(bare_mention("odd3", 9, "quarterly budget review"));
+
+    // Act
+    let page = build_page("tool", "Kafka", &mentions);
+
+    // Assert: the two newest, then the two most like the rest
+    assert_eq!(ids(&page), ["topic2", "topic3", "odd2", "odd3"]);
+}
+
+#[test]
+fn without_vectors_the_same_mentions_in_any_order_give_the_same_page() {
+    // Arrange
+    let forward = [
+        bare_mention("a", 1, SERVED_PORT),
+        bare_mention("b", 2, SERVED_PORT_AGAIN),
+        bare_mention("c", 3, OTHER_PORT),
+        bare_mention(
+            "d",
+            4,
+            "notifier exposes its internal HTTP API on port 9090",
+        ),
+    ];
+    let mut shuffled = [
+        bare_mention("a", 1, SERVED_PORT),
+        bare_mention("b", 2, SERVED_PORT_AGAIN),
+        bare_mention("c", 3, OTHER_PORT),
+        bare_mention(
+            "d",
+            4,
+            "notifier exposes its internal HTTP API on port 9090",
+        ),
+    ];
+    shuffled.reverse();
+    shuffled.swap(0, 2);
+
+    // Act
+    let first = build_page("service", "ledger-core", &forward);
+    let other_order = build_page("service", "ledger-core", &shuffled);
+
+    // Assert
+    assert_eq!(first, other_order);
 }
