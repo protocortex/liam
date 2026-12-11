@@ -667,9 +667,16 @@ impl<B: Backend> Graph<B> {
         let mut listed = self
             .listed_events(&ids.iter().map(String::as_str).collect::<Vec<_>>())
             .await?;
+        let mut vectors = self
+            .backend
+            .vector_get_many(
+                &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+                self.dims,
+            )
+            .await?;
         let mut items = Vec::with_capacity(rows.len());
         for (row, id) in rows.iter().zip(ids) {
-            let vector = self.backend.vector_get(&id, self.dims).await?;
+            let vector = vectors.remove(&id);
             let origin_events = listed.remove(&id).unwrap_or_default().origin;
             items.push(SummaryInput {
                 id: NodeId::from_raw(id),

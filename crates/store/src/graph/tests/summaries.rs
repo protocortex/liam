@@ -572,6 +572,35 @@ async fn the_inputs_are_the_recorded_nodes_of_one_scope_that_have_a_vector() {
 }
 
 #[tokio::test]
+async fn inputs_with_and_without_vectors_keep_their_order_and_their_own_vectors() {
+    // Arrange
+    let g = open().await;
+    let mut other = vector();
+    other[0] += 1.0;
+    let mut expected = Vec::new();
+    for n in 0..5 {
+        let node = if n % 2 == 0 {
+            let v = if n == 4 { other.clone() } else { vector() };
+            expected.push(Some(v.clone()));
+            fact(&format!("note {n}")).with_embedding(v)
+        } else {
+            expected.push(None);
+            fact(&format!("note {n}"))
+        };
+        g.insert(node).await.unwrap();
+    }
+
+    // Act
+    let inputs = g.summary_inputs("").await.unwrap();
+
+    // Assert
+    let contents: Vec<&str> = inputs.iter().map(|i| i.content.as_str()).collect();
+    assert_eq!(contents, ["note 0", "note 1", "note 2", "note 3", "note 4"]);
+    let vectors: Vec<Option<Vec<f32>>> = inputs.into_iter().map(|i| i.vector).collect();
+    assert_eq!(vectors, expected);
+}
+
+#[tokio::test]
 async fn an_input_carries_the_producer_its_node_was_sealed_for_and_none_without_one() {
     // Arrange
     let g = open().await;

@@ -12,6 +12,7 @@
 //! `execute` stay inline so there is no cancellation point between a log
 //! append and its commit.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -45,6 +46,9 @@ const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// permits would block every read forever, so a configured `read_pool_size`
 /// of 0 is floored to this instead of producing an empty pool.
 const MIN_READ_POOL_SIZE: usize = 1;
+
+/// Ids bound per batched vector read, under SQLite's variable limit.
+const VECTOR_GET_CHUNK: usize = 500;
 
 /// The vector table has no cascade from `nodes`, so a node's vector is deleted
 /// on its own, also by a removal that runs inside a caller's transaction.
@@ -692,6 +696,34 @@ impl Backend for LibsqlBackend {
         rows.first()
             .map(|row| decode_vector(row.get_blob(0)?, dims))
             .transpose()
+    }
+
+    async fn vector_get_many(
+        &self,
+        node_ids: &[&str],
+        dims: usize,
+    ) -> Result<HashMap<String, Vec<f32>>> {
+        let mut found = HashMap::new();
+        for chunk in node_ids.chunks(VECTOR_GET_CHUNK) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let params: Vec<Value> = chunk.iter().map(|id| (*id).into()).collect();
+            let rows = self
+                .query(
+                    &format!(
+                        "SELECT node_id, embedding FROM node_vectors
+                         WHERE node_id IN ({placeholders})"
+                    ),
+                    &params,
+                )
+                .await?;
+            for row in &rows {
+                found.insert(row.get_string(0)?, decode_vector(row.get_blob(1)?, dims)?);
+            }
+        }
+        Ok(found)
     }
 
     async fn vector_search(
