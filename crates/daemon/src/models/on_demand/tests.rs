@@ -14,6 +14,7 @@ const IDLE: Duration = Duration::from_secs(60);
 /// Passes the executor gets to run tasks that a clock step has just woken.
 const SETTLE_PASSES: usize = 8;
 /// Virtual time a join may take before the test calls it hung.
+const ONE_MS: Duration = Duration::from_millis(1);
 const JOIN_LIMIT: Duration = Duration::from_secs(3600);
 const OUT_OF_MEMORY: &str = "out of memory while reading the model weights";
 
@@ -76,7 +77,6 @@ impl Embedder for TrackedEmbedder {
 struct CountingLoader {
     loads: AtomicUsize,
     live: Arc<AtomicUsize>,
-    load_gate: Option<Arc<Gate>>,
     first_drop_gate: Mutex<Option<Arc<Gate>>>,
     fail_with: Option<&'static str>,
 }
@@ -94,9 +94,6 @@ impl CountingLoader {
 impl EmbedderLoader for CountingLoader {
     fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
         self.loads.fetch_add(1, Ordering::SeqCst);
-        if let Some(gate) = &self.load_gate {
-            gate.wait();
-        }
         if let Some(reason) = self.fail_with {
             anyhow::bail!(reason);
         }
@@ -210,7 +207,18 @@ async fn idle_unloads_the_model_and_frees_memory_once() {
     let reapers = h.slot.take_reapers();
 
     // Act
-    tokio::time::advance(IDLE).await;
+    tokio::time::advance(IDLE - ONE_MS).await;
+    settle().await;
+
+    // Assert
+    assert_eq!(
+        h.slot.mode(),
+        EmbedderMode::Ready,
+        "not idle long enough yet"
+    );
+
+    // Act
+    tokio::time::advance(ONE_MS).await;
     join_all(reapers).await;
 
     // Assert
@@ -242,7 +250,14 @@ async fn an_in_flight_call_blocks_the_unload() {
 
     // Act: the call ends, and the model idles a full period from there
     drop(guard);
-    tokio::time::advance(IDLE).await;
+    tokio::time::advance(IDLE - ONE_MS).await;
+    settle().await;
+    assert_eq!(
+        h.slot.mode(),
+        EmbedderMode::Ready,
+        "not idle long enough yet"
+    );
+    tokio::time::advance(ONE_MS).await;
     join_all(reapers).await;
 
     // Assert
@@ -291,9 +306,13 @@ async fn an_unload_racing_a_reload_leaves_the_slot_ready_with_one_model() {
     load(&h).await;
     let old_reapers = h.slot.take_reapers();
     tokio::time::advance(IDLE).await;
-    while h.slot.mode() != EmbedderMode::Dormant {
-        tokio::task::yield_now().await;
-    }
+    tokio::time::timeout(JOIN_LIMIT, async {
+        while h.slot.mode() != EmbedderMode::Dormant {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the slot did not go dormant");
 
     // Act: a request arrives while the old model is still being dropped
     let guard = h.slot.acquire().await.expect("the model reloads");
@@ -329,17 +348,16 @@ async fn shutdown_stops_the_reaper_without_unloading() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn acquire_on_an_absent_slot_calls_the_loader_zero_times() {
+async fn acquire_on_an_absent_slot_refuses_and_starts_no_load() {
     // Arrange
     let slot = EmbedderSlot::absent();
-    let loader = CountingLoader::default();
 
     // Act
     let refused = slot.acquire().await.err().expect("an absent slot refuses");
 
     // Assert
     assert!(matches!(refused, ModelError::Absent), "{refused}");
-    assert_eq!(loader.loads(), 0);
+    assert!(slot.take_loads().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

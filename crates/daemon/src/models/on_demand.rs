@@ -53,8 +53,8 @@ impl Deref for EmbedGuard {
 impl Drop for EmbedGuard {
     fn drop(&mut self) {
         if let Some(on_demand) = &self.counted {
-            on_demand.in_flight.fetch_sub(1, Ordering::SeqCst);
             on_demand.touch();
+            on_demand.in_flight.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -212,6 +212,7 @@ impl OnDemand {
             tracing::warn!(%error, "the embedder drop ended abnormally");
         }
         self.relief.release();
+        tracing::info!("the idle embedder is unloaded");
     }
 }
 
@@ -331,7 +332,9 @@ impl EmbedderSlot {
         }
     }
 
-    /// The load tasks started so far, for a test to wait on.
+    /// The load tasks started so far.
+    // Exists for tests to wait on the background work.
+    #[doc(hidden)]
     pub fn take_loads(&self) -> Vec<JoinHandle<()>> {
         self.on_demand
             .as_ref()
@@ -339,8 +342,10 @@ impl EmbedderSlot {
             .unwrap_or_default()
     }
 
-    /// The reaper tasks started so far, for a test to wait on. A reaper ends
-    /// when it has unloaded its model.
+    /// The reaper tasks started so far. A reaper ends when it has unloaded
+    /// its model.
+    // Exists for tests to wait on the background work.
+    #[doc(hidden)]
     pub fn take_reapers(&self) -> Vec<JoinHandle<()>> {
         self.on_demand
             .as_ref()

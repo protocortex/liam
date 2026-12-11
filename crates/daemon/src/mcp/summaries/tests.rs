@@ -413,3 +413,50 @@ async fn the_tool_is_routed_and_says_it_is_inferred() {
     let description = tool.description.as_deref().unwrap_or_default();
     assert!(description.contains("inferred"), "{description}");
 }
+
+/// Counts loads and builds a mock model.
+#[derive(Default)]
+struct CountingLoader(std::sync::atomic::AtomicUsize);
+
+impl liam_daemon::models::EmbedderLoader for CountingLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Arc::new(MockEmbedder::new(DIMS)))
+    }
+}
+
+#[tokio::test]
+async fn a_listing_without_a_query_does_not_load_the_dormant_model() {
+    // Arrange
+    let store = Arc::new(
+        DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+            .await
+            .unwrap(),
+    );
+    let loader = Arc::new(CountingLoader::default());
+    let slot = Arc::new(liam_daemon::models::EmbedderSlot::on_demand(
+        Arc::clone(&loader) as Arc<dyn liam_daemon::models::EmbedderLoader>,
+        std::time::Duration::from_secs(60),
+        Arc::new(liam_daemon::memory_relief::SystemAllocator),
+        tokio_util::sync::CancellationToken::new(),
+    ));
+    let server = MemoryServer::with_embedder_slot(store, Arc::clone(&slot), 30);
+
+    // Act
+    for query in [None, Some("   ".to_string())] {
+        let reply = read(
+            &server,
+            SummariesArgs {
+                query,
+                ..tool_args()
+            },
+        )
+        .await;
+        assert!(!reply.is_error(), "{}", reply.text());
+    }
+    tokio::task::yield_now().await;
+
+    // Assert
+    assert_eq!(loader.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(slot.mode(), liam_daemon::models::EmbedderMode::Dormant);
+}

@@ -23,7 +23,7 @@ use crate::memory_relief::FreedMemory;
 mod local_backend;
 mod on_demand;
 
-pub use on_demand::{AfterLoad, EmbedGuard, FIRST_USE_LOAD_WAIT, LOAD_RETRY_COOLDOWN};
+pub use on_demand::{AfterLoad, EmbedGuard, FIRST_USE_LOAD_WAIT};
 
 /// Expands `~` in a configured path. Nothing below the config layer
 /// understands a home directory: the socket API would create a directory

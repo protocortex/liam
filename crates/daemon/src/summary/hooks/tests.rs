@@ -13,6 +13,8 @@ const DIMS: usize = 8;
 const GROUP_NAMES: [&str; 3] = ["alpha", "beta", "gamma"];
 const GROUP_SIZE: usize = 4;
 const SEED_TEXT: &str = "These ledger notes cover quarterly forecasts for the team.";
+/// The target the summary hooks log under.
+const HOOKS_TARGET: &str = "liamd::summary::hooks";
 const SOURCE: &str = "consolidation:test";
 
 fn axis(index: usize) -> Vec<f32> {
@@ -37,6 +39,16 @@ struct BrokenEmbedder;
 impl ContentEmbedder for BrokenEmbedder {
     async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
         Err(EmbedError::from("the embedder is down".to_string()))
+    }
+}
+
+/// An embedder the adaptive profile has unloaded.
+struct DormantEmbedder;
+
+#[async_trait]
+impl ContentEmbedder for DormantEmbedder {
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Err(Box::new(liam_model::ModelError::Dormant))
     }
 }
 
@@ -325,6 +337,21 @@ async fn a_summary_whose_sentences_cannot_be_embedded_is_reported_partial_and_no
     assert_eq!(report.unwritten, 3);
     assert!(report.partial());
     assert!(rig.live_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_dormant_embedder_leaves_every_cluster_unwritten_without_a_warning() {
+    // Arrange
+    let rig = Rig::new().await;
+    rig.add_groups(3).await;
+    let (events, _guard) = crate::test_events::count_events(HOOKS_TARGET);
+
+    // Act
+    let report = rig.run_with(enabled(), Arc::new(DormantEmbedder)).await;
+
+    // Assert
+    assert_eq!((report.written, report.unwritten), (0, 3));
+    assert_eq!(events.at(tracing::Level::WARN), 0);
 }
 
 #[tokio::test]

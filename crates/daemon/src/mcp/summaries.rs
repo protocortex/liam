@@ -89,18 +89,22 @@ async fn run(server: &MemoryServer, args: SummariesArgs) -> Result<Listing, Stri
         .as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty());
-    let embedder = server.embedder.acquire().await;
-    let degraded = (query.is_some() && matches!(embedder, Err(ModelError::Embed(_))))
-        .then_some(Degraded::EmbedFailed);
-    let question = match (query, embedder) {
-        (Some(text), Ok(embedder)) => Some(
-            embedder
-                .embed(text, TextKind::Query)
-                .await
-                .map_err(|error| format!("the query could not be embedded: {error}"))?,
-        ),
-        _ => None,
-    };
+    let mut degraded = None;
+    let mut question = None;
+    if let Some(text) = query {
+        match server.embedder.acquire().await {
+            Ok(embedder) => {
+                question = Some(
+                    embedder
+                        .embed(text, TextKind::Query)
+                        .await
+                        .map_err(|error| format!("the query could not be embedded: {error}"))?,
+                );
+            }
+            Err(ModelError::Embed(_)) => degraded = Some(Degraded::EmbedFailed),
+            Err(_) => {}
+        }
+    }
     let store = server.store().await.map_err(|error| error.to_string())?;
     let entries = store
         .summaries_within(scope.as_deref(), args.level, None)
