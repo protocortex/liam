@@ -285,7 +285,7 @@ pub(crate) fn arctic_download_in_progress(cache_dir: &str, within: std::time::Du
 }
 
 /// Fails when this build cannot run the `local` provider.
-pub(crate) fn ensure_local_available() -> anyhow::Result<()> {
+pub fn ensure_local_available() -> anyhow::Result<()> {
     local_backend::ensure_available()
 }
 

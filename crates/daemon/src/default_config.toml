@@ -153,7 +153,8 @@ rollback_ceiling           = 1.0       # rollbacks at which an alert is raised
 extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at which an alert is raised
 
 [embedder]
-provider  = "local"                      # "local" (in-process int8 ONNX, Snowflake arctic-embed-m-v2.0, on the CPU) or "none" (no model)
+# Model-free by default. To use arctic, change the provider line below to provider = "local", or delete that line and pick a profile ("hybrid" or "adaptive").
+provider  = "none"                       # "none" (no model) or "local" (in-process int8 ONNX, Snowflake arctic-embed-m-v2.0, on the CPU)
 # profile = "hybrid"                     # "model-free", "hybrid" or "adaptive"; sets provider when it is left out
 idle_unload_secs = 300                   # adaptive only: seconds without a request before the model unloads; at least 1
 cache_dir = "~/.liam/models"       # the embedder's files land here

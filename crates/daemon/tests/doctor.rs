@@ -505,3 +505,61 @@ async fn the_embedder_check_fails_naming_the_feature_when_local_is_selected_with
     assert!(why.contains("none"), "{why}");
     assert!(report.warnings.is_empty(), "{}", report.render());
 }
+
+/// Records `provider` as the embedder that wrote the store's vectors.
+fn record_provider(store: &Store, provider: &str) {
+    let fingerprint = liam_daemon::embedder_fingerprint::EmbedderFingerprint {
+        provider: provider.to_owned(),
+        model: liam_model::EMBEDDER_MODEL_ID.to_owned(),
+        dims: support::DIMS,
+        prompt_scheme: liam_daemon::embedder_fingerprint::PROMPT_SCHEME,
+    };
+    liam_daemon::embedder_fingerprint::record(&store.database, &fingerprint).unwrap();
+}
+
+#[tokio::test]
+async fn a_local_record_under_the_default_provider_warns_with_the_start_text() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let keychain = memory_keychain();
+    let store = sealed_store(dir.path(), &keychain).await;
+    record_provider(&store, "local");
+
+    // Act
+    let report = run(&store.config_path, &keychain, DaemonCheck::Skip).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    let line = format!(
+        "warn  embedder: {}\n",
+        liam_daemon::embedder_start::LOCAL_VECTORS_WARNING
+    );
+    assert_eq!(
+        report.render().matches(&line).count(),
+        1,
+        "{}",
+        report.render()
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_record_under_the_default_provider_gets_its_own_warning() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let keychain = memory_keychain();
+    let store = sealed_store(dir.path(), &keychain).await;
+    std::fs::create_dir(liam_daemon::embedder_fingerprint::fingerprint_path_for(
+        &store.database,
+    ))
+    .unwrap();
+
+    // Act
+    let report = run(&store.config_path, &keychain, DaemonCheck::Skip).await;
+
+    // Assert
+    assert!(report.passed(), "{}", report.render());
+    assert_eq!(report.warnings.len(), 1, "{}", report.render());
+    let found = &report.warnings[0].found;
+    assert_ne!(found, liam_daemon::embedder_start::LOCAL_VECTORS_WARNING);
+    assert!(found.contains("could not be read"), "{found}");
+}

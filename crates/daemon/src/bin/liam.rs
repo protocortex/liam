@@ -41,7 +41,9 @@ use liam_daemon::retrieval_eval::{
     run_embedder_bench, run_retrieval_eval, BenchReport, EvalReport,
 };
 use liam_daemon::service::launchd::SystemRunner;
-use liam_daemon::setup::{self, ProbeReadiness, SetupEnv, SetupOptions, SetupReport, LOCK_WAIT};
+use liam_daemon::setup::{
+    self, ModelChoice, ProbeReadiness, SetupEnv, SetupOptions, SetupReport, LOCK_WAIT,
+};
 use liam_daemon::state_dir;
 use liam_daemon::storelock::StoreLock;
 use liam_daemon::telemetry;
@@ -124,8 +126,12 @@ struct UpgradeArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 struct SetupArgs {
     /// Skip the embedding model download.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "with_model")]
     no_model: bool,
+
+    /// Download the embedding model and make a new config use it.
+    #[arg(long)]
+    with_model: bool,
 
     /// Record how liam was installed instead of detecting it. Used by install.sh.
     #[arg(long, value_enum, requires = "bin_dir")]
@@ -403,7 +409,11 @@ fn setup_options(args: &SetupArgs) -> anyhow::Result<SetupOptions> {
         );
     }
     Ok(SetupOptions {
-        fetch_model: !args.no_model,
+        model: match (args.no_model, args.with_model) {
+            (true, _) => ModelChoice::Skip,
+            (false, true) => ModelChoice::Fetch,
+            (false, false) => ModelChoice::IfConfigured,
+        },
         explicit: true,
         key_source: MasterKeySource::Keychain,
         receipt: match (&args.receipt, &args.bin_dir) {
@@ -446,6 +456,7 @@ fn setup(args: &SetupArgs, config_path: &Path) -> anyhow::Result<()> {
         loader: &loader,
         readiness: &ProbeReadiness,
         model_cached: &models::arctic_files_cached,
+        local_available: &models::ensure_local_available,
         claude: &SystemRunner,
         recovery: &SystemRecovery,
         out: &out,
@@ -1188,6 +1199,7 @@ mod tests {
             cli.command,
             Command::Setup(SetupArgs {
                 no_model: false,
+                with_model: false,
                 receipt: None,
                 bin_dir: None
             })
@@ -1204,6 +1216,27 @@ mod tests {
             panic!("expected setup");
         };
         assert!(args.no_model);
+    }
+
+    #[test]
+    fn setup_parses_with_model() {
+        // Arrange / Act
+        let cli = parse(&["liam", "setup", "--with-model"]);
+
+        // Assert
+        let Command::Setup(args) = cli.command else {
+            panic!("expected setup");
+        };
+        assert!(args.with_model);
+    }
+
+    #[test]
+    fn setup_refuses_with_model_together_with_no_model() {
+        // Act
+        let result = Cli::try_parse_from(["liam", "setup", "--with-model", "--no-model"]);
+
+        // Assert
+        assert!(result.is_err());
     }
 
     #[test]
@@ -1289,10 +1322,11 @@ mod tests {
     }
 
     #[test]
-    fn setup_options_default_to_an_explicit_run_that_fetches_the_model() {
+    fn setup_options_default_to_an_explicit_run_that_fetches_only_a_configured_model() {
         // Arrange
         let args = SetupArgs {
             no_model: false,
+            with_model: false,
             receipt: None,
             bin_dir: None,
         };
@@ -1301,7 +1335,7 @@ mod tests {
         let options = setup_options(&args).unwrap();
 
         // Assert
-        assert!(options.fetch_model);
+        assert_eq!(options.model, ModelChoice::IfConfigured);
         assert!(options.explicit);
         assert!(options.receipt.is_none());
     }
@@ -1311,6 +1345,7 @@ mod tests {
         // Arrange
         let args = SetupArgs {
             no_model: true,
+            with_model: false,
             receipt: None,
             bin_dir: None,
         };
@@ -1319,7 +1354,24 @@ mod tests {
         let options = setup_options(&args).unwrap();
 
         // Assert
-        assert!(!options.fetch_model);
+        assert_eq!(options.model, ModelChoice::Skip);
+    }
+
+    #[test]
+    fn setup_options_fetch_the_model_with_with_model() {
+        // Arrange
+        let args = SetupArgs {
+            no_model: false,
+            with_model: true,
+            receipt: None,
+            bin_dir: None,
+        };
+
+        // Act
+        let options = setup_options(&args).unwrap();
+
+        // Assert
+        assert_eq!(options.model, ModelChoice::Fetch);
     }
 
     #[test]
@@ -1327,6 +1379,7 @@ mod tests {
         // Arrange
         let args = SetupArgs {
             no_model: false,
+            with_model: false,
             receipt: Some(ReceiptKind::Script),
             bin_dir: Some(PathBuf::from("/x")),
         };
@@ -1346,6 +1399,7 @@ mod tests {
         // Arrange
         let args = SetupArgs {
             no_model: false,
+            with_model: false,
             receipt: Some(ReceiptKind::Script),
             bin_dir: Some(PathBuf::from("bin")),
         };
@@ -2208,13 +2262,15 @@ mod tests {
     }
 
     fn config() -> Config {
+        let mut mock = Config::default();
+        mock.embedder.provider = models::MOCK_PROVIDER.to_string();
         Config {
             embedding_dims: DIMS,
             encryption: liam_daemon::config::EncryptionConfig {
                 master_key: Some(liam_daemon::config::MasterKeySource::File),
                 key_file: Some(key_file()),
             },
-            ..Config::default()
+            ..mock
         }
     }
 

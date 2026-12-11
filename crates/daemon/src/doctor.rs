@@ -15,6 +15,7 @@ use futures_util::StreamExt;
 use liam_log::crypto::{KeychainItems, REGISTRY_FILE};
 
 use crate::config::{Config, DEFAULT_LOG_FILE};
+use crate::embedder_start::unused_vectors_notice;
 use crate::health::{probe_health, Health};
 use crate::models::{
     arctic_download_in_progress, arctic_files_cached, ensure_local_available, local_cache_dir,
@@ -120,7 +121,17 @@ pub async fn run(
         report.record("daemon", check_daemon(&config).await);
     }
     report.warnings.extend(arctic_warning(&config));
+    report.warnings.extend(unused_vectors_warning(&config));
     report
+}
+
+/// Warns when the store holds arctic vectors the provider none leaves unused.
+fn unused_vectors_warning(config: &Config) -> Option<Warning> {
+    let database = resolve_config_path("database_path", &config.database_path).ok()?;
+    unused_vectors_notice(&database, config).map(|found| Warning {
+        name: "embedder",
+        found,
+    })
 }
 
 /// The embedder line, or the error when the provider needs a feature this

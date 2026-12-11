@@ -856,3 +856,31 @@ fn leftovers_that_cannot_be_cleaned_up_after_an_upgrade_only_warn() {
     );
     assert_eq!(world.receipt_version(), "0.2.0");
 }
+
+#[test]
+fn an_up_to_date_install_still_pins_the_local_provider_for_an_arctic_store() {
+    // Arrange
+    let mut world = World::new();
+    world.latest = "0.1.0";
+    let config_path = world.home.path().join(".liam/liam.toml");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(&config_path, "[embedder]\n").unwrap();
+    let database = world.home.path().join("data/liam.db");
+    let fingerprint = crate::embedder_fingerprint::EmbedderFingerprint {
+        provider: crate::models::LOCAL_PROVIDER.to_string(),
+        ..crate::embedder_fingerprint::EmbedderFingerprint::from_config(
+            &crate::config::Config::with_mock_embedder(),
+        )
+    };
+    crate::embedder_fingerprint::record(&database, &fingerprint).unwrap();
+
+    // Act
+    let outcome = world.run(false).unwrap();
+
+    // Assert
+    assert!(matches!(outcome, Outcome::UpToDate { .. }));
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "[embedder]\nprovider = \"local\"\n"
+    );
+}

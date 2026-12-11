@@ -10,6 +10,7 @@ use anyhow::Context;
 use liam_store::DefaultGraph;
 use sysinfo::Disks;
 
+use super::config_pin::pin_local_provider;
 use super::release::ReleaseSource;
 use super::{
     recover_interrupted_upgrade, upgrade, Confirm, DiskSpace, InterruptedUpgrade, Migrator,
@@ -263,6 +264,11 @@ impl Store for LiveStore {
 /// Opens the store, which applies the schema changes of the running version,
 /// then closes it. `liam upgrade --migrate-only` runs this from the new binary.
 pub fn migrate_store(config_path: &Path) -> anyhow::Result<()> {
+    let config = Config::load(config_path)?;
+    let database = models::resolve_config_path("database_path", &config.database_path)?;
+    // Before the open, because once the default provider is none a config that
+    // never named one would otherwise stop meaning local.
+    pin_local_provider(config_path, &database)?;
     let store = LiveStore::new(config_path.to_path_buf());
     runtime()?.block_on(async { store.open().await.map(|_| ()) })
 }
