@@ -39,6 +39,7 @@ pub mod embedder_fingerprint;
 pub mod encrypt_log;
 pub mod event_log;
 pub mod health;
+pub mod lexical;
 pub mod models;
 pub mod recall;
 pub mod receipt;
