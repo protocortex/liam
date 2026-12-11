@@ -124,7 +124,7 @@ async fn a_sealed_store_passes_every_check() {
     // Assert
     assert!(report.passed(), "{}", report.render());
     let names: Vec<_> = report.checks.iter().map(|check| check.name).collect();
-    assert_eq!(names, ["config", "store", "key", "log"]);
+    assert_eq!(names, ["config", "embedder", "store", "key", "log"]);
 }
 
 #[tokio::test]
@@ -428,4 +428,51 @@ async fn the_mock_provider_shows_no_arctic_warning() {
     // Assert
     assert!(report.passed(), "{}", report.render());
     assert!(report.warnings.is_empty(), "{}", report.render());
+}
+
+fn embedder_line(report: &Report) -> String {
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.name == "embedder")
+        .expect("the report has an embedder check");
+    check.result.clone().expect("the embedder check passes")
+}
+
+#[tokio::test]
+async fn the_embedder_check_reports_each_profile() {
+    let hybrid = format!(
+        "profile hybrid (provider mock, model {})",
+        liam_model::EMBEDDER_MODEL_ID
+    );
+    let adaptive = format!(
+        "profile adaptive (provider mock, model {})",
+        liam_model::EMBEDDER_MODEL_ID
+    );
+    let cases = [
+        (
+            "[embedder]\nprofile = \"model-free\"\n",
+            "profile model-free (provider none, no model)".to_owned(),
+        ),
+        (
+            "[embedder]\nprofile = \"hybrid\"\nprovider = \"mock\"\n",
+            hybrid,
+        ),
+        (
+            "[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\n",
+            adaptive,
+        ),
+    ];
+    for (source, expected) in cases {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::build(dir.path(), 0, source, None).await;
+
+        // Act
+        let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
+
+        // Assert
+        assert!(report.passed(), "{}", report.render());
+        assert_eq!(embedder_line(&report), expected);
+    }
 }

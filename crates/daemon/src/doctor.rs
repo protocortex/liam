@@ -17,7 +17,9 @@ use liam_model::ArcticEmbedder;
 
 use crate::config::{Config, DEFAULT_LOG_FILE};
 use crate::health::{probe_health, Health};
-use crate::models::{local_cache_dir, resolve_config_path, resolve_log_dir, LOCAL_PROVIDER};
+use crate::models::{
+    local_cache_dir, resolve_config_path, resolve_log_dir, LOCAL_PROVIDER, NONE_PROVIDER,
+};
 use crate::{event_log, store_open};
 
 /// How long doctor waits for the MCP handshake, long enough for a
@@ -104,6 +106,7 @@ pub async fn run(
         }
     };
     tracing::debug!("doctor: config loaded");
+    report.record("embedder", Ok(embedder_line(&config)));
     report.record("store", check_store(&config).await);
     let log = check_log(&config, keychain).await;
     match log {
@@ -118,6 +121,19 @@ pub async fn run(
     }
     report.warnings.extend(arctic_warning(&config));
     report
+}
+
+fn embedder_line(config: &Config) -> String {
+    let profile = config.embedder.resolved_profile().as_str();
+    let provider = &config.embedder.provider;
+    if provider == NONE_PROVIDER {
+        format!("profile {profile} (provider {provider}, no model)")
+    } else {
+        format!(
+            "profile {profile} (provider {provider}, model {})",
+            config.embedder.model
+        )
+    }
 }
 
 /// Warns when the local embedder's weights are not cached yet. It is a warning

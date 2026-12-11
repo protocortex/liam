@@ -21,6 +21,15 @@ pub enum EmbedderProfile {
 }
 
 impl EmbedderProfile {
+    /// The spelling the config file uses for the profile.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelFree => "model-free",
+            Self::Hybrid => "hybrid",
+            Self::Adaptive => "adaptive",
+        }
+    }
+
     /// The provider a profile sets when the file has no provider line.
     fn implied_provider(self) -> &'static str {
         match self {
@@ -108,9 +117,10 @@ impl EmbedderConfig {
             }
             Some(profile) => anyhow::ensure!(
                 profile.accepts(&self.provider),
-                "embedder.profile = {profile:?} conflicts with embedder.provider = {:?}: \
+                "embedder.profile = {:?} conflicts with embedder.provider = {:?}: \
                  change one of the two keys, or delete embedder.provider to take the \
                  profile's provider",
+                profile.as_str(),
                 self.provider
             ),
             None => {}
@@ -273,6 +283,8 @@ mod tests {
         // Assert
         assert!(error.contains("embedder.profile"), "{error}");
         assert!(error.contains("embedder.provider"), "{error}");
+        assert!(error.contains("\"model-free\""), "{error}");
+        assert!(!error.contains("ModelFree"), "{error}");
     }
 
     #[test]
