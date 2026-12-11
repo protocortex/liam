@@ -21,9 +21,15 @@ path = "src/main.rs"
 name = "liam"
 path = "src/bin/liam.rs"
 
+[features]
+default = ["onnx"]
+# The in-process embedder behind `embedder.provider = "local"`. Without it the
+# daemon links no model runtime and serves model-free under provider "none".
+onnx = ["liam-model/onnx"]
+
 [dependencies]
 liam-store = { path = "../store" }
-liam-model = { path = "../model" }
+liam-model = { path = "../model", default-features = false }
 liam-log = { path = "../log" }
 
 async-trait = "0.1"
@@ -41,7 +47,8 @@ serde = { version = "1", features = ["derive"] }
 # Hashes the tiering planner's inputs.
 sha2 = { version = "0.11.0", default-features = false }
 # Fetches releases for `liam upgrade`. Same version and the same rustls stack
-# hf-hub already links, so no second TLS library; gzip is not needed.
+# hf-hub links in the `onnx` build, so that build has no second TLS library;
+# gzip is not needed.
 ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
 # The run's seeded generator. ChaCha8 is portable across platforms and
 # releases, so a seed reproduces the same stream anywhere.

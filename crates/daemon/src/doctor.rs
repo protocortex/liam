@@ -13,12 +13,12 @@ use std::time::Duration;
 use anyhow::Context;
 use futures_util::StreamExt;
 use liam_log::crypto::{KeychainItems, REGISTRY_FILE};
-use liam_model::ArcticEmbedder;
 
 use crate::config::{Config, DEFAULT_LOG_FILE};
 use crate::health::{probe_health, Health};
 use crate::models::{
-    local_cache_dir, resolve_config_path, resolve_log_dir, LOCAL_PROVIDER, NONE_PROVIDER,
+    arctic_download_in_progress, arctic_files_cached, ensure_local_available, local_cache_dir,
+    resolve_config_path, resolve_log_dir, LOCAL_PROVIDER, NONE_PROVIDER,
 };
 use crate::{event_log, store_open};
 
@@ -106,7 +106,7 @@ pub async fn run(
         }
     };
     tracing::debug!("doctor: config loaded");
-    report.record("embedder", Ok(embedder_line(&config)));
+    report.record("embedder", embedder_check(&config));
     report.record("store", check_store(&config).await);
     let log = check_log(&config, keychain).await;
     match log {
@@ -121,6 +121,15 @@ pub async fn run(
     }
     report.warnings.extend(arctic_warning(&config));
     report
+}
+
+/// The embedder line, or the error when the provider needs a feature this
+/// build lacks.
+fn embedder_check(config: &Config) -> anyhow::Result<String> {
+    if config.embedder.provider == LOCAL_PROVIDER {
+        ensure_local_available()?;
+    }
+    Ok(embedder_line(config))
 }
 
 fn embedder_line(config: &Config) -> String {
@@ -141,14 +150,14 @@ fn embedder_line(config: &Config) -> String {
 /// meanwhile. A partial file touched recently is the only sign of a download
 /// under way, so a stale one counts as missing.
 fn arctic_warning(config: &Config) -> Option<Warning> {
-    if config.embedder.provider != LOCAL_PROVIDER {
+    if config.embedder.provider != LOCAL_PROVIDER || ensure_local_available().is_err() {
         return None;
     }
     let cache_dir = local_cache_dir(config).ok()?;
-    if ArcticEmbedder::files_cached(&cache_dir) {
+    if arctic_files_cached(&cache_dir) {
         return None;
     }
-    let found = if ArcticEmbedder::download_in_progress(&cache_dir, DOWNLOAD_RECENT) {
+    let found = if arctic_download_in_progress(&cache_dir, DOWNLOAD_RECENT) {
         "downloading, recall is keyword-only until it finishes"
     } else {
         "missing, liamd fetches it in the background, restart liamd if it stays missing"

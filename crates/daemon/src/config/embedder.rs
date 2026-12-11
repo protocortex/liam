@@ -160,6 +160,7 @@ mod tests {
         "sentence-transformers/all-MiniLM-L6-v2",
     ];
 
+    #[cfg(feature = "onnx")]
     const CEILINGS_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/eval-ceilings.toml");
     const CONFIG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/config");
     const SAMPLE_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../liam.toml");
@@ -358,6 +359,7 @@ mod tests {
         assert!(error.contains(&path.display().to_string()), "{error}");
     }
 
+    #[cfg(feature = "onnx")]
     #[test]
     fn the_hash_in_the_ceilings_file_matches_the_pinned_model_file() {
         // Arrange

@@ -305,6 +305,7 @@ async fn a_passing_check_writes_no_stamp() {
         .exists());
 }
 
+#[cfg(feature = "onnx")]
 const PINNED_COMMIT: &str = "0123456789abcdef";
 
 /// A store whose config selects the local embedder with `cache` as its cache.
@@ -316,6 +317,7 @@ async fn store_with_local_embedder(dir: &Path, cache: &Path) -> Store {
     Store::build(dir, 0, &source, None).await
 }
 
+#[cfg(feature = "onnx")]
 /// Lays out every pinned arctic file the way hf-hub caches it, with no download.
 fn cache_the_pinned_files(cache: &Path) {
     let pinned = &liam_model::ARCTIC_EMBED_M_V2;
@@ -332,6 +334,7 @@ fn cache_the_pinned_files(cache: &Path) {
     }
 }
 
+#[cfg(feature = "onnx")]
 fn warning_texts(report: &Report) -> Vec<String> {
     report
         .warnings
@@ -340,6 +343,7 @@ fn warning_texts(report: &Report) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "onnx")]
 #[tokio::test]
 async fn an_empty_arctic_cache_warns_and_the_doctor_still_passes() {
     // Arrange
@@ -370,6 +374,7 @@ async fn an_empty_arctic_cache_warns_and_the_doctor_still_passes() {
     );
 }
 
+#[cfg(feature = "onnx")]
 #[tokio::test]
 async fn a_download_under_way_is_reported_as_downloading() {
     // Arrange
@@ -395,6 +400,7 @@ async fn a_download_under_way_is_reported_as_downloading() {
     );
 }
 
+#[cfg(feature = "onnx")]
 #[tokio::test]
 async fn cached_arctic_files_give_no_warning() {
     // Arrange
@@ -475,4 +481,27 @@ async fn the_embedder_check_reports_each_profile() {
         assert!(report.passed(), "{}", report.render());
         assert_eq!(embedder_line(&report), expected);
     }
+}
+
+#[cfg(not(feature = "onnx"))]
+#[tokio::test]
+async fn the_embedder_check_fails_naming_the_feature_when_local_is_selected_without_it() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let store = store_with_local_embedder(dir.path(), cache.path()).await;
+
+    // Act
+    let report = run(&store.config_path, &memory_keychain(), DaemonCheck::Skip).await;
+
+    // Assert
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.name == "embedder")
+        .expect("the report has an embedder check");
+    let why = check.result.as_ref().expect_err("the embedder check fails");
+    assert!(why.contains(liam_daemon::models::ONNX_FEATURE), "{why}");
+    assert!(why.contains("none"), "{why}");
+    assert!(report.warnings.is_empty(), "{}", report.render());
 }

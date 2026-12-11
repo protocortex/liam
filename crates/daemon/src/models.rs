@@ -14,10 +14,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use liam_model::{ArcticEmbedder, Embedder, MockEmbedder, ModelError, NoticeCaller, TextKind};
+use liam_model::{Embedder, MockEmbedder, ModelError, NoticeCaller, TextKind};
 use liam_store::{ContentEmbedder, EmbedError};
 
 use crate::config::{self, Config};
+
+mod local_backend;
 
 /// Expands `~` in a configured path. Nothing below the config layer
 /// understands a home directory: the socket API would create a directory
@@ -170,6 +172,9 @@ pub const LOCAL_PROVIDER: &str = "local";
 /// The provider value that selects the mock embedder, for tests and dev.
 pub const MOCK_PROVIDER: &str = "mock";
 
+/// The cargo feature that builds the in-process embedder behind `local`.
+pub const ONNX_FEATURE: &str = "onnx";
+
 /// The provider value that loads no embedding model.
 pub const NONE_PROVIDER: &str = "none";
 
@@ -215,12 +220,9 @@ fn build_local_embedder(
     config: &Config,
     caller: NoticeCaller,
 ) -> anyhow::Result<Arc<dyn Embedder>> {
+    local_backend::ensure_available()?;
     let cache_dir = local_cache_dir(config)?;
-    Ok(Arc::new(ArcticEmbedder::load(
-        config.embedding_dims,
-        &cache_dir,
-        caller,
-    )?))
+    local_backend::load(config.embedding_dims, &cache_dir, caller)
 }
 
 /// The embedder the store embeds replayed nodes with: none under the `none`
@@ -251,7 +253,7 @@ pub fn embedder_start(
     if config.embedder.provider == LOCAL_PROVIDER {
         // Fail now: a deferred start would otherwise hit this only in the
         // background fetch and retry it to no avail.
-        ArcticEmbedder::validate_dims(config.embedding_dims)?;
+        local_backend::validate_dims(config.embedding_dims)?;
         let cache_dir = local_cache_dir(config)?;
         return Ok(if is_cached(&cache_dir) {
             EmbedderStart::Ready
@@ -270,7 +272,17 @@ pub fn embedder_start(
 
 /// Whether the pinned arctic files are in the configured cache.
 pub fn arctic_files_cached(cache_dir: &str) -> bool {
-    ArcticEmbedder::files_cached(cache_dir)
+    local_backend::files_cached(cache_dir)
+}
+
+/// Whether a download into `cache_dir` was written within `within`.
+pub(crate) fn arctic_download_in_progress(cache_dir: &str, within: std::time::Duration) -> bool {
+    local_backend::download_in_progress(cache_dir, within)
+}
+
+/// Fails when this build cannot run the `local` provider.
+pub(crate) fn ensure_local_available() -> anyhow::Result<()> {
+    local_backend::ensure_available()
 }
 
 pub(crate) fn local_cache_dir(config: &Config) -> anyhow::Result<String> {
@@ -296,11 +308,7 @@ impl ArcticLoader {
 
 impl EmbedderLoader for ArcticLoader {
     fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
-        Ok(Arc::new(ArcticEmbedder::load(
-            self.dims,
-            &self.cache_dir,
-            NoticeCaller::Daemon,
-        )?))
+        local_backend::load(self.dims, &self.cache_dir, NoticeCaller::Daemon)
     }
 }
 
@@ -515,6 +523,7 @@ mod tests {
     use std::path::Path;
 
     /// The arctic model's own output width.
+    #[cfg(feature = "onnx")]
     const ARCTIC_NATIVE_DIMS: usize = 768;
 
     /// The model cache dir was not being expanded, while `socket_path` and
@@ -533,6 +542,7 @@ mod tests {
     /// The local provider must reach the arctic loader: its width check fails
     /// before any download, so this runs with no network and leaves the cache
     /// empty.
+    #[cfg(feature = "onnx")]
     #[test]
     fn the_local_provider_loads_the_arctic_embedder() {
         // Arrange
@@ -602,6 +612,7 @@ mod tests {
         assert_eq!(start, EmbedderStart::Ready);
     }
 
+    #[cfg(feature = "onnx")]
     #[test]
     fn the_local_provider_is_ready_when_its_files_are_cached() {
         // Arrange
@@ -614,6 +625,7 @@ mod tests {
         assert_eq!(start, EmbedderStart::Ready);
     }
 
+    #[cfg(feature = "onnx")]
     #[test]
     fn the_local_provider_is_deferred_when_its_files_are_not_cached() {
         // Arrange
@@ -638,6 +650,7 @@ mod tests {
         assert!(error.contains("openai"), "{error}");
     }
 
+    #[cfg(feature = "onnx")]
     #[test]
     fn a_too_wide_dims_fails_the_local_start_before_any_cache_check() {
         // Arrange
@@ -1231,5 +1244,73 @@ mod tests {
                 "{waits:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "onnx")))]
+mod without_onnx {
+    use super::*;
+    use std::cell::Cell;
+
+    fn local_config() -> Config {
+        let mut config = Config::default();
+        config.embedder.provider = LOCAL_PROVIDER.to_string();
+        config
+    }
+
+    fn assert_names_the_feature_and_none(error: &anyhow::Error) {
+        let text = error.to_string();
+        assert!(text.contains(ONNX_FEATURE), "{text}");
+        assert!(text.contains(NONE_PROVIDER), "{text}");
+    }
+
+    #[test]
+    fn local_start_names_the_feature_and_never_asks_the_cache() {
+        // Arrange
+        let asked = Cell::new(false);
+
+        // Act
+        let result = embedder_start(&local_config(), |_| {
+            asked.set(true);
+            true
+        });
+
+        // Assert
+        assert_names_the_feature_and_none(&result.expect_err("local needs the feature"));
+        assert!(!asked.get());
+    }
+
+    #[test]
+    fn none_start_succeeds_without_the_feature() {
+        // Arrange
+        let mut config = Config::default();
+        config.embedder.provider = NONE_PROVIDER.to_string();
+
+        // Act
+        let start = embedder_start(&config, |_| false);
+
+        // Assert
+        assert_eq!(start.unwrap(), EmbedderStart::Absent);
+    }
+
+    #[test]
+    fn building_the_local_embedder_names_the_feature_and_none() {
+        // Arrange
+        let config = local_config();
+
+        // Act
+        let result = build_embedder(&config);
+
+        // Assert
+        assert_names_the_feature_and_none(&result.err().expect("local needs the feature"));
+    }
+
+    #[test]
+    fn no_arctic_files_count_as_cached() {
+        // Arrange / Act
+        let cached = arctic_files_cached("/any/cache");
+
+        // Assert
+        assert!(!cached);
     }
 }
