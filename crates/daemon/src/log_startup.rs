@@ -1135,6 +1135,55 @@ mod tests {
         assert_eq!(left.failed, 1);
     }
 
+    /// Counts loads and refuses them: replay must not wake a dormant model.
+    struct RefusingLoader(std::sync::atomic::AtomicUsize);
+
+    impl liam_daemon::models::EmbedderLoader for RefusingLoader {
+        fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            anyhow::bail!("replay must not load the model")
+        }
+    }
+
+    struct NoRelief;
+
+    impl liam_daemon::memory_relief::FreedMemory for NoRelief {
+        fn release(&self) {}
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_replays_into_a_dormant_adaptive_slot_without_loading_the_model() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        drop(start(dir.path()).await.expect("first start"));
+        append_unapplied_node(&log_dir_in(dir.path()), "late-node", "from a crash");
+        let loader = Arc::new(RefusingLoader(std::sync::atomic::AtomicUsize::new(0)));
+        let slot = Arc::new(liam_daemon::models::EmbedderSlot::on_demand(
+            loader.clone(),
+            std::time::Duration::from_secs(60),
+            Arc::new(NoRelief),
+            tokio_util::sync::CancellationToken::new(),
+        ));
+        let dormant: Arc<dyn Embedder> =
+            Arc::new(liam_daemon::models::SlotEmbedder::new(slot.clone(), DIMS));
+
+        // Act
+        let started = open_store_with_log(
+            &config_in(dir.path()),
+            &database_in(dir.path()),
+            &log_dir_in(dir.path()),
+            Some(dormant),
+            &Shutdown::default(),
+        )
+        .await
+        .expect("a dormant slot must not stop the store opening");
+
+        // Assert
+        assert!(has_node(&started.store, "late-node").await);
+        assert_eq!(loader.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(slot.mode(), liam_daemon::models::EmbedderMode::Dormant);
+    }
+
     #[tokio::test]
     async fn startup_without_an_embedder_replays_nodes_and_leaves_them_pending() {
         // Arrange

@@ -21,6 +21,9 @@ use crate::config::{self, Config};
 use crate::memory_relief::FreedMemory;
 
 mod local_backend;
+mod on_demand;
+
+pub use on_demand::{AfterLoad, EmbedGuard, FIRST_USE_LOAD_WAIT, LOAD_RETRY_COOLDOWN};
 
 /// Expands `~` in a configured path. Nothing below the config layer
 /// understands a home directory: the socket API would create a directory
@@ -323,18 +326,48 @@ impl EmbedderLoader for ArcticLoader {
     }
 }
 
+/// Builds the embedder the config names, on each load of an adaptive slot.
+pub struct ConfiguredLoader(Config);
+
+impl ConfiguredLoader {
+    pub fn new(config: &Config) -> Self {
+        Self(config.clone())
+    }
+}
+
+impl EmbedderLoader for ConfiguredLoader {
+    fn load(&self) -> anyhow::Result<Arc<dyn Embedder>> {
+        build_embedder(&self.0)
+    }
+}
+
 enum SlotState {
     /// The provider is `none`: the slot never fills.
     Absent,
     /// Waiting for the background fetch.
     Empty,
+    /// The adaptive profile with no model loaded right now.
+    Dormant,
     Filled(Arc<dyn Embedder>),
+}
+
+/// Why `state` holds no embedder.
+fn unavailable(state: &SlotState) -> ModelError {
+    match state {
+        SlotState::Absent => ModelError::Absent,
+        SlotState::Dormant => ModelError::Dormant,
+        SlotState::Empty => ModelError::Embed("the embedder is not loaded yet".to_string()),
+        SlotState::Filled(_) => unreachable!("a filled slot has an embedder"),
+    }
 }
 
 /// Where the slot's embedder stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbedderMode {
+    /// The provider is `none`.
     Absent,
+    /// The adaptive profile with no model loaded right now.
+    Dormant,
     Loading,
     Ready,
 }
@@ -342,58 +375,68 @@ pub enum EmbedderMode {
 /// Holds the embedder the server serves with, empty until the pinned model
 /// files are fetched, then filled once. Readers take a cheap clone of the
 /// `Arc`, so a request never holds the lock across an embed call. Under the
-/// `none` provider it is absent and stays so.
-pub struct EmbedderSlot(std::sync::RwLock<SlotState>);
+/// `none` provider it is absent and stays so. Under the adaptive profile it
+/// fills and empties with use, see `on_demand`.
+pub struct EmbedderSlot {
+    state: Arc<std::sync::RwLock<SlotState>>,
+    on_demand: Option<Arc<on_demand::OnDemand>>,
+}
 
 impl Default for EmbedderSlot {
     fn default() -> Self {
-        Self(std::sync::RwLock::new(SlotState::Empty))
+        Self::in_state(SlotState::Empty)
     }
 }
 
 impl EmbedderSlot {
+    fn in_state(state: SlotState) -> Self {
+        Self {
+            state: Arc::new(std::sync::RwLock::new(state)),
+            on_demand: None,
+        }
+    }
+
     pub fn empty() -> Self {
         Self::default()
     }
 
     pub fn absent() -> Self {
-        Self(std::sync::RwLock::new(SlotState::Absent))
+        Self::in_state(SlotState::Absent)
     }
 
     pub fn filled(embedder: Arc<dyn Embedder>) -> Self {
-        Self(std::sync::RwLock::new(SlotState::Filled(embedder)))
+        Self::in_state(SlotState::Filled(embedder))
     }
 
     pub fn get(&self) -> Option<Arc<dyn Embedder>> {
-        match &*self.0.read().expect("embedder slot lock poisoned") {
+        match &*self.state.read().expect("embedder slot lock poisoned") {
             SlotState::Filled(embedder) => Some(Arc::clone(embedder)),
-            SlotState::Absent | SlotState::Empty => None,
+            SlotState::Absent | SlotState::Empty | SlotState::Dormant => None,
         }
     }
 
     /// The embedder, or why there is none: `Absent` under the `none` provider,
-    /// an embed error while the model is still loading. One lock read, so the
-    /// reason always matches the state the caller saw.
+    /// `Dormant` under the adaptive profile, an embed error while the model is
+    /// still loading. One lock read, so the reason always matches the state
+    /// the caller saw.
     pub fn require(&self) -> Result<Arc<dyn Embedder>, ModelError> {
-        match &*self.0.read().expect("embedder slot lock poisoned") {
+        match &*self.state.read().expect("embedder slot lock poisoned") {
             SlotState::Filled(embedder) => Ok(Arc::clone(embedder)),
-            SlotState::Absent => Err(ModelError::Absent),
-            SlotState::Empty => Err(ModelError::Embed(
-                "the embedder is not loaded yet".to_string(),
-            )),
+            other => Err(unavailable(other)),
         }
     }
 
     pub fn mode(&self) -> EmbedderMode {
-        match &*self.0.read().expect("embedder slot lock poisoned") {
+        match &*self.state.read().expect("embedder slot lock poisoned") {
             SlotState::Absent => EmbedderMode::Absent,
+            SlotState::Dormant => EmbedderMode::Dormant,
             SlotState::Empty => EmbedderMode::Loading,
             SlotState::Filled(_) => EmbedderMode::Ready,
         }
     }
 
     pub fn set(&self, embedder: Arc<dyn Embedder>) {
-        let mut state = self.0.write().expect("embedder slot lock poisoned");
+        let mut state = self.state.write().expect("embedder slot lock poisoned");
         debug_assert!(
             !matches!(*state, SlotState::Absent),
             "an absent embedder slot cannot be filled"
@@ -404,10 +447,14 @@ impl EmbedderSlot {
     }
 }
 
-/// Whether `err` says no embedder is configured, so a caller skips the embed
-/// without logging a failure.
+/// Whether `err` says no model is loaded for a maintenance path to use, so it
+/// skips the embed without logging a failure: none is configured, or the
+/// adaptive profile has unloaded it and maintenance never wakes it.
 pub fn skips_quietly(err: &EmbedError) -> bool {
-    matches!(err.downcast_ref::<ModelError>(), Some(ModelError::Absent))
+    matches!(
+        err.downcast_ref::<ModelError>(),
+        Some(ModelError::Absent | ModelError::Dormant)
+    )
 }
 
 /// Builds the embedder, fetching its files when they are not cached. It is
@@ -494,8 +541,9 @@ impl Sleeper for TokioSleeper {
 }
 
 /// An `Embedder` that forwards to whatever the slot holds, and fails each call
-/// while it is empty or absent. Callers that already tolerate an embed error degrade
-/// instead of blocking on the fetch.
+/// while it is empty, absent or dormant. It never loads a dormant model.
+/// Callers that already tolerate an embed error degrade instead of blocking on
+/// the fetch.
 pub struct SlotEmbedder {
     slot: Arc<EmbedderSlot>,
     dims: usize,
@@ -518,7 +566,8 @@ impl Embedder for SlotEmbedder {
     }
 
     async fn embed(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, ModelError> {
-        self.slot.require()?.embed(text, kind).await
+        let embedder = self.slot.try_acquire()?;
+        embedder.embed(text, kind).await
     }
 
     async fn embed_batch(
@@ -526,7 +575,8 @@ impl Embedder for SlotEmbedder {
         texts: &[String],
         kind: TextKind,
     ) -> Result<Vec<Vec<f32>>, ModelError> {
-        self.slot.require()?.embed_batch(texts, kind).await
+        let embedder = self.slot.try_acquire()?;
+        embedder.embed_batch(texts, kind).await
     }
 }
 

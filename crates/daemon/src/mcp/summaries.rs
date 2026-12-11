@@ -89,7 +89,7 @@ async fn run(server: &MemoryServer, args: SummariesArgs) -> Result<Listing, Stri
         .as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty());
-    let embedder = server.embedder.require();
+    let embedder = server.embedder.acquire().await;
     let degraded = (query.is_some() && matches!(embedder, Err(ModelError::Embed(_))))
         .then_some(Degraded::EmbedFailed);
     let question = match (query, embedder) {

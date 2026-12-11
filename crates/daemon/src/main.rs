@@ -58,8 +58,8 @@ use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::memory_relief::SystemAllocator;
 use liam_daemon::models::{
     arctic_files_cached, build_embedder, embedder_start, resolve_config_path, resolve_log_dir,
-    resolve_snapshot_dir, store_embedder, ArcticLoader, EmbedderSlot, EmbedderStart, SlotEmbedder,
-    TokioSleeper,
+    resolve_snapshot_dir, store_embedder, ArcticLoader, ConfiguredLoader, EmbedderSlot,
+    EmbedderStart, SlotEmbedder, TokioSleeper,
 };
 use liam_daemon::{embedder_fingerprint, state_dir, storelock, telemetry};
 use liam_log::compactor::CompactorTask;
@@ -300,7 +300,25 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     if let Some(warning) = config.missing_config_warning() {
         tracing::warn!("{warning}");
     }
-    let (slot, fetch) = match embedder_start(&config, arctic_files_cached)? {
+    let start = embedder_start(&config, arctic_files_cached)?;
+    let adaptive = config.embedder.resolved_profile() == config::EmbedderProfile::Adaptive;
+    let (slot, fetch) = match start {
+        _ if adaptive => {
+            tracing::info!(
+                idle_unload_secs = config.embedder.idle_unload_secs,
+                "the adaptive profile is active: the embedding model loads on the first \
+                 request and unloads when idle"
+            );
+            (
+                Arc::new(EmbedderSlot::on_demand(
+                    Arc::new(ConfiguredLoader::new(&config)),
+                    std::time::Duration::from_secs(config.embedder.idle_unload_secs),
+                    Arc::new(SystemAllocator),
+                    shutdown.token(),
+                )),
+                None,
+            )
+        }
         EmbedderStart::Ready => (
             Arc::new(EmbedderSlot::filled(build_embedder(&config)?)),
             None,
@@ -348,6 +366,9 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
 
     let job_embedder = embedder.clone();
     let server = MemoryServer::with_embedder_slot(store, slot.clone(), config.ask_timeout_secs);
+    slot.set_after_load(Arc::new(embedder_backfill::BackfillAfterLoad::new(
+        server.shared_store(),
+    )));
     if let Some(loader) = fetch {
         let fetch = liam_daemon::models::spawn_embedder_fetch(
             slot,

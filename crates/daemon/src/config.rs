@@ -522,6 +522,7 @@ impl Config {
         let mut config: Self = value.try_into()?;
         config.ignored_tuning_keys = ignored_tuning_keys;
         config.embedder.validate(provider_line_present)?;
+        config.validate_recall_timeout()?;
         config.encryption.expand_paths(home)?;
         config.archive.expand_paths(home)?;
         config.log.validate()?;
@@ -546,6 +547,21 @@ impl Config {
         config.archive.validate()?;
         config.metrics.validate()?;
         Ok(config)
+    }
+
+    /// The first request after a quiet spell waits up to `FIRST_USE_LOAD_WAIT`
+    /// for the adaptive model, so a recall deadline at or below it could never
+    /// see the model.
+    fn validate_recall_timeout(&self) -> anyhow::Result<()> {
+        let wait = crate::models::FIRST_USE_LOAD_WAIT.as_secs();
+        anyhow::ensure!(
+            self.embedder.resolved_profile() != EmbedderProfile::Adaptive
+                || self.recall_timeout_secs > wait,
+            "recall_timeout_secs = {} must be above {wait} under embedder.profile = \"adaptive\", \
+             because the first recall waits up to {wait} s for the model to load",
+            self.recall_timeout_secs
+        );
+        Ok(())
     }
 
     /// The warning to log at start when the config still has a `[reranker]`
@@ -968,6 +984,52 @@ mod tests {
 
         // Assert
         assert_eq!(c.recall_timeout_secs, 3);
+    }
+
+    #[test]
+    fn the_adaptive_profile_rejects_a_recall_timeout_the_first_load_can_outlast() {
+        for timeout in [1, crate::models::FIRST_USE_LOAD_WAIT.as_secs()] {
+            // Arrange
+            let path = write_temp_toml(&format!(
+                "recall_timeout_secs = {timeout}\n[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\n"
+            ));
+
+            // Act
+            let error = Config::load(&path).unwrap_err().to_string();
+
+            // Assert
+            assert!(error.contains("recall_timeout_secs"), "{error}");
+            assert!(error.contains("embedder.profile"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_adaptive_profile_accepts_a_recall_timeout_above_the_first_load_wait() {
+        // Arrange
+        let timeout = crate::models::FIRST_USE_LOAD_WAIT.as_secs() + 1;
+        let path = write_temp_toml(&format!(
+            "recall_timeout_secs = {timeout}\n[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\n"
+        ));
+
+        // Act
+        let loaded = Config::load(&path);
+
+        // Assert
+        assert_eq!(loaded.unwrap().recall_timeout_secs, timeout);
+    }
+
+    #[test]
+    fn the_other_profiles_accept_a_short_recall_timeout() {
+        // Arrange
+        let path = write_temp_toml(
+            "recall_timeout_secs = 1\n[embedder]\nprofile = \"hybrid\"\nprovider = \"mock\"\n",
+        );
+
+        // Act
+        let loaded = Config::load(&path);
+
+        // Assert
+        assert_eq!(loaded.unwrap().recall_timeout_secs, 1);
     }
 
     #[test]

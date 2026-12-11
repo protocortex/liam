@@ -1151,10 +1151,16 @@ impl MemoryServer {
             let stored = store.embedding(&row.id).await.map_err(|e| e.to_string())?;
             let embedding = match stored {
                 Some(vector) => Some(vector),
-                None => match self.embed_document(&text).await? {
+                None => match self.embed_if_loaded(&text).await? {
                     Some(vector) => Some(vector),
-                    // Without an embedder the page is cut from the words.
-                    None if self.embedder.mode() == liam_daemon::models::EmbedderMode::Absent => {
+                    // Without a loaded model the page is cut from the words. A
+                    // page build is maintenance, so it never wakes the model.
+                    None if matches!(
+                        self.embedder.mode(),
+                        liam_daemon::models::EmbedderMode::Absent
+                            | liam_daemon::models::EmbedderMode::Dormant
+                    ) =>
+                    {
                         None
                     }
                     None => return Err("the embedder is not loaded yet".to_string()),
@@ -1198,19 +1204,31 @@ impl MemoryServer {
 
     /// Embeds `text` as a query; an error while the embedder is not loaded.
     pub(crate) async fn embed_query(&self, text: &str) -> liam_model::Result<Vec<f32>> {
-        self.embedder.require()?.embed(text, TextKind::Query).await
+        let embedder = self.embedder.acquire().await?;
+        embedder.embed(text, TextKind::Query).await
     }
 
     /// Embeds `text` as a document. `None` while the embedder is not loaded,
-    /// so the caller stores the node without a vector.
+    /// so the caller stores the node without a vector. A dormant adaptive
+    /// model starts loading without the caller waiting for it, and the
+    /// backfill after the load gives the node its vector.
     async fn embed_document(&self, text: &str) -> Result<Option<Vec<f32>>, String> {
-        match self.embedder.get() {
-            Some(embedder) => embedder
+        let embedded = self.embed_if_loaded(text).await;
+        if matches!(embedded, Ok(None)) {
+            self.embedder.wake();
+        }
+        embedded
+    }
+
+    /// As `embed_document`, but never starts a load.
+    async fn embed_if_loaded(&self, text: &str) -> Result<Option<Vec<f32>>, String> {
+        match self.embedder.try_acquire() {
+            Ok(embedder) => embedder
                 .embed(text, TextKind::Document)
                 .await
                 .map(Some)
                 .map_err(|e| e.to_string()),
-            None => Ok(None),
+            Err(_) => Ok(None),
         }
     }
 

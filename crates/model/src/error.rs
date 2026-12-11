@@ -17,6 +17,12 @@ pub enum ModelError {
     #[error("no embedder is configured, embedder.provider is none")]
     Absent,
 
+    /// An adaptive slot with no model loaded right now. Unlike `Absent`, a
+    /// request path can load one; a maintenance path skips as it does under
+    /// `Absent`.
+    #[error("no embedder is loaded right now, embedder.profile is adaptive")]
+    Dormant,
+
     #[error("embedder: {0}")]
     Embed(String),
 
