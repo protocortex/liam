@@ -10,7 +10,6 @@ use anyhow::Context;
 
 use crate::config::provider_line_present;
 use crate::embedder_fingerprint;
-use crate::models::LOCAL_PROVIDER;
 
 const EMBEDDER_HEADER: &str = "[embedder]";
 const PIN_KEY_VALUE: &str = "provider = \"local\"";
@@ -65,12 +64,11 @@ fn profile_line_present(value: &toml::Value) -> bool {
         .is_some()
 }
 
-/// Whether the store holds local vectors: its record says `local`, or it has
-/// data and predates records. A record that cannot be read counts as no.
+/// Whether the store holds local vectors. A record that cannot be read counts
+/// as no.
 fn store_was_built_locally(database: &Path) -> anyhow::Result<bool> {
-    match embedder_fingerprint::recorded(database) {
-        Ok(Some(recorded)) => Ok(recorded.provider == LOCAL_PROVIDER),
-        Ok(None) => embedder_fingerprint::predates_fingerprints(database),
+    match embedder_fingerprint::holds_local_vectors(database) {
+        Ok(locally) => Ok(locally),
         Err(error) => {
             tracing::warn!(
                 "{error:#}. The config file is left as it is: add `provider = \"local\"` under \
@@ -150,6 +148,7 @@ mod tests {
 
     const PIN_LINE: &str = "provider = \"local\"";
     const DATABASE_BYTES: &[u8] = b"existing rows";
+    #[cfg(unix)]
     const CONFIG_MODE: u32 = 0o640;
 
     /// What the store beside the config looks like.
@@ -300,6 +299,7 @@ mod tests {
             arrange_store(&database, &case.store);
             if let Some(text) = case.file {
                 std::fs::write(&config_path, text).unwrap();
+                #[cfg(unix)]
                 set_mode(&config_path, CONFIG_MODE);
             }
 
@@ -316,6 +316,7 @@ mod tests {
                 Expect::Becomes(expected) => {
                     result.unwrap_or_else(|error| panic!("{}: {error}", case.name));
                     assert_eq!(after.as_deref(), Some(expected), "{}", case.name);
+                    #[cfg(unix)]
                     assert_eq!(mode_of(&config_path), CONFIG_MODE, "{}", case.name);
                 }
                 Expect::LoadsAsLocal => {
@@ -343,11 +344,13 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn set_mode(path: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    #[cfg(unix)]
     fn mode_of(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777

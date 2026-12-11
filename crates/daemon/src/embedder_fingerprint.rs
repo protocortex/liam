@@ -20,7 +20,7 @@ use liam_log::wal::{write_atomically, OsFileOps};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::models::{MOCK_PROVIDER, NONE_PROVIDER};
+use crate::models::{LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER};
 
 /// Version of the convention that turns text into model input (prefixes and
 /// the like). Bump it whenever that convention changes for a model, since the
@@ -174,7 +174,11 @@ pub fn verify_configured(
     if config.embedder.provider != NONE_PROVIDER {
         return verify(database_path, &current);
     }
-    let recorded = recorded(database_path)?;
+    // Under none a record that cannot be read blocks nothing: no vectors are
+    // read or written, and `embedder_start` reports the record.
+    let Ok(recorded) = recorded(database_path) else {
+        return Ok(None);
+    };
     if recorded
         .as_ref()
         .is_some_and(|r| r.provider == MOCK_PROVIDER)
@@ -205,6 +209,15 @@ pub fn recorded(database_path: &Path) -> anyhow::Result<Option<EmbedderFingerpri
 /// from before fingerprints looks. Creates no file.
 pub fn predates_fingerprints(database_path: &Path) -> anyhow::Result<bool> {
     Ok(!fingerprint_path_for(database_path).exists() && holds_data(database_path)?)
+}
+
+/// Whether the store holds arctic vectors: its record says `local`, or it has
+/// data and predates records. A record that cannot be read is an error.
+pub fn holds_local_vectors(database_path: &Path) -> anyhow::Result<bool> {
+    match recorded(database_path)? {
+        Some(recorded) => Ok(recorded.provider == LOCAL_PROVIDER),
+        None => predates_fingerprints(database_path),
+    }
 }
 
 /// Writes `fingerprint` as the record for the database, replacing any other.
@@ -402,6 +415,28 @@ mod tests {
         // Assert
         assert!(pending.is_none());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn a_mock_record_under_none_logs_one_info_line_and_the_start_goes_on() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let database = existing_database(dir.path());
+        let mock = EmbedderFingerprint {
+            provider: MOCK_PROVIDER.to_string(),
+            ..fingerprint("model-a", 768, 1)
+        };
+        record(&database, &mock).unwrap();
+        let (events, _guard) =
+            crate::test_events::count_events("liam_daemon::embedder_fingerprint");
+
+        // Act
+        let pending = verify_configured(&database, &config_with_provider(NONE_PROVIDER));
+
+        // Assert
+        assert!(pending.unwrap().is_none());
+        assert_eq!(events.at(tracing::Level::INFO), 1);
+        assert_eq!(events.at(tracing::Level::WARN), 0);
     }
 
     #[test]

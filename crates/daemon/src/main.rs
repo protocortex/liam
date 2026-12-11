@@ -293,6 +293,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     // Verified before the store opens, which creates `node_vectors` at the
     // configured width, and recorded only once it has opened.
     let fingerprint = embedder_fingerprint::verify_configured(&database_path, &config)?;
+    liam_daemon::embedder_start::warn_unused_vectors(&database_path, &config);
 
     for warning in config.removed_key_warnings() {
         tracing::warn!("{warning}");

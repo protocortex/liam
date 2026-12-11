@@ -36,6 +36,7 @@ pub mod config;
 pub mod consolidation;
 pub mod doctor;
 pub mod embedder_fingerprint;
+pub mod embedder_start;
 pub mod encrypt_log;
 pub mod event_log;
 pub mod health;

@@ -85,7 +85,7 @@ pub struct EmbedderConfig {
 impl Default for EmbedderConfig {
     fn default() -> Self {
         Self {
-            provider: MOCK_PROVIDER.into(),
+            provider: NONE_PROVIDER.into(),
             profile: None,
             model: liam_model::EMBEDDER_MODEL_ID.into(),
             cache_dir: "~/.liam/models".into(),

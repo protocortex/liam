@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn the_compiled_in_default_loads_and_selects_the_local_embedder() {
+    fn the_compiled_in_default_loads_and_selects_no_embedder() {
         // Arrange
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("liam.toml");
@@ -1052,11 +1052,56 @@ mod tests {
         let c = Config::load_with_home(&path, "/home/alice").expect("the default must load");
 
         // Assert
-        assert_eq!(c.embedder.provider, "local");
+        assert_eq!(c.embedder.provider, "none");
+        assert_eq!(c.embedder.resolved_profile(), EmbedderProfile::ModelFree);
         assert_eq!(c.database_path, DEFAULT_DATABASE_PATH);
         assert_eq!(c.log.dir.as_deref(), Some("~/.liam/data/log"));
         assert!(c.missing_file.is_none());
         assert!(!DEFAULT_CONFIG_TOML.contains("mock"));
+    }
+
+    #[test]
+    fn a_config_that_names_no_embedder_is_model_free() {
+        // Act
+        let loaded = load_text("[gc]\n", "/home/alice").unwrap();
+
+        // Assert
+        assert_eq!(loaded.embedder.provider, "none");
+        assert_eq!(
+            loaded.embedder.resolved_profile(),
+            EmbedderProfile::ModelFree
+        );
+        assert_eq!(Config::default().embedder.provider, "none");
+    }
+
+    #[test]
+    fn both_shipped_configs_say_how_to_opt_in_to_arctic_above_the_provider_line() {
+        for (name, text) in [
+            ("default_config.toml", DEFAULT_CONFIG_TOML),
+            ("liam.toml", include_str!("../../../liam.toml")),
+        ] {
+            // Arrange
+            let lines: Vec<&str> = text.lines().collect();
+            let provider = lines
+                .iter()
+                .position(|line| line.starts_with("provider") && line.contains("\"none\""))
+                .unwrap_or_else(|| panic!("{name} ships provider = \"none\""));
+
+            // Act
+            let comment = lines[provider - 1];
+
+            // Assert
+            assert!(comment.starts_with('#'), "{name}: {comment}");
+            assert!(
+                comment.contains("provider = \"local\""),
+                "{name}: {comment}"
+            );
+            assert!(comment.contains("profile"), "{name}: {comment}");
+            assert!(
+                lines.iter().any(|line| line.starts_with("# profile = ")),
+                "{name} keeps the commented profile line"
+            );
+        }
     }
 
     #[test]
