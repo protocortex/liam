@@ -11,6 +11,9 @@ const REMOVED_DEVICE_WARNING: &str =
     "embedder.device was removed and is ignored, the embedder always runs on the CPU: \
      delete it from your liam.toml";
 
+/// Seconds without a request after which the adaptive profile unloads the model.
+pub const DEFAULT_IDLE_UNLOAD_SECS: u64 = 300;
+
 /// How much of the work runs without a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -70,6 +73,8 @@ pub struct EmbedderConfig {
     /// Where the model's files live, under their own `models--Org--Name`
     /// subdirectory.
     pub cache_dir: String,
+    /// Seconds without a request after which the adaptive profile unloads the model.
+    pub idle_unload_secs: u64,
     /// The removed `embedder.device` key. Kept so an old `liam.toml` still
     /// loads, since `deny_unknown_fields` would reject it. Its value is
     /// ignored, see `removed_device_warning`.
@@ -84,6 +89,7 @@ impl Default for EmbedderConfig {
             profile: None,
             model: liam_model::EMBEDDER_MODEL_ID.into(),
             cache_dir: "~/.liam/models".into(),
+            idle_unload_secs: DEFAULT_IDLE_UNLOAD_SECS,
             device: None,
         }
     }
@@ -107,6 +113,11 @@ impl EmbedderConfig {
             liam_model::EMBEDDER_MODEL_ID
         );
         self.model = liam_model::EMBEDDER_MODEL_ID.into();
+        anyhow::ensure!(
+            self.idle_unload_secs >= 1 || self.resolved_profile() != EmbedderProfile::Adaptive,
+            "embedder.idle_unload_secs = 0 would unload the model on every idle check under \
+             embedder.profile = \"adaptive\": set it to at least 1"
+        );
         Ok(())
     }
 
@@ -150,7 +161,7 @@ impl EmbedderConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::EmbedderProfile;
+    use super::{EmbedderProfile, DEFAULT_IDLE_UNLOAD_SECS};
     use crate::config::Config;
 
     const OLD_MODEL_IDS: [&str; 4] = [
@@ -342,6 +353,47 @@ mod tests {
 
             // Assert
             assert_eq!(loaded.embedder.resolved_profile(), expected);
+        }
+    }
+
+    #[test]
+    fn the_idle_unload_default_equals_the_constant() {
+        // Act
+        let loaded = load("[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\n").unwrap();
+
+        // Assert
+        assert_eq!(loaded.embedder.idle_unload_secs, DEFAULT_IDLE_UNLOAD_SECS);
+        assert_eq!(
+            Config::default().embedder.idle_unload_secs,
+            DEFAULT_IDLE_UNLOAD_SECS
+        );
+        assert_eq!(DEFAULT_IDLE_UNLOAD_SECS, 300);
+    }
+
+    #[test]
+    fn a_zero_idle_unload_under_the_adaptive_profile_names_the_key() {
+        // Arrange
+        let text =
+            "[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\nidle_unload_secs = 0\n";
+
+        // Act
+        let error = load(text).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains("embedder.idle_unload_secs"), "{error}");
+    }
+
+    #[test]
+    fn the_other_profiles_ignore_a_zero_idle_unload() {
+        for profile in ["model-free", "hybrid"] {
+            // Arrange
+            let text = format!("[embedder]\nprofile = \"{profile}\"\nidle_unload_secs = 0\n");
+
+            // Act
+            let loaded = load(&text).unwrap();
+
+            // Assert
+            assert_eq!(loaded.embedder.idle_unload_secs, 0, "{profile}");
         }
     }
 

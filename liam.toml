@@ -155,6 +155,7 @@ extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at whi
 [embedder]
 provider  = "local"                      # "local" (in-process), "mock" (tests and dev) or "none" (no model)
 # profile = "hybrid"                     # "model-free", "hybrid" or "adaptive"; sets provider when it is left out
+idle_unload_secs = 300                   # adaptive only: seconds without a request before the model unloads; at least 1
 model     = "Snowflake/snowflake-arctic-embed-m-v2.0" # the only embedder: int8 ONNX on the CPU; leave this line out
 cache_dir = "~/.liam/models"       # the embedder's files land here
 
