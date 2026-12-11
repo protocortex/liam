@@ -8,6 +8,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Added
 
+- Word summaries: `summary.word_min_similarity` (default `0.2`) and `summary.word_min_attach_similarity` (default `0.25`) set how close two items must be, by word similarity, to link or to join a cluster under the model-free profile. See [Summaries](docs/concepts/summaries.md).
 - `embedder.provider = "none"` runs `liamd` with no embedding model. Recall uses full-text and graph signals. Writes, consolidation, rebuild and recovery all work without a model. See [Running LIAM](docs/getting-started/running.md#the-model-and-recall).
 - `embedder.profile` picks `model-free`, `hybrid` or `adaptive`. Under `adaptive` the model loads on the first recall or write and unloads after `embedder.idle_unload_secs` (default `300`) without a request, and the freed memory goes back to the system. See [Configuration](docs/reference/configuration.md).
 - `[ranking] feedback_weight` (default `0.1`) lets recorded verdicts move a recalled hit's score, with tiering off. `0` turns it off. See [Configuration](docs/reference/configuration.md).
@@ -79,7 +80,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 - **Breaking:** LIAM is model-free by default. A new config sets `embedder.provider = "none"`, and so does a missing key or file. Arctic is opt-in through `provider = "local"` or a profile. `liam upgrade` writes `provider = "local"` into a config that names no provider when the store was built with arctic, so an upgrade keeps your embedder.
 - `liam setup` and `install.sh` download the arctic model only with `--with-model`, or when the config already sets `provider = "local"`. `--no-model` and `--skip-models` never download it.
-- Summaries embed their sentences, so they need the model loaded. Under `provider = "none"` no summary is written.
+- Summaries now work without a model. Under the model-free profile the tree clusters by TF-IDF word similarity and each summary quotes the sentence nearest the word centroid, with no summary embedding stored. Under `hybrid` or `adaptive` with the model loaded, summaries use vectors. Switching profile rewrites each summary once.
 - LIAM now stands for Layered Intelligence and Memory, the name the roadmap uses. Crate, binary and path
   names stay the same.
 - The Keychain item is now read, written and removed through `/usr/bin/security`, so neither `liamd` nor `liam`

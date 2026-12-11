@@ -154,10 +154,10 @@ extraction_backlog_ceiling = 10000.0   # events past an extraction cursor at whi
 
 [embedder]
 # Model-free by default. To use arctic, change the provider line below to provider = "local", or delete that line and pick a profile ("hybrid" or "adaptive").
-provider  = "none"                       # "none" (no model), "local" (in-process) or "mock" (tests and dev)
+provider  = "none"                       # "none" (no model, the default), "local" (in-process arctic) or "mock" (tests and dev only)
 # profile = "hybrid"                     # "model-free", "hybrid" or "adaptive"; sets provider when it is left out
 idle_unload_secs = 300                   # adaptive only: seconds without a request before the model unloads; at least 1
-model     = "Snowflake/snowflake-arctic-embed-m-v2.0" # the only embedder: int8 ONNX on the CPU; leave this line out
+model     = "Snowflake/snowflake-arctic-embed-m-v2.0" # the arctic model, loaded only when provider is "local" or the profile loads it; leave this line out
 cache_dir = "~/.liam/models"       # the embedder's files land here
 
 # Derives subject/predicate/object facts from the log. Off until enabled.
