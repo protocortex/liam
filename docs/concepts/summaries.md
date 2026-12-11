@@ -27,6 +27,8 @@ Keys, all under `[summary]` in `liam.toml`:
 | `recluster_change_ratio` | `0.2` | Share of a level that may change before it is clustered again. |
 | `recluster_interval_days` | `7` | Age of the last full build after which a level is clustered again. |
 | `min_attach_similarity` | `0.6` | Least similarity to a cluster's centroid for a new item to join it. |
+| `word_min_similarity` | `0.2` | Least word similarity at which two items are linked, under the model-free profile. |
+| `word_min_attach_similarity` | `0.25` | Least word similarity to a cluster's centroid for a new item to join it, under the model-free profile. |
 | `max_unattached` | `20` | New items that may wait unattached before a level is clustered again. |
 | `max_summaries_per_run` | `20` | Most summaries one run writes. A capped level is finished by the next run. |
 | `run_deadline_secs` | `600` | Bounds the writing of one run. |

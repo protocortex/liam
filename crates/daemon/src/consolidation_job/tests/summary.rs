@@ -8,6 +8,7 @@ use liam_store::{ContentEmbedder, EmbedError};
 
 use super::*;
 use crate::summary::hooks::SummaryHooks;
+use crate::summary::tree::SummaryBasis;
 
 const NOTES: usize = 4;
 
@@ -57,7 +58,11 @@ fn hooks_over(config: SummaryConfig) -> ConsolidationHookSet {
 
 fn hooks_with(config: SummaryConfig, embedder: Arc<dyn ContentEmbedder>) -> ConsolidationHookSet {
     ConsolidationHookSet {
-        summary: Some(Arc::new(SummaryHooks { config, embedder })),
+        summary: Some(Arc::new(SummaryHooks {
+            config,
+            embedder,
+            basis: SummaryBasis::Vectors,
+        })),
         ..Default::default()
     }
 }

@@ -21,6 +21,7 @@ use crate::log_startup::test_support::{database_in, log_dir_in, standalone_log, 
 use crate::mcp::summaries::SummariesArgs;
 use crate::mcp::{ClustersArgs, MemoryServer, RecallArgs, TimelineArgs};
 use crate::summary::hooks::SummaryHooks;
+use crate::summary::tree::SummaryBasis;
 
 const FACT_SENTINEL: &str = "fxsentinel7";
 const PAGE_SENTINEL: &str = "pgsentinel7";
@@ -504,6 +505,7 @@ async fn summarize(store: &DefaultGraph) {
             ..SummaryConfig::default()
         },
         embedder: Arc::new(FirstAxisEmbedder),
+        basis: SummaryBasis::Vectors,
     };
     let report = hooks
         .summarize(&SummaryCtx {

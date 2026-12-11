@@ -4,9 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use liam_store::{EmbedError, GraphConfig, NewNode, NodeId};
+use liam_store::{child_hash, EmbedError, GraphConfig, NewNode, NodeId};
 
 use super::*;
+use crate::summary::tree::SummaryBasis;
 
 const DIMS: usize = 8;
 const GROUP_NAMES: [&str; 3] = ["alpha", "beta", "gamma"];
@@ -138,13 +139,45 @@ impl Rig {
         config: SummaryConfig,
         embedder: Arc<dyn ContentEmbedder>,
     ) -> SummaryReport {
-        SummaryHooks { config, embedder }
-            .summarize(&SummaryCtx {
-                store: &self.store,
-                source: SOURCE.to_string(),
-            })
-            .await
-            .unwrap()
+        self.run_on(config, embedder, SummaryBasis::Vectors).await
+    }
+
+    async fn run_on(
+        &self,
+        config: SummaryConfig,
+        embedder: Arc<dyn ContentEmbedder>,
+        basis: SummaryBasis,
+    ) -> SummaryReport {
+        SummaryHooks {
+            config,
+            embedder,
+            basis,
+        }
+        .summarize(&SummaryCtx {
+            store: &self.store,
+            source: SOURCE.to_string(),
+        })
+        .await
+        .unwrap()
+    }
+
+    /// A node of `text` with no vector, as the model-free profile stores it.
+    async fn add_text(&self, text: &str, n: usize) -> NodeId {
+        let node = NewNode::now("fact", format!("Note {n}"), text)
+            .with_valid_from(Millis(1000 + n as i64));
+        self.store.insert(node).await.unwrap()
+    }
+
+    async fn add_topics(&self) -> Vec<NodeId> {
+        let mut ids = Vec::new();
+        for (n, text) in DEPLOY.iter().chain(BILLING.iter()).enumerate() {
+            ids.push(self.add_text(text, n).await);
+        }
+        ids
+    }
+
+    async fn run_words(&self, embedder: Arc<dyn ContentEmbedder>) -> SummaryReport {
+        self.run_on(enabled(), embedder, SummaryBasis::Words).await
     }
 
     async fn live(&self, level: u8) -> Vec<Summary> {
@@ -527,4 +560,231 @@ async fn a_summary_of_an_older_writer_over_an_unchanged_cluster_is_rewritten() {
     assert!(level_one
         .iter()
         .all(|s| s.prompt_version == extractive::WRITER_VERSION));
+}
+
+/// Above the similarity of different topics' memories and below that of their summaries.
+const LEVEL_TWO_LINK: f32 = 0.13;
+
+const DEPLOY: [&str; 3] = [
+    "The deploy pipeline builds the release container image for staging.",
+    "The deploy pipeline pushes the release container image to the registry. Lunch is at noon.",
+    "The deploy pipeline rolls the release container image out to production.",
+];
+const BILLING: [&str; 3] = [
+    "Invoice totals are rounded half even in the billing ledger.",
+    "The billing ledger posts invoice totals every night.",
+    "Each billing ledger entry keeps invoice totals.",
+];
+
+/// Counts how often it is asked to embed.
+struct CountingEmbedder(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl ContentEmbedder for CountingEmbedder {
+    async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(axis(0))
+    }
+}
+
+fn member_sentences() -> BTreeSet<String> {
+    DEPLOY
+        .iter()
+        .chain(BILLING.iter())
+        .flat_map(|text| extractive::sentences(text))
+        .collect()
+}
+
+#[tokio::test]
+async fn six_memories_without_vectors_on_two_topics_get_two_summaries_quoting_their_members() {
+    // Arrange
+    let rig = Rig::new().await;
+    rig.add_topics().await;
+
+    // Act
+    let report = rig.run_words(Arc::new(FixedEmbedder)).await;
+
+    // Assert
+    assert_eq!(report.written, 2);
+    let level_one = rig.live(1).await;
+    assert_eq!(level_one.len(), 2);
+    let quotable = member_sentences();
+    for summary in &level_one {
+        assert!(
+            quotable.contains(summary.text.as_str()),
+            "{}",
+            summary.text.as_str()
+        );
+        assert_eq!(summary.model_id, extractive::WORDS_WRITER_ID);
+        assert_eq!(summary.prompt_version, extractive::WORDS_WRITER_VERSION);
+        let children = rig.store.summary_children(&summary.id).await.unwrap();
+        assert_eq!(children.len(), 3);
+    }
+    let texts: Vec<&str> = level_one.iter().map(|s| s.text.as_str()).collect();
+    assert!(texts.iter().any(|t| DEPLOY.iter().any(|d| d.contains(t))));
+    assert!(texts.iter().any(|t| BILLING.iter().any(|b| b.contains(t))));
+}
+
+#[tokio::test]
+async fn each_word_summary_cites_the_events_of_its_members() {
+    // Arrange
+    let rig = Rig::new().await;
+    rig.add_topics().await;
+    let inputs = rig.store.summary_inputs("").await.unwrap();
+
+    // Act
+    rig.run_words(Arc::new(FixedEmbedder)).await;
+
+    // Assert
+    for summary in rig.live(1).await {
+        let children = rig.store.summary_children(&summary.id).await.unwrap();
+        let mut expected: Vec<String> = inputs
+            .iter()
+            .filter(|input| children.iter().any(|c| c.id == input.id.as_str()))
+            .flat_map(|input| input.origin_events.iter().map(|e| e.event_id.clone()))
+            .collect();
+        expected.sort();
+        expected.dedup();
+        let cited: Vec<String> = rig
+            .store
+            .summary_sources(&summary.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.event_id)
+            .collect();
+        assert_eq!(cited, expected);
+    }
+}
+
+#[tokio::test]
+async fn the_same_memories_twice_give_the_same_texts_and_each_child_hash_follows_its_members() {
+    // Arrange
+    let mut runs = Vec::new();
+    let mut hashes_follow_members = true;
+    for _ in 0..2 {
+        let rig = Rig::new().await;
+        rig.add_topics().await;
+
+        // Act
+        rig.run_words(Arc::new(FixedEmbedder)).await;
+
+        let mut texts = BTreeSet::new();
+        for summary in rig.live(1).await {
+            let mut members: Vec<String> = rig
+                .store
+                .summary_children(&summary.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|child| child.id)
+                .collect();
+            members.sort();
+            hashes_follow_members &= summary.child_hash == child_hash(1, "", &members);
+            texts.insert(summary.text.as_str().to_string());
+        }
+        runs.push(texts);
+    }
+
+    // Assert
+    assert_eq!(runs[0].len(), 2);
+    assert_eq!(runs[0], runs[1]);
+    assert!(hashes_follow_members);
+}
+
+#[tokio::test]
+async fn summaries_of_the_vector_writer_are_regenerated_by_a_words_run() {
+    // Arrange
+    let rig = Rig::new().await;
+    let mut ids = Vec::new();
+    for (n, text) in DEPLOY.iter().enumerate() {
+        let node = NewNode::now("fact", format!("Note {n}"), *text)
+            .with_embedding(axis(0))
+            .with_valid_from(Millis(1000 + n as i64));
+        ids.push(rig.store.insert(node).await.unwrap());
+    }
+    let old = rig.seed_summary(&ids).await;
+
+    // Act
+    let report = rig.run_words(Arc::new(FixedEmbedder)).await;
+
+    // Assert
+    assert_eq!(report.written, 1);
+    let live = rig.live(1).await;
+    assert_eq!(live.len(), 1);
+    assert_ne!(live[0].id, old);
+    assert_eq!(live[0].prompt_version, extractive::WORDS_WRITER_VERSION);
+}
+
+#[tokio::test]
+async fn a_words_run_embeds_nothing_and_stores_no_summary_embedding() {
+    // Arrange
+    let rig = Rig::new().await;
+    rig.add_topics().await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    // Act
+    rig.run_words(Arc::new(CountingEmbedder(calls.clone())))
+        .await;
+
+    // Assert
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(rig
+        .store
+        .summary_embeddings("", 1)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(rig.live(1).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_second_words_run_over_unchanged_memories_keeps_the_summaries() {
+    // Arrange
+    let rig = Rig::new().await;
+    rig.add_topics().await;
+    rig.run_words(Arc::new(FixedEmbedder)).await;
+    let before = rig.live_ids().await;
+
+    // Act
+    let report = rig.run_words(Arc::new(FixedEmbedder)).await;
+
+    // Assert
+    assert_eq!(report.written, 0);
+    assert_eq!(rig.live_ids().await, before);
+}
+
+#[tokio::test]
+async fn the_level_above_is_built_from_summary_text_under_words() {
+    // Arrange
+    let rig = Rig::new().await;
+    for (n, topic) in ["deploy pipeline", "billing ledger", "support desk"]
+        .iter()
+        .enumerate()
+    {
+        for m in 0..GROUP_SIZE {
+            let text = format!("Notes {m}: {topic} owners review {topic} backlog.");
+            rig.add_text(&text, n * GROUP_SIZE + m).await;
+        }
+    }
+
+    let config = SummaryConfig {
+        word_min_similarity: LEVEL_TWO_LINK,
+        ..enabled()
+    };
+
+    // Act
+    let report = rig
+        .run_on(config, Arc::new(FixedEmbedder), SummaryBasis::Words)
+        .await;
+
+    // Assert
+    assert_eq!(rig.live(1).await.len(), 3);
+    assert_eq!(rig.live(2).await.len(), 1, "{report:?}");
+    assert!(rig
+        .store
+        .summary_embeddings("", 2)
+        .await
+        .unwrap()
+        .is_empty());
 }

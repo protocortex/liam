@@ -35,6 +35,7 @@ use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
 use crate::shutdown::Shutdown;
 use crate::summary::hooks::SummaryHooks;
+use crate::summary::tree::SummaryBasis;
 use crate::system_ram::SystemRam;
 use crate::tiering::hooks::TierHooks;
 use crate::{maintenance_steps, Resynthesis};
@@ -131,6 +132,7 @@ fn summary_hook(setup: &JobSetup<'_>) -> Option<Arc<dyn SummaryHook>> {
         Arc::new(SummaryHooks {
             config: config.clone(),
             embedder: Arc::new(StoreEmbedder(setup.embedder.clone())),
+            basis: SummaryBasis::Vectors,
         }) as Arc<dyn SummaryHook>
     })
 }

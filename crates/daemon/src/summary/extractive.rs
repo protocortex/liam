@@ -6,12 +6,18 @@
 
 use tokio::time::Instant;
 
+use liam_daemon::lexical::WordVectors;
 use liam_store::ContentEmbedder;
+
+use super::tree::Features;
 
 /// Stored with each summary as the writer that produced it.
 pub const WRITER_ID: &str = "extractive-nearest-centroid";
 /// Stored with each summary as the version of the writer's rules.
 pub const WRITER_VERSION: &str = "extractive-v1";
+/// The writer that picks by word weights where no embedder is available.
+pub const WORDS_WRITER_ID: &str = "extractive-nearest-tfidf-centroid";
+pub const WORDS_WRITER_VERSION: &str = "extractive-words-v1";
 
 /// A member of a cluster: a memory, or the summary of a lower level.
 pub struct Member<'a> {
@@ -28,7 +34,7 @@ pub struct Candidate {
     /// Place of the sentence in its member, which settles a tie inside one member.
     pub position: usize,
     pub text: String,
-    pub vector: Vec<f32>,
+    pub features: Features,
 }
 
 /// The sentences of `text`. A sentence ends at `.`, `!` or `?` followed by
@@ -60,32 +66,10 @@ fn push_trimmed(found: &mut Vec<String>, current: &mut String) {
     current.clear();
 }
 
-/// The mean of `vectors`, or `None` when there are none.
-pub fn centroid<'a>(vectors: impl IntoIterator<Item = &'a [f32]>) -> Option<Vec<f32>> {
-    let mut sum: Vec<f32> = Vec::new();
-    let mut count = 0_usize;
-    for vector in vectors {
-        if sum.is_empty() {
-            sum = vec![0.0; vector.len()];
-        }
-        for (total, value) in sum.iter_mut().zip(vector) {
-            *total += value;
-        }
-        count += 1;
-    }
-    (count > 0).then(|| sum.into_iter().map(|total| total / count as f32).collect())
-}
-
-/// Cosine similarity, with a value that is not a number ranked last.
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-    let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let denominator = norm(a) * norm(b);
-    let similarity = if denominator == 0.0 {
-        0.0
-    } else {
-        dot / denominator
-    };
+/// A candidate's similarity to the centre, with a value that is not a number
+/// ranked last.
+fn ranked(centre: &Features, candidate: &Candidate) -> f32 {
+    let similarity = centre.similarity(&candidate.features);
     if similarity.is_finite() {
         similarity
     } else {
@@ -95,10 +79,10 @@ fn cosine(a: &[f32], b: &[f32]) -> f32 {
 
 /// The candidate nearest `centroid`. Equal distances go to the lowest member
 /// id, then the earliest sentence.
-pub fn nearest<'a>(centroid: &[f32], candidates: &'a [Candidate]) -> Option<&'a Candidate> {
+pub fn nearest<'a>(centroid: &Features, candidates: &'a [Candidate]) -> Option<&'a Candidate> {
     candidates
         .iter()
-        .map(|candidate| (cosine(centroid, &candidate.vector), candidate))
+        .map(|candidate| (ranked(centroid, candidate), candidate))
         .min_by(|(left, a), (right, b)| {
             right
                 .total_cmp(left)
@@ -108,11 +92,11 @@ pub fn nearest<'a>(centroid: &[f32], candidates: &'a [Candidate]) -> Option<&'a 
         .map(|(_, candidate)| candidate)
 }
 
-/// The sentence a summary quotes, with its embedding.
+/// The sentence a summary quotes, with its embedding when it was chosen by one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chosen {
     pub text: String,
-    pub vector: Vec<f32>,
+    pub vector: Option<Vec<f32>>,
 }
 
 /// How writing one cluster's summary ended.
@@ -136,7 +120,11 @@ pub async fn write(
     members: &[Member<'_>],
     deadline: Instant,
 ) -> anyhow::Result<Written> {
-    let Some(centre) = centroid(members.iter().map(|member| member.vector)) else {
+    let dense: Vec<Features> = members
+        .iter()
+        .map(|member| Features::Dense(member.vector.to_vec()))
+        .collect();
+    let Some(centre) = Features::centroid(&dense) else {
         return Ok(Written::NoSentence);
     };
     let mut candidates = Vec::new();
@@ -152,18 +140,61 @@ pub async fn write(
                 member_id: member.id.to_string(),
                 position,
                 text,
-                vector,
+                features: Features::Dense(vector),
             });
         }
     }
-    Ok(
-        nearest(&centre, &candidates).map_or(Written::NoSentence, |candidate| {
-            Written::Sentence(Chosen {
-                text: candidate.text.clone(),
-                vector: candidate.vector.clone(),
-            })
-        }),
-    )
+    let chosen = nearest(&centre, &candidates).map(|candidate| Chosen {
+        text: candidate.text.clone(),
+        vector: match &candidate.features {
+            Features::Dense(vector) => Some(vector.clone()),
+            Features::Words(_) => None,
+        },
+    });
+    Ok(chosen.map_or(Written::NoSentence, Written::Sentence))
+}
+
+/// A member of a cluster as the words writer reads it.
+#[derive(Clone)]
+pub struct WordMember<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+}
+
+/// The sentence of `members` nearest the TF-IDF centroid of their sentences,
+/// or `None` when they hold no sentence. The weights are fitted on the
+/// cluster's own sentences, so the same members always give the same text.
+pub fn write_words(members: &[WordMember<'_>]) -> Option<String> {
+    let sentences_of: Vec<(&str, Vec<String>)> = members
+        .iter()
+        .map(|member| (member.id, sentences(member.text)))
+        .collect();
+    let all: Vec<&String> = sentences_of
+        .iter()
+        .flat_map(|(_, sentences)| sentences)
+        .collect();
+    let words = WordVectors::fit(&all);
+    let candidates: Vec<Candidate> = sentences_of
+        .iter()
+        .flat_map(|(id, sentences)| {
+            let words = &words;
+            sentences
+                .iter()
+                .enumerate()
+                .map(move |(position, text)| Candidate {
+                    member_id: (*id).to_string(),
+                    position,
+                    text: text.clone(),
+                    features: Features::Words(words.vector(text)),
+                })
+        })
+        .collect();
+    // Summed in text order: float addition is not associative, and member ids
+    // must not be able to move a near tie.
+    let mut by_text: Vec<&Candidate> = candidates.iter().collect();
+    by_text.sort_by(|a, b| a.text.cmp(&b.text));
+    let centre = Features::centroid(by_text.into_iter().map(|candidate| &candidate.features))?;
+    nearest(&centre, &candidates).map(|candidate| candidate.text.clone())
 }
 
 #[cfg(test)]
