@@ -8,16 +8,13 @@
 //! cap and the Matryoshka cut of the output width.
 
 use crate::blocking::with_model_blocking;
-use crate::download_notice::{self, NoticeCaller};
+use crate::download_notice;
+use crate::embedder::{NoticeCaller, EMBEDDER_MODEL_ID};
 use crate::error::{ModelError, Result};
 use crate::onnx_pinned::{self, PinnedFile, PinnedOnnxModel, PinnedPaths, ARCTIC_EMBED_M_V2};
 use crate::TextKind;
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-
-/// The Hugging Face id of the one embedding model, which is what
-/// `embedder.model` may name.
-pub const EMBEDDER_MODEL_ID: &str = "Snowflake/snowflake-arctic-embed-m-v2.0";
 
 /// The model's own output width. A shorter one is cut from it.
 const NATIVE_DIMS: usize = 768;

@@ -6,6 +6,20 @@ use async_trait::async_trait;
 
 use crate::error::Result;
 
+/// The Hugging Face id of the one embedding model, which is what
+/// `embedder.model` may name.
+pub const EMBEDDER_MODEL_ID: &str = "Snowflake/snowflake-arctic-embed-m-v2.0";
+
+/// Who is loading the model, which decides whether the download notice points
+/// at `liam setup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeCaller {
+    /// The daemon or another command that loads the model to use it.
+    Daemon,
+    /// `liam setup`, which is the command the hint names.
+    Setup,
+}
+
 /// The role a text plays in retrieval. Asymmetric models embed a search query
 /// differently from the content it is matched against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,6 +79,7 @@ impl Embedder for MockEmbedder {
 /// Matryoshka-trained models are trained so a truncated prefix of the full
 /// vector is still a meaningful embedding, but the ONNX runtime always returns
 /// the model's full native width, so the cut is done here.
+#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
 pub(crate) fn mrl_truncate(full: &[f32], dims: usize) -> Vec<f32> {
     if dims >= full.len() {
         return full.to_vec();
@@ -83,6 +98,7 @@ pub(crate) fn mrl_truncate(full: &[f32], dims: usize) -> Vec<f32> {
 /// (silently produces empty vectors, since `mrl_truncate` has nothing to
 /// truncate to and nothing to renormalize) or larger than the model's native
 /// width (Matryoshka only shrinks).
+#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
 pub(crate) fn validate_dims(model_id: &str, dims: usize, native_dims: usize) -> Result<()> {
     if dims == 0 {
         return Err(crate::error::ModelError::Embed(format!(

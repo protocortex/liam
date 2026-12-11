@@ -4,18 +4,10 @@
 
 use std::path::PathBuf;
 
+use crate::embedder::NoticeCaller;
+
 const BYTES_PER_MB: u64 = 1_000_000;
 const SETUP_HINT: &str = "`liam setup` downloads it ahead of time";
-
-/// Who is loading the model, which decides whether the notice points at
-/// `liam setup`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoticeCaller {
-    /// The daemon or another command that loads the model to use it.
-    Daemon,
-    /// `liam setup`, which is the command the hint names.
-    Setup,
-}
 
 /// The text of the notice. `size_bytes` is left out when the size is not
 /// pinned, and the hint is left out for `liam setup` itself.
