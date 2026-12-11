@@ -23,7 +23,7 @@ const EMBED_FREE_RAM_FLOOR_MB: u64 = 512;
 
 /// Target of the line logged when promotions are skipped for lack of an
 /// embedder, so a caller can tell it from the pass's own summary.
-const NO_EMBEDDER_TARGET: &str = "tiering::no_embedder";
+const NO_EMBEDDER_TARGET: &str = concat!(module_path!(), "::no_embedder");
 
 /// What one application of a plan did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -204,30 +204,27 @@ fn moved(report: &mut TierReport, item: &PlannedMove, to: Tier) {
 }
 
 async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut TierReport) {
-    for (done, item) in planned.iter().enumerate() {
+    let mut embedder_absent = false;
+    for item in planned {
         if expired(deps) {
             report.deadline_hit = true;
-            return;
+            break;
         }
-        let vectors = match embed_missing(item, deps).await {
+        let vectors = match embed_missing(item, deps, embedder_absent).await {
             Ok(vectors) => vectors,
             Err(Embedding::DeadlineHit) => {
                 report.deadline_hit = true;
-                return;
+                break;
             }
             Err(Embedding::Absent) => {
-                report.skipped_no_embedder = planned.len() - done;
-                info!(
-                    target: NO_EMBEDDER_TARGET,
-                    skipped = report.skipped_no_embedder,
-                    "no embedder is configured, promotions that need a vector are left for later"
-                );
-                return;
+                embedder_absent = true;
+                report.skipped_no_embedder += 1;
+                continue;
             }
             Err(Embedding::MemoryLow(free_mb)) => {
                 warn!(free_mb, "memory is low, no more promotions are made");
                 report.failed += 1;
-                return;
+                break;
             }
             Err(Embedding::Failed(reason)) => {
                 error!(%reason, "a promotion could not be embedded and is left for the next run");
@@ -256,6 +253,13 @@ async fn promote(planned: &[PlannedMove], deps: &ApplyDeps<'_>, report: &mut Tie
             }
         }
     }
+    if report.skipped_no_embedder > 0 {
+        info!(
+            target: NO_EMBEDDER_TARGET,
+            skipped = report.skipped_no_embedder,
+            "no embedder is configured, promotions that need a vector are left for later"
+        );
+    }
 }
 
 enum Embedding {
@@ -270,6 +274,7 @@ enum Embedding {
 async fn embed_missing(
     item: &PlannedMove,
     deps: &ApplyDeps<'_>,
+    embedder_absent: bool,
 ) -> Result<Vec<(NodeId, Vec<f32>)>, Embedding> {
     let texts = deps
         .store
@@ -281,6 +286,9 @@ async fn embed_missing(
         .into_iter()
         .filter(|text| !text.has_vector && !text.content.trim().is_empty())
     {
+        if embedder_absent {
+            return Err(Embedding::Absent);
+        }
         let free_mb = deps.free_ram.free_mb();
         if free_mb < EMBED_FREE_RAM_FLOOR_MB {
             return Err(Embedding::MemoryLow(free_mb));
