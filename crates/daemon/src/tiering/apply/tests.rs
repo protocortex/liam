@@ -503,7 +503,11 @@ async fn promotions_that_need_vectors_are_skipped_quietly_when_no_embedder_is_co
     assert_eq!(report.failed, 0);
     assert_eq!(report.skipped_no_embedder, 2);
     assert!(!report.partial());
-    assert_eq!(embedder.kinds().len(), 1, "the embedder is called once, then the rest are skipped");
+    assert_eq!(
+        embedder.kinds().len(),
+        1,
+        "the embedder is called once, then the rest are skipped"
+    );
     assert_eq!(fixture.store.tier_of(&first).await.unwrap(), Tier::Cold);
     assert_eq!(events.at(Level::INFO), 1);
     assert_eq!(events.at(Level::WARN), 0);

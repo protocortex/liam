@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Word similarity: case and accent folding, order independence and the
+//! Word similarity: case folding, order independence and the
 //! empty cases.
 
 use super::*;
