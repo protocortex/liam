@@ -2,6 +2,7 @@
 //! The server answers before the embedder files are fetched.
 
 use super::*;
+use liam_daemon::memory_relief::SystemAllocator;
 use liam_daemon::models::{spawn_embedder_fetch, EmbedderLoader, EmbedderSlot, Sleeper};
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -49,6 +50,7 @@ async fn recall_answers_by_keyword_while_the_embedder_fetch_is_blocked() {
             gate: Mutex::new(gate),
         }),
         Arc::new(NoSleep),
+        Arc::new(SystemAllocator),
     );
 
     // Act

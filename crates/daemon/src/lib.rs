@@ -40,6 +40,7 @@ pub mod encrypt_log;
 pub mod event_log;
 pub mod health;
 pub mod lexical;
+pub mod memory_relief;
 pub mod models;
 pub mod recall;
 pub mod receipt;

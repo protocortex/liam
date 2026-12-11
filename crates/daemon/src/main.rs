@@ -55,6 +55,7 @@ use config::Config;
 use consolidation_job::{ConsolidationJob, JobSetup};
 use liam_daemon::consolidation::maintenance::standard_steps;
 use liam_daemon::consolidation::shared_store::SharedStore;
+use liam_daemon::memory_relief::SystemAllocator;
 use liam_daemon::models::{
     arctic_files_cached, build_embedder, embedder_start, resolve_config_path, resolve_log_dir,
     resolve_snapshot_dir, store_embedder, ArcticLoader, EmbedderSlot, EmbedderStart, SlotEmbedder,
@@ -348,7 +349,12 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     let job_embedder = embedder.clone();
     let server = MemoryServer::with_embedder_slot(store, slot.clone(), config.ask_timeout_secs);
     if let Some(loader) = fetch {
-        let fetch = liam_daemon::models::spawn_embedder_fetch(slot, loader, Arc::new(TokioSleeper));
+        let fetch = liam_daemon::models::spawn_embedder_fetch(
+            slot,
+            loader,
+            Arc::new(TokioSleeper),
+            Arc::new(SystemAllocator),
+        );
         embedder_backfill::spawn_backfill_after_fetch(fetch, server.shared_store());
     }
 

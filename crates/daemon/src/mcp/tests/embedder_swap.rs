@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::embedder_backfill::spawn_backfill_after_fetch;
+use liam_daemon::memory_relief::SystemAllocator;
 use liam_daemon::models::{
     spawn_embedder_fetch, EmbedderLoader, EmbedderSlot, Sleeper, SlotEmbedder, StoreEmbedder,
 };
@@ -76,6 +77,7 @@ async fn memories_stored_before_the_swap_get_vectors_and_recall_is_not_degraded(
         Arc::clone(&slot),
         Arc::new(InstantLoader),
         Arc::new(NoSleep),
+        Arc::new(SystemAllocator),
     );
 
     // Act
@@ -110,7 +112,12 @@ async fn nothing_is_backfilled_when_the_fetch_gives_up() {
     // Arrange
     let (server, slot) = server_with_empty_slot().await;
     seed(&server, "fact", "a", "the pineapple ripens in autumn").await;
-    let fetch = spawn_embedder_fetch(slot, Arc::new(FailingLoader), Arc::new(NoSleep));
+    let fetch = spawn_embedder_fetch(
+        slot,
+        Arc::new(FailingLoader),
+        Arc::new(NoSleep),
+        Arc::new(SystemAllocator),
+    );
 
     // Act
     let report = spawn_backfill_after_fetch(fetch, server.shared_store())

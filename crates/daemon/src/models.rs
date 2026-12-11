@@ -18,6 +18,7 @@ use liam_model::{Embedder, MockEmbedder, ModelError, NoticeCaller, TextKind};
 use liam_store::{ContentEmbedder, EmbedError};
 
 use crate::config::{self, Config};
+use crate::memory_relief::FreedMemory;
 
 mod local_backend;
 
@@ -452,6 +453,7 @@ pub fn spawn_embedder_fetch(
     slot: Arc<EmbedderSlot>,
     loader: Arc<dyn EmbedderLoader>,
     sleeper: Arc<dyn Sleeper>,
+    memory: Arc<dyn FreedMemory>,
 ) -> tokio::task::JoinHandle<FetchOutcome> {
     tokio::spawn(async move {
         let mut last_error = String::new();
@@ -460,6 +462,7 @@ pub fn spawn_embedder_fetch(
             let error = match tokio::task::spawn_blocking(move || attempt_loader.load()).await {
                 Ok(Ok(embedder)) => {
                     slot.set(embedder);
+                    memory.release();
                     tracing::info!(attempt, "the embedder is loaded");
                     return FetchOutcome::Loaded;
                 }
@@ -1137,6 +1140,7 @@ mod tests {
 
     mod fetch_retries {
         use super::*;
+        use crate::memory_relief::SystemAllocator;
         use std::sync::atomic::{AtomicU32, Ordering};
         use std::sync::Mutex;
         use std::time::Duration;
@@ -1192,9 +1196,14 @@ mod tests {
             let sleeper = Arc::new(RecordingSleeper::default());
 
             // Act
-            spawn_embedder_fetch(slot.clone(), loader.clone(), sleeper.clone())
-                .await
-                .unwrap();
+            spawn_embedder_fetch(
+                slot.clone(),
+                loader.clone(),
+                sleeper.clone(),
+                Arc::new(SystemAllocator),
+            )
+            .await
+            .unwrap();
 
             // Assert
             assert_eq!(
@@ -1215,9 +1224,14 @@ mod tests {
             let sleeper = Arc::new(RecordingSleeper::default());
 
             // Act
-            let outcome = spawn_embedder_fetch(slot.clone(), loader.clone(), sleeper.clone())
-                .await
-                .unwrap();
+            let outcome = spawn_embedder_fetch(
+                slot.clone(),
+                loader.clone(),
+                sleeper.clone(),
+                Arc::new(SystemAllocator),
+            )
+            .await
+            .unwrap();
 
             // Assert
             assert_eq!(loader.calls.load(Ordering::SeqCst), FETCH_MAX_ATTEMPTS);
@@ -1234,6 +1248,56 @@ mod tests {
             );
         }
 
+        #[derive(Default)]
+        struct RecordingMemory(AtomicU32);
+
+        impl FreedMemory for RecordingMemory {
+            fn release(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        #[tokio::test]
+        async fn memory_is_released_once_after_a_successful_fill() {
+            // Arrange
+            let slot = Arc::new(EmbedderSlot::empty());
+            let memory = Arc::new(RecordingMemory::default());
+
+            // Act
+            spawn_embedder_fetch(
+                slot.clone(),
+                FlakyLoader::new(FAILURES_BEFORE_SUCCESS),
+                Arc::new(RecordingSleeper::default()),
+                memory.clone(),
+            )
+            .await
+            .unwrap();
+
+            // Assert
+            assert!(slot.get().is_some());
+            assert_eq!(memory.0.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn memory_is_never_released_when_the_fetch_gives_up() {
+            // Arrange
+            let slot = Arc::new(EmbedderSlot::empty());
+            let memory = Arc::new(RecordingMemory::default());
+
+            // Act
+            spawn_embedder_fetch(
+                slot,
+                FlakyLoader::new(u32::MAX),
+                Arc::new(RecordingSleeper::default()),
+                memory.clone(),
+            )
+            .await
+            .unwrap();
+
+            // Assert
+            assert_eq!(memory.0.load(Ordering::SeqCst), 0);
+        }
+
         #[tokio::test]
         async fn no_wait_exceeds_the_cap() {
             // Arrange
@@ -1242,7 +1306,7 @@ mod tests {
             let sleeper = Arc::new(RecordingSleeper::default());
 
             // Act
-            spawn_embedder_fetch(slot, loader, sleeper.clone())
+            spawn_embedder_fetch(slot, loader, sleeper.clone(), Arc::new(SystemAllocator))
                 .await
                 .unwrap();
 
