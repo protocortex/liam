@@ -1435,17 +1435,48 @@ fn indexed(g: &DefaultGraph) -> Vec<String> {
 
 /// A store of three nodes whose vectors an interrupted `Keep` rebuild stashed:
 /// the reader stopped after the first record, so the replay ended behind the
-/// log's head. Returns the node ids, and the store is closed.
-async fn interrupted_keep_rebuild(env: &Env) -> Vec<NodeId> {
-    let ids = {
+/// log's head. Returns the node ids and the vector bytes the store held before
+/// the rebuild, as (node id, bytes) sorted by id, and the store is closed.
+async fn interrupted_keep_rebuild(env: &Env) -> (Vec<NodeId>, Vec<(String, Vec<u8>)>) {
+    interrupted_keep_rebuild_after(env, 1).await
+}
+
+/// As `interrupted_keep_rebuild`, with the reader stopped after `events`.
+async fn interrupted_keep_rebuild_after(
+    env: &Env,
+    events: usize,
+) -> (Vec<NodeId>, Vec<(String, Vec<u8>)>) {
+    let (ids, before) = {
         let first = open_without_embedder(env, "live.db").await;
-        insert_embedded(&first.graph, &["alpha", "beta", "gamma"]).await
+        let ids = insert_embedded(&first.graph, &["alpha", "beta", "gamma"]).await;
+        let before = vector_bytes(&first.graph, "node_vectors").await;
+        (ids, before)
     };
-    let stopped = open_over_log(env, "live.db", log_stopping_after(env, 1)).await;
+    let stopped = open_over_log(env, "live.db", log_stopping_after(env, events)).await;
     let (stopped, report) = rebuilt_with(stopped, RebuildMode::Replace, RebuildVectors::Keep).await;
     assert_eq!(report.kept_vectors, 0);
     assert_eq!(count(&stopped.graph, "node_vectors").await, 0);
-    ids
+    (ids, before)
+}
+
+/// Every (id, vector bytes) a vector table holds, sorted by id.
+async fn vector_bytes<B: Backend>(g: &Graph<B>, table: &str) -> Vec<(String, Vec<u8>)> {
+    let rows = g
+        .backend
+        .query(
+            &format!("SELECT node_id, embedding FROM {table} ORDER BY node_id"),
+            &[],
+        )
+        .await
+        .unwrap();
+    rows.iter()
+        .map(|row| {
+            (
+                row.get_string(0).unwrap(),
+                row.get_blob(1).unwrap().to_vec(),
+            )
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -1564,7 +1595,7 @@ async fn keep_drops_the_vector_of_a_node_whose_content_changed() {
 async fn catch_up_to_the_head_restores_the_vectors_an_interrupted_rebuild_stashed() {
     // Arrange
     let env = Env::new();
-    let ids = interrupted_keep_rebuild(&env).await;
+    let (ids, _) = interrupted_keep_rebuild(&env).await;
     let reopened = open_without_embedder(&env, "live.db").await;
     assert_eq!(stash_tables(&reopened.graph).await, STASH_TABLES);
 
@@ -1586,7 +1617,7 @@ async fn catch_up_to_the_head_restores_the_vectors_an_interrupted_rebuild_stashe
 async fn catch_up_that_stops_before_the_head_leaves_the_stash_in_place() {
     // Arrange
     let env = Env::new();
-    interrupted_keep_rebuild(&env).await;
+    let (_, before) = interrupted_keep_rebuild(&env).await;
     let reopened = open_over_log(&env, "live.db", log_stopping_after(&env, 1)).await;
 
     // Act
@@ -1596,6 +1627,10 @@ async fn catch_up_that_stops_before_the_head_leaves_the_stash_in_place() {
     assert_eq!(report.applied, 1);
     assert_eq!(stash_tables(&reopened.graph).await, STASH_TABLES);
     assert_eq!(count(&reopened.graph, "rebuild_kept_vectors").await, 3);
+    assert_eq!(
+        vector_bytes(&reopened.graph, "rebuild_kept_vectors").await,
+        before
+    );
     assert_eq!(count(&reopened.graph, "rebuild_kept_quant").await, 3);
     assert_eq!(count(&reopened.graph, "node_vectors").await, 0);
 }
@@ -1695,19 +1730,18 @@ async fn catch_up_leaves_a_stash_of_another_width_in_place_and_restores_nothing(
 
 #[tokio::test]
 async fn catch_up_over_an_empty_log_drops_a_stash_and_restores_nothing() {
-    // Arrange
+    // Arrange: a stash a real keeping reset made over live nodes, before it
+    // applied any record, then a log with no record left
     let env = Env::new();
-    let live = open_without_embedder(&env, "live.db").await;
-    for sql in [
-        "CREATE TABLE rebuild_kept_vectors (node_id TEXT PRIMARY KEY, content TEXT, embedding BLOB)",
-        "CREATE TABLE rebuild_kept_quant (node_id TEXT PRIMARY KEY, content TEXT)",
-        "CREATE TABLE rebuild_kept_summaries (summary_id TEXT PRIMARY KEY, text TEXT)",
-        "INSERT INTO rebuild_kept_vectors VALUES ('ghost', 'alpha', x'00')",
-    ] {
-        live.graph.backend.execute(sql, &[]).await.unwrap();
+    interrupted_keep_rebuild_after(&env, 0).await;
+    for entry in std::fs::read_dir(env.wal_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "wal") {
+            std::fs::remove_file(path).unwrap();
+        }
     }
-    drop(live);
     let reopened = open_without_embedder(&env, "live.db").await;
+    assert_eq!(count(&reopened.graph, "rebuild_kept_vectors").await, 3);
 
     // Act
     reopened.graph.catch_up().await.unwrap();
@@ -1715,6 +1749,7 @@ async fn catch_up_over_an_empty_log_drops_a_stash_and_restores_nothing() {
     // Assert
     assert_eq!(stash_tables(&reopened.graph).await, Vec::<String>::new());
     assert_eq!(count(&reopened.graph, "node_vectors").await, 0);
+    assert_eq!(count(&reopened.graph, "node_quant").await, 0);
 }
 
 #[tokio::test]
@@ -1763,7 +1798,7 @@ impl ContentEmbedder for ReseededEmbedder {
 async fn reembed_after_an_interrupted_keep_drops_the_stash_and_embeds_every_node_anew() {
     // Arrange
     let env = Env::new();
-    let ids = interrupted_keep_rebuild(&env).await;
+    let (ids, _) = interrupted_keep_rebuild(&env).await;
     let contents = ["alpha", "beta", "gamma"];
     for content in contents {
         assert_ne!(
