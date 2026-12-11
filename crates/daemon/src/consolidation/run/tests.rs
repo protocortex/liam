@@ -1026,6 +1026,35 @@ async fn an_absent_embedder_skips_dedup_with_one_info_line_and_one_embed_call() 
 }
 
 #[tokio::test]
+async fn an_absent_embedder_leaves_the_resume_position_where_the_caller_passed_it() {
+    // Arrange
+    let env = Env::new();
+    let shared = env.seeded().await;
+    let store = shared.get().await.unwrap();
+    store.insert(note("x")).await.unwrap();
+    let after = Some(crate::consolidation::dedup::ScanPosition {
+        tx_from: Millis(0),
+        rowid: 0,
+    });
+
+    // Act
+    let report = crate::consolidation::dedup::merge_near_duplicates(
+        &store,
+        &AbsentEmbedder,
+        after,
+        ALL_LIVE,
+        THRESHOLD,
+        "consolidation:run-1",
+    )
+    .await
+    .unwrap();
+
+    // Assert
+    assert!(report.embedder_absent);
+    assert_eq!(report.resume_from, after);
+}
+
+#[tokio::test]
 async fn a_store_left_by_an_absent_run_is_deduplicated_by_a_working_embedder() {
     // Arrange
     let env = Env::new();

@@ -334,7 +334,12 @@ pub async fn merge_near_duplicates(
         candidates: scan.items.len(),
         unembedded: scan.unembedded,
         embedder_absent: scan.embedder_absent,
-        resume_from: scan.last,
+        // An absent embedder compared nothing, so a caller that passes this back skips nothing.
+        resume_from: if scan.embedder_absent {
+            after
+        } else {
+            scan.last
+        },
         ..MergeReport::default()
     };
     if report.embedder_absent {
