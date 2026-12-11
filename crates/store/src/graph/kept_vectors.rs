@@ -17,6 +17,7 @@ const KEPT_SUMMARIES_TABLE: &str = "rebuild_kept_summaries";
 const STASH_TABLES: [&str; 3] = [KEPT_VECTORS_TABLE, KEPT_QUANT_TABLE, KEPT_SUMMARIES_TABLE];
 
 const STASH_EXISTS_SQL: &str = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1";
+const F32_BYTES: usize = 4;
 const ANY_VECTOR_SQL: &str = "SELECT node_id FROM node_vectors LIMIT 1";
 
 /// Drops every stash table, whether or not it exists.
@@ -93,26 +94,59 @@ impl<B: Backend> Graph<B> {
         Some(statements)
     }
 
+    /// The width of the vectors a stash holds, or the stored table's, when it
+    /// is not the width the store is configured for.
+    async fn mismatched_width(&self) -> Result<Option<usize>> {
+        let stored = self.backend.query(ANY_VECTOR_SQL, &[]).await?;
+        if let Some(row) = stored.first() {
+            let read = self
+                .backend
+                .vector_get(&row.get_string(0)?, self.dims)
+                .await;
+            if let Err(Error::Dimension { got, .. }) = read {
+                return Ok(Some(got));
+            }
+            read?;
+        }
+        if !self.stash_exists().await? {
+            return Ok(None);
+        }
+        let widths = [
+            format!("SELECT length(embedding) / {F32_BYTES} FROM {KEPT_VECTORS_TABLE} LIMIT 1"),
+            format!("SELECT dims FROM {KEPT_SUMMARIES_TABLE} LIMIT 1"),
+        ];
+        for sql in widths {
+            if let Some(row) = self.backend.query(&sql, &[]).await?.first() {
+                let width = row.get_i64(0)? as usize;
+                if width != self.dims {
+                    return Ok(Some(width));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn stash_exists(&self) -> Result<bool> {
+        let present = self
+            .backend
+            .query(STASH_EXISTS_SQL, &[KEPT_QUANT_TABLE.into()])
+            .await?;
+        Ok(!present.is_empty())
+    }
+
     /// Refuses, before anything changes, vectors that are not as wide as the
     /// store is configured for, since the table is kept at its stored width.
+    /// A stash an interrupted rebuild left counts, as the table is empty then.
     pub(super) async fn check_kept_width(&self) -> Result<()> {
         if self.backend.vector_keep_statements().is_empty() {
             return Ok(());
         }
-        let rows = self.backend.query(ANY_VECTOR_SQL, &[]).await?;
-        let Some(row) = rows.first() else {
-            return Ok(());
-        };
-        match self
-            .backend
-            .vector_get(&row.get_string(0)?, self.dims)
-            .await
-        {
-            Err(Error::Dimension { got, .. }) => Err(Error::KeptVectorWidth {
-                stored: got,
+        match self.mismatched_width().await? {
+            Some(stored) => Err(Error::KeptVectorWidth {
+                stored,
                 configured: self.dims,
             }),
-            other => other.map(|_| ()),
+            None => Ok(()),
         }
     }
 
@@ -122,11 +156,7 @@ impl<B: Backend> Graph<B> {
     /// stash that holds the rest. With no head there is nothing the vectors
     /// could belong to, so the stash is dropped unused.
     pub(super) async fn restore_kept_vectors(&self, head: Option<LogOffset>) -> Result<usize> {
-        let present = self
-            .backend
-            .query(STASH_EXISTS_SQL, &[KEPT_QUANT_TABLE.into()])
-            .await?;
-        if present.is_empty() {
+        if !self.stash_exists().await? {
             return Ok(0);
         }
         let cursor = log_cursor::read(&self.backend)
@@ -140,6 +170,16 @@ impl<B: Backend> Graph<B> {
                 return Ok(0);
             }
         };
+        if restore {
+            if let Some(stored) = self.mismatched_width().await? {
+                tracing::warn!(
+                    stored,
+                    configured = self.dims,
+                    "kept vectors stay stashed, their width is not embedding_dims"
+                );
+                return Ok(0);
+            }
+        }
         let mut tx = self.backend.begin().await?;
         let settled = async {
             let mut restored = 0;

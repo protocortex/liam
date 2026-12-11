@@ -1635,6 +1635,64 @@ async fn keep_refuses_a_width_that_differs_from_the_stored_vectors_and_changes_n
     assert_eq!(stash_tables(&after).await, Vec::<String>::new());
 }
 
+/// The store over the interrupted rebuild's database, configured narrower than
+/// the vectors its stash holds.
+async fn narrow_over_stash(env: &Env) -> (DefaultGraph, SharedLog) {
+    let log = env.log(ONE_SEGMENT);
+    let narrow = Graph::<DefaultBackend>::open_with_clock(
+        &env.db("live.db"),
+        GraphConfig::new(NARROWER_DIMS),
+        Arc::new(FixedClock::new(Millis(1000))),
+    )
+    .await
+    .unwrap()
+    .with_log(Arc::clone(&log))
+    .await
+    .unwrap();
+    (narrow, log)
+}
+
+#[tokio::test]
+async fn keep_refuses_a_width_that_differs_from_the_stash_an_interrupted_rebuild_left() {
+    // Arrange
+    let env = Env::new();
+    interrupted_keep_rebuild(&env).await;
+    let (narrow, log) = narrow_over_stash(&env).await;
+    let before = full_state(&narrow).await;
+    let stashed = vector_rows(&narrow).await;
+
+    // Act
+    let error = narrow
+        .rebuild_from_log_with(log, RebuildMode::Replace, RebuildVectors::Keep)
+        .await
+        .err()
+        .expect("the rebuild refuses");
+
+    // Assert
+    assert!(error.to_string().contains("embedding_dims"), "{error}");
+    let after = inspect(&env, "live.db").await;
+    assert_eq!(full_state(&after).await, before);
+    assert_eq!(vector_rows(&after).await, stashed);
+    assert_eq!(stash_tables(&after).await, STASH_TABLES);
+    assert_eq!(count(&after, "rebuild_kept_vectors").await, 3);
+}
+
+#[tokio::test]
+async fn catch_up_leaves_a_stash_of_another_width_in_place_and_restores_nothing() {
+    // Arrange
+    let env = Env::new();
+    interrupted_keep_rebuild(&env).await;
+    let (narrow, _) = narrow_over_stash(&env).await;
+
+    // Act
+    narrow.catch_up().await.unwrap();
+
+    // Assert
+    assert_eq!(stash_tables(&narrow).await, STASH_TABLES);
+    assert_eq!(count(&narrow, "rebuild_kept_vectors").await, 3);
+    assert_eq!(count(&narrow, "node_vectors").await, 0);
+}
+
 #[tokio::test]
 async fn catch_up_over_an_empty_log_drops_a_stash_and_restores_nothing() {
     // Arrange
