@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER};
+use crate::models::{unknown_provider, LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER, PROVIDERS};
 
 /// The warning for a `device` key left in an old config.
 const REMOVED_DEVICE_WARNING: &str =
@@ -80,7 +80,7 @@ pub struct EmbedderConfig {
 impl Default for EmbedderConfig {
     fn default() -> Self {
         Self {
-            provider: "mock".into(),
+            provider: MOCK_PROVIDER.into(),
             profile: None,
             model: liam_model::EMBEDDER_MODEL_ID.into(),
             cache_dir: "~/.liam/models".into(),
@@ -126,10 +126,8 @@ impl EmbedderConfig {
             None => {}
         }
         anyhow::ensure!(
-            [NONE_PROVIDER, LOCAL_PROVIDER, MOCK_PROVIDER].contains(&self.provider.as_str()),
-            "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}, \
-             {NONE_PROVIDER:?}",
-            self.provider
+            PROVIDERS.contains(&self.provider.as_str()),
+            unknown_provider(&self.provider)
         );
         Ok(())
     }

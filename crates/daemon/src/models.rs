@@ -173,6 +173,17 @@ pub const MOCK_PROVIDER: &str = "mock";
 /// The provider value that loads no embedding model.
 pub const NONE_PROVIDER: &str = "none";
 
+/// Every accepted `embedder.provider` value.
+pub const PROVIDERS: [&str; 3] = [LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER];
+
+/// The error for an `embedder.provider` that is not in [`PROVIDERS`].
+pub fn unknown_provider(provider: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "embedder.provider = {provider:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}, \
+         {NONE_PROVIDER:?}"
+    )
+}
+
 /// Choose the embedder from config. `mock` is for tests and dev; the `local`
 /// provider loads the arctic ONNX model in-process. Any other name is an error,
 /// so a typo cannot quietly select the mock.
@@ -197,11 +208,7 @@ pub fn build_embedder_for(
             config.embedding_dims,
         )));
     }
-    anyhow::bail!(
-        "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}, \
-         {NONE_PROVIDER:?}",
-        config.embedder.provider
-    )
+    Err(unknown_provider(&config.embedder.provider))
 }
 
 fn build_local_embedder(
@@ -258,11 +265,7 @@ pub fn embedder_start(
     if config.embedder.provider == NONE_PROVIDER {
         return Ok(EmbedderStart::Absent);
     }
-    anyhow::bail!(
-        "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}, \
-         {NONE_PROVIDER:?}",
-        config.embedder.provider
-    )
+    Err(unknown_provider(&config.embedder.provider))
 }
 
 /// Whether the pinned arctic files are in the configured cache.
