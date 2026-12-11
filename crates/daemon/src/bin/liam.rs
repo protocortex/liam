@@ -663,6 +663,7 @@ fn try_consolidate(
         print_status(&database, &mut std::io::stdout())?;
         return Ok(None);
     }
+    models::ensure_provider_available(config)?;
     let embedder = models::build_embedder(config)?;
     let runtime = tokio::runtime::Runtime::new()?;
     let outcome = runtime.block_on(run_offline(
@@ -813,6 +814,8 @@ async fn try_rebuild(
          LIAM_CONFIG",
         config_path.display()
     );
+    // Before the lock file or any directory is created.
+    models::ensure_provider_available(config)?;
     let database = rebuild_database(args, config)?;
     let log_dir = rebuild_log_dir(args, config, &database)?;
     anyhow::ensure!(

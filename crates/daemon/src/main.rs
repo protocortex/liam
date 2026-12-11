@@ -262,6 +262,8 @@ async fn serve_with_store(mode: cli::Mode, config: Config) -> anyhow::Result<()>
 /// `serve_with_store` that stops when `shutdown`'s token is cancelled, which a
 /// signal or a poisoned event log does.
 async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> anyhow::Result<()> {
+    // Before the first directory, lock or log is created.
+    liam_daemon::models::ensure_provider_available(&config)?;
     // Exclusive per-process lock, taken once, before the first store open.
     // `spawn_gc` below shares this same `Graph`, so there is no second
     // connection to reason about; the lock is not retaken for it regardless.

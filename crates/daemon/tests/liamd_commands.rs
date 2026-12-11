@@ -508,6 +508,9 @@ fn a_client_behind_the_proxy_can_list_the_daemons_tools() {
     assert!(status.success(), "{status:?}");
 }
 
+// The built-in default provider is `local`, which a build without `onnx`
+// refuses before it gets as far as the log this test plants.
+#[cfg(feature = "onnx")]
 #[test]
 fn a_config_file_that_does_not_exist_is_said_to_mean_mock_models() {
     // Arrange

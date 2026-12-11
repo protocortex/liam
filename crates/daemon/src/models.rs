@@ -285,6 +285,16 @@ pub(crate) fn ensure_local_available() -> anyhow::Result<()> {
     local_backend::ensure_available()
 }
 
+/// Fails when `config` names the `local` provider and this build cannot run
+/// it. Callers run it before they create a directory, lock or log, so a build
+/// without the model leaves the store as it found it.
+pub fn ensure_provider_available(config: &Config) -> anyhow::Result<()> {
+    if config.embedder.provider == LOCAL_PROVIDER {
+        ensure_local_available()?;
+    }
+    Ok(())
+}
+
 pub(crate) fn local_cache_dir(config: &Config) -> anyhow::Result<String> {
     let home = std::env::var("HOME").unwrap_or_default();
     resolve_path_with_home("embedder.cache_dir", &config.embedder.cache_dir, &home)
