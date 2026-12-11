@@ -62,7 +62,16 @@ pub struct GraphConfig {
     /// Zero the pages a delete frees, so removed text does not stay in the file.
     /// It costs a write per freed page.
     pub secure_delete: bool,
+    /// How far a lineage's counted verdicts move the fused score of a hit an
+    /// arm ranked, as a share of one top rank (0..=1). Zero turns it off and
+    /// skips the read of the verdicts.
+    pub feedback_weight: f64,
 }
+
+/// The default for `GraphConfig::feedback_weight`. It is not the tiering
+/// utility's weight: that one prices a verdict against usage, this one against
+/// a rank.
+pub const DEFAULT_FEEDBACK_RANK_WEIGHT: f64 = 0.1;
 
 impl GraphConfig {
     pub fn new(embedding_dims: usize) -> Self {
@@ -76,7 +85,16 @@ impl GraphConfig {
             cold_oversample: 4,
             cold_probe_pool: 24,
             secure_delete: false,
+            feedback_weight: DEFAULT_FEEDBACK_RANK_WEIGHT,
         }
+    }
+    /// Sets the feedback weight, clamped to 0..=1; a non-finite value is
+    /// ignored so fused scores stay finite.
+    pub fn with_feedback_weight(mut self, weight: f64) -> Self {
+        if weight.is_finite() {
+            self.feedback_weight = weight.clamp(0.0, 1.0);
+        }
+        self
     }
     pub fn with_secure_delete(mut self, secure_delete: bool) -> Self {
         self.secure_delete = secure_delete;
@@ -911,6 +929,8 @@ pub struct ExplainedHit {
     /// can render a date instead of a factor.
     pub valid_from: Millis,
     pub expanded: bool,
+    /// What the lineage's counted verdicts added to `rrf`, which includes it.
+    pub feedback: f64,
 }
 
 /// A node that changed at or after a cursor, from `changes_since`.

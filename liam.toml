@@ -70,6 +70,10 @@ dissolve_grace_runs     = 3       # runs a summary whose cluster is gone waits f
 dissolve_overlap        = 0.5     # share of its items a stored summary must hold to replace it
 max_basis_ids_rendered  = 8       # event ids a provenance line lists before it counts the rest
 
+# How recorded verdicts move a hit's score in recall.
+[ranking]
+feedback_weight = 0.1   # share of a top rank a lineage's net verdicts add or take, 0 to 1; 0 turns it off
+
 # Moves items between the hot tier (vectors kept) and the cold tier (vectors
 # dropped, text, edges and a bit signature kept) by how useful they have been.
 # Off until enabled: it lowers multilingual recall, see docs/concepts/tiering.md.
