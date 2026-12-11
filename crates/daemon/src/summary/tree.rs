@@ -96,12 +96,18 @@ pub enum Features {
 }
 
 impl Features {
-    /// Cosine similarity, 0 between features of different kinds.
+    /// Cosine similarity, 0 between features of different kinds and negative
+    /// infinity when it is not a finite number, so it never beats a real score.
     pub fn similarity(&self, other: &Self) -> f32 {
-        match (self, other) {
+        let similarity = match (self, other) {
             (Self::Dense(a), Self::Dense(b)) => cosine(a, b),
             (Self::Words(a), Self::Words(b)) => lexical::cosine(a, b),
             _ => 0.0,
+        };
+        if similarity.is_finite() {
+            similarity
+        } else {
+            f32::NEG_INFINITY
         }
     }
 

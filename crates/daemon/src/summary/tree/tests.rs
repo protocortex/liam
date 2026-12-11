@@ -900,3 +900,19 @@ fn a_cluster_whose_summary_is_of_an_older_writer_is_regenerated_on_an_incrementa
         Some(stale.as_str())
     );
 }
+
+#[test]
+fn a_similarity_that_is_not_finite_is_negative_infinity_so_it_never_ranks() {
+    // Arrange
+    let broken = Features::Dense(vec![f32::NAN, 0.0, 0.0, 0.0]);
+    let sound = Features::Dense(axis(0));
+
+    // Act
+    let against_sound = broken.similarity(&sound);
+    let against_itself = broken.similarity(&broken);
+
+    // Assert
+    assert_eq!(against_sound, f32::NEG_INFINITY);
+    assert_eq!(against_itself, f32::NEG_INFINITY);
+    assert_eq!(sound.similarity(&sound), 1.0);
+}
