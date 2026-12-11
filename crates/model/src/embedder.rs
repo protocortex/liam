@@ -79,7 +79,7 @@ impl Embedder for MockEmbedder {
 /// Matryoshka-trained models are trained so a truncated prefix of the full
 /// vector is still a meaningful embedding, but the ONNX runtime always returns
 /// the model's full native width, so the cut is done here.
-#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
+#[cfg(any(feature = "onnx", test))]
 pub(crate) fn mrl_truncate(full: &[f32], dims: usize) -> Vec<f32> {
     if dims >= full.len() {
         return full.to_vec();
@@ -98,7 +98,7 @@ pub(crate) fn mrl_truncate(full: &[f32], dims: usize) -> Vec<f32> {
 /// (silently produces empty vectors, since `mrl_truncate` has nothing to
 /// truncate to and nothing to renormalize) or larger than the model's native
 /// width (Matryoshka only shrinks).
-#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
+#[cfg(any(feature = "onnx", test))]
 pub(crate) fn validate_dims(model_id: &str, dims: usize, native_dims: usize) -> Result<()> {
     if dims == 0 {
         return Err(crate::error::ModelError::Embed(format!(
