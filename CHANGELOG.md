@@ -8,6 +8,14 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Added
 
+- `embedder.provider = "none"` runs `liamd` with no embedding model. Recall uses full-text and graph signals. Writes, consolidation, rebuild and recovery all work without a model. See [Running LIAM](docs/getting-started/running.md#the-model-and-recall).
+- `embedder.profile` picks `model-free`, `hybrid` or `adaptive`. Under `adaptive` the model loads on the first recall or write and unloads after `embedder.idle_unload_secs` (default `300`) without a request, and the freed memory goes back to the system. See [Configuration](docs/reference/configuration.md).
+- `[ranking] feedback_weight` (default `0.1`) lets recorded verdicts move a recalled hit's score, with tiering off. `0` turns it off. See [Configuration](docs/reference/configuration.md).
+- Entity pages, near-duplicate links and promotion run without an embedder. Entity pages use stored vectors when every mention has one, and words otherwise.
+- `liam rebuild` under `provider = "none"` builds no embedder and keeps the stored vectors.
+- `liamd` logs a warning at start, and `liam doctor` prints one, when the store holds arctic vectors but `provider` is `none`. Recall is keyword-only until you set `provider = "local"`.
+- The `onnx` cargo feature, on by default, builds the in-process embedder behind `provider = "local"`. A build without it links no model runtime and refuses `provider = "local"` at start. See [Feature flags](docs/reference/feature-flags.md).
+- `liam setup --with-model` and `install.sh --with-model` download the arctic model and set `provider = "local"` in a new config. See [Install](docs/getting-started/install.md#the-embedding-model).
 - Four accepted architecture decision records: [ADR-0021](docs/adr/0021-model-free-by-default.md) (model-free by default), [ADR-0022](docs/adr/0022-installation-tenant-project-scope-and-producer-boundaries.md) (tenant, project, scope and producer boundaries), [ADR-0023](docs/adr/0023-source-revision-as-a-third-knowledge-dimension.md) (source revision as a third knowledge dimension) and [ADR-0024](docs/adr/0024-crate-layout-and-the-line-between-liam-the-sidecar-and-saas.md) (crate layout and the product line). ADR-0021 supersedes parts of ADR-0016, ADR-0019 and ADR-0020.
 - `scripts/baseline.sh` measures the retrieval baseline in one command: the deterministic recall, nDCG and
   store size, the real-embedder metrics, search latency, and the `liamd` cold start and idle memory. The
@@ -26,7 +34,7 @@ All notable changes to LIAM are recorded here. The format follows
 - Summaries are written again and are on by default (`summary.enabled = true`). Each one is the sentence of its
   cluster nearest the cluster's centroid, so no model writes them and none is called. See [Summaries](docs/concepts/summaries.md).
 - `liam setup` makes liam ready to use. It creates `~/.liam`, the config and the master key, downloads the arctic
-  model, installs and starts the launchd job, waits until the daemon answers, and adds the Claude Code plugin when
+  model (only with `--with-model` since the model-free default), installs and starts the launchd job, waits until the daemon answers, and adds the Claude Code plugin when
   `claude` is installed. It is safe to rerun and undoes what it created if a step fails. `liamd proxy` and the
   `liam` commands `stats`, `rebuild`, `consolidate` and `key` run a shorter setup automatically when liam is not set up. It creates the folder, config, key and launchd job only, fetches no model, installs no plugin, and runs only with the default config path. `liam setup` adds the model and the plugin, and manages `~/.liam/liam.toml` only.
   See [Install](docs/getting-started/install.md).
@@ -69,6 +77,9 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** LIAM is model-free by default. A new config sets `embedder.provider = "none"`, and so does a missing key or file. Arctic is opt-in through `provider = "local"` or a profile. `liam upgrade` writes `provider = "local"` into a config that names no provider when the store was built with arctic, so an upgrade keeps your embedder.
+- `liam setup` and `install.sh` download the arctic model only with `--with-model`, or when the config already sets `provider = "local"`. `--no-model` and `--skip-models` never download it.
+- Summaries embed their sentences, so they need the model loaded. Under `provider = "none"` no summary is written.
 - LIAM now stands for Layered Intelligence and Memory, the name the roadmap uses. Crate, binary and path
   names stay the same.
 - The Keychain item is now read, written and removed through `/usr/bin/security`, so neither `liamd` nor `liam`
@@ -246,6 +257,7 @@ All notable changes to LIAM are recorded here. The format follows
 - A store built with another embedder or width is refused at start, because the embedder is now arctic at 384
   dimensions (`embedding_dims`). Run `liam rebuild --database PATH` with `liamd` stopped.
 - The event schema is now version 7.
+- If you build from source or write your own `liam.toml`, add `provider = "local"` under `[embedder]` to keep arctic. A config that names no provider is now model-free.
 - Do not delete `<database>.embedder.json` to get past the refusal. The old vectors would stay
   mixed with the new ones.
 

@@ -9,10 +9,7 @@ cargo build --workspace
 cargo test  --workspace          # libSQL backend, in-memory
 ```
 
-The default build includes the in-process model stack (fastembed with the ONNX
-runtime) through the `onnx` feature. Build without it for a binary that links no
-model runtime; `embedder.provider = "local"` then fails at start with an error
-that names the feature, and `provider = "none"` works:
+The default build includes the in-process model stack (fastembed with the ONNX runtime) through the `onnx` feature. Build without it for a binary that links no model runtime. LIAM is model-free by default, so `provider = "none"` needs no model. `embedder.provider = "local"` then fails at start with an error that names the feature, and `provider = "none"` works:
 
 ```sh
 cargo build  --workspace --no-default-features

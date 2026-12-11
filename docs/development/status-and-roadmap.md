@@ -4,10 +4,7 @@
 
 ## Status
 
-LIAM is pre-1.0. The latest release is v0.2.0 (macOS on Apple Silicon); `main`
-carries more since. It re-extracts the memory core of the retired v0 (the
-archived `liam-archive` repo, a larger code-intelligence engine), rebuilt
-smaller with RRF fusion and a full bitemporal model.
+LIAM is pre-1.0. The latest release is v0.1.1 (macOS on Apple Silicon). v0.2.0 is not released yet. `main` carries more since. It re-extracts the memory core of the retired v0 (the archived `liam-archive` repo, a larger code-intelligence engine), rebuilt smaller with RRF fusion and a full bitemporal model.
 
 What is built:
 
@@ -20,7 +17,7 @@ What is built:
   tiering.
 - Deletion and log archive, with metrics and alerts, and a producer trust cap
   on usage.
-- Arctic as the only model. Extraction runs on rules, and each summary is the
+- Model-free by default, with arctic as the only, opt-in model. Extraction runs on rules, and each summary is the
   sentence nearest its cluster centroid, so no text is generated.
 
 What is checked: the workspace builds, `cargo test --workspace` is green, the

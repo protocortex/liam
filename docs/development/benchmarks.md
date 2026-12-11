@@ -30,8 +30,7 @@ building `target/release/liamd`. `BASELINE_IDLE_SECONDS` sets how long the idle
 step samples (default 60). `BASELINE_HOME` names an existing directory to use as
 `liamd`'s `HOME`; the script never deletes it.
 
-A full run builds in release mode and downloads the arctic model (about 330 MB)
-into the temporary cache. Expect several minutes.
+A full run builds in release mode and downloads the arctic model (about 330 MB) into the temporary cache, because it measures the opt-in embedder. Expect several minutes.
 
 ## What it measures
 

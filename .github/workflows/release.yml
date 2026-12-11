@@ -160,8 +160,8 @@ jobs:
           done
 
       # "netinstall" in the Packaging sense of docs/getting-started/install.md: binaries and
-      # docs, with the weights fetched by `liam setup`, or by liamd on first
-      # start, rather than shipped here. That is why
+      # docs, with the weights fetched only on opt-in (`liam setup --with-model`,
+      # or liamd with provider local), rather than shipped here. That is why
       # this artifact stays a few megabytes.
       #
       # The companion "bundle" artifact (weights included) is not produced

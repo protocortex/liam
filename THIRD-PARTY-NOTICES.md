@@ -37,9 +37,7 @@ its rustls backend. The crates this brings in, with their licenses:
 
 ## Components fetched at install
 
-This is not part of the release tarball and is not linked into LIAM. It is
-downloaded by `liam setup`, or by liamd on first start,
-and each file is checked first.
+This is not part of the release tarball and is not linked into LIAM. It is downloaded only when you opt in, by `liam setup --with-model` or by liamd when `embedder.provider` is `local`, and each file is checked first.
 
 - **snowflake-arctic-embed-m-v2.0, int8 ONNX** (Snowflake/snowflake-arctic-embed-m-v2.0):
   Apache-2.0, the embedding model weights. They are fetched when `embedder.provider`

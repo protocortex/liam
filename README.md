@@ -15,7 +15,7 @@ can ask what you believed last Tuesday. See [Why LIAM](docs/concepts/why.md).
 - Version history on write: a memory with the same `subject` supersedes the old one, which stays readable.
 - Labelled provenance: recorded, extracted or inferred, with the events behind it.
 - An encrypted event log that the database rebuilds from.
-- Local embeddings: the model runs on your machine, and the store core is model-free.
+- Model-free by default: search, writes, consolidation and recovery need no model. Opt in to local arctic embeddings for vector search.
 
 ## Quickstart
 
@@ -35,8 +35,7 @@ brew install protocortex/tap/liam
 liam setup
 ```
 
-`liam setup` prepares `~/.liam`, the config and the encryption key, downloads
-the embedding model and starts a background job. It is safe to run again.
+`liam setup` prepares `~/.liam`, the config and the encryption key and starts a background job. It downloads no model. LIAM is model-free by default. Run `liam setup --with-model` to opt in to the arctic embedding model for vector search. It is safe to run again.
 
 Then connect your agent. In Claude Code, add the marketplace and install the plugin:
 
@@ -74,8 +73,7 @@ The full index is in [docs/README.md](docs/README.md).
 
 ## Status
 
-LIAM is pre-1.0. The latest release is v0.2.0 (macOS on Apple Silicon); `main`
-carries more since. See [Status and roadmap](docs/development/status-and-roadmap.md).
+LIAM is pre-1.0. The latest release is v0.1.1 (macOS on Apple Silicon). v0.2.0 is not released yet. `main` carries more since. See [Status and roadmap](docs/development/status-and-roadmap.md).
 
 ## License
 

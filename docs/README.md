@@ -19,7 +19,7 @@ below.
 | Page | What it covers |
 |---|---|
 | [Install](getting-started/install.md) | Install with Homebrew, and the netinstall tarball that `install.sh` unpacks. |
-| [Running LIAM](getting-started/running.md) | The three `liamd` modes, one daemon for many agents, the socket, and a real embedder. |
+| [Running LIAM](getting-started/running.md) | The three `liamd` modes, one daemon for many agents, the socket, and the opt-in arctic embedder. |
 
 ## Reference
 
