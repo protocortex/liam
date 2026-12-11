@@ -39,6 +39,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use liam_daemon::consolidation::shared_store::SharedStore;
+use liam_daemon::models::EmbedderMode;
 #[cfg(test)]
 use liam_model::Embedder;
 use liam_model::TextKind;
@@ -1186,6 +1187,9 @@ impl MemoryServer {
     pub(crate) async fn embed_query(&self, text: &str) -> liam_model::Result<Vec<f32>> {
         match self.embedder.get() {
             Some(embedder) => embedder.embed(text, TextKind::Query).await,
+            None if self.embedder.mode() == EmbedderMode::Absent => {
+                Err(liam_model::ModelError::Absent)
+            }
             None => Err(liam_model::ModelError::Embed(
                 "the embedder is not loaded yet".to_string(),
             )),
@@ -1217,6 +1221,13 @@ impl MemoryServer {
         self.stage_end(Stage::Embed, started);
         match embedded {
             Ok(vector) => (Some(vector), None),
+            Err(liam_model::ModelError::Absent) => {
+                tracing::debug!(
+                    tool,
+                    "no embedder is configured, searching without a vector"
+                );
+                (None, None)
+            }
             Err(e) => {
                 tracing::warn!(tool, error = %e, "embed failed, searching without a vector");
                 (None, Some(Degraded::EmbedFailed))
