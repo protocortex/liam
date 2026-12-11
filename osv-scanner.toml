@@ -8,7 +8,8 @@
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0436"
 reason = """
-`paste` is unmaintained. This is an unmaintained advisory, not a known
+`paste` is unmaintained. It applies to the `onnx` build only: a build without
+that feature does not link it. This is an unmaintained advisory, not a known
 vulnerability: the scanner itself reports no fixed version, so there is nothing
 to upgrade to. It reaches this project only transitively, through fastembed
 and its tokenizers crate, and nothing here calls it directly. Drop this entry

@@ -9,8 +9,23 @@ cargo build --workspace
 cargo test  --workspace          # libSQL backend, in-memory
 ```
 
-Every build includes the in-process model stack (fastembed with the ONNX
-runtime). Tests use the mock embedder (`provider = "mock"`), so they
+The default build includes the in-process model stack (fastembed with the ONNX
+runtime) through the `onnx` feature. Build without it for a binary that links no
+model runtime; `embedder.provider = "local"` then fails at start with an error
+that names the feature, and `provider = "none"` works:
+
+```sh
+cargo build  --workspace --no-default-features
+cargo test   --workspace --no-default-features
+cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+cargo tree -p liam-daemon --no-default-features -e normal,build --prefix none
+```
+
+CI runs both builds, and fails if that tree lists `fastembed`, `ort`, `ort-sys`
+or `hf-hub`. Coverage is measured on the default build only. Every change must
+pass both builds, so keep a `cfg` on the `onnx` feature inside
+`crates/daemon/src/models/local_backend.rs` or on a test, and test the model
+stack behind `#[cfg(feature = "onnx")]`. Tests use the mock embedder (`provider = "mock"`), so they
 download no model. The tests that load real
 models are `#[ignore]`d and run only when you ask for them.
 

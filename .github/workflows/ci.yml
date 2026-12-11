@@ -122,6 +122,9 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # The build without the `onnx` feature, which links no model runtime.
+      - name: Clippy without the onnx feature
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
 
   # Linux only. The macOS half of this matrix moved into the `macos` job below,
   # so the workspace compiles once per platform instead of three times on the
@@ -130,7 +133,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Raised from 20 for the second build, which compiles the workspace again
+    # without the `onnx` feature.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -141,6 +146,19 @@ jobs:
           save-if: ${{ env.CACHE_SAVE_IF }}
       - name: Test
         run: cargo test --workspace
+      - name: Test without the onnx feature
+        run: cargo test --workspace --no-default-features
+      # The model-free build must not link the model runtime or the hub client,
+      # even through a dependency that stops being optional by accident.
+      - name: Model runtime stays out of the build without the onnx feature
+        run: |
+          set -euo pipefail
+          tree=$(cargo tree -p liam-daemon --no-default-features -e normal,build --prefix none)
+          printf '%s\n' "$tree" | grep -q '^liam-daemon '
+          if printf '%s\n' "$tree" | grep -E '^(fastembed|ort|ort-sys|hf-hub) '; then
+            echo "the build without the onnx feature links the model runtime" >&2
+            exit 1
+          fi
       # An ignored test runs only when a workflow names it. This turns a new
       # one that no workflow names into a failure instead of silence.
       - name: Wired-tests check matches whole names
@@ -165,6 +183,9 @@ jobs:
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:
           tool: cargo-deny
+      # It checks the default features, which include `onnx`, so the model
+      # stack that only the `onnx` build links (fastembed, ort, hf-hub) is
+      # covered, and so are the ignores in deny.toml that name it.
       # cargo-deny reads Cargo metadata only, so it cannot see the native
       # libraries a dependency links. That blind spot is covered by the manual
       # review note in deny.toml, not by this job.
