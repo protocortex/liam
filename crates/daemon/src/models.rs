@@ -216,6 +216,13 @@ fn build_local_embedder(
     )?))
 }
 
+/// The embedder the store embeds replayed nodes with: none under the `none`
+/// provider, so the store counts those nodes as pending instead of failing
+/// to embed each one.
+pub fn store_embedder(config: &Config, embedder: Arc<dyn Embedder>) -> Option<Arc<dyn Embedder>> {
+    (config.embedder.provider != NONE_PROVIDER).then_some(embedder)
+}
+
 /// Whether the embedder can be built now or must be fetched first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbedderStart {
@@ -635,6 +642,22 @@ mod tests {
 
         // Assert
         assert!(error.to_string().contains("embedding_dims"), "{error}");
+    }
+
+    #[test]
+    fn the_store_gets_an_embedder_unless_the_provider_is_none() {
+        // Arrange
+        let mock = config_with_provider(MOCK_PROVIDER, "/nowhere");
+        let none = config_with_provider(NONE_PROVIDER, "/nowhere");
+        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder::new(mock.embedding_dims));
+
+        // Act
+        let under_mock = store_embedder(&mock, embedder.clone());
+        let under_none = store_embedder(&none, embedder);
+
+        // Assert
+        assert!(under_mock.is_some());
+        assert!(under_none.is_none());
     }
 
     #[test]

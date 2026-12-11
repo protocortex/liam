@@ -60,9 +60,15 @@ impl Setup {
         let pending =
             embedder_fingerprint::verify_configured(&self.database(), &self.config).unwrap();
         let store = open_database(&self.config, &self.database()).await.unwrap();
-        let store = open_store_on_log(store, &self.database(), &log_dir, log, self.embedder())
-            .await
-            .unwrap();
+        let store = open_store_on_log(
+            store,
+            &self.database(),
+            &log_dir,
+            log,
+            Some(self.embedder()),
+        )
+        .await
+        .unwrap();
         if let Some(pending) = pending {
             pending.commit().unwrap();
         }

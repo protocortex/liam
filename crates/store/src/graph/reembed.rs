@@ -68,7 +68,7 @@ impl<B: Backend> Graph<B> {
         let Some(embedder) = &self.embedder else {
             report.pending = missing.len() + summaries.len();
             if report.pending > 0 {
-                tracing::warn!(
+                tracing::info!(
                     pending = report.pending,
                     "nodes or summaries have no vector and no embedder is configured"
                 );

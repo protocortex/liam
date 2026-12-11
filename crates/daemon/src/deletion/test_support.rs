@@ -40,7 +40,7 @@ pub async fn sealed_subjects_with(dir: &Path, adjust: impl FnOnce(&mut Config)) 
         &config,
         &database_in(dir),
         &log_dir_in(dir),
-        embedder(),
+        Some(embedder()),
         &Shutdown::default(),
     )
     .await

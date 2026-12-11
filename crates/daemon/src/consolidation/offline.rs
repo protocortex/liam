@@ -61,7 +61,14 @@ pub async fn run_offline(
     let keys = event_log::open_key_registry(&log_dir, &config.encryption)?;
     let log = event_log::shared_log(writer, &log_dir, config.log.bloom()?, None, keys)?;
     let store = open_database(config, database).await?;
-    let store = open_store_on_log(store, database, &log_dir, log.clone(), embedder.clone()).await?;
+    let store = open_store_on_log(
+        store,
+        database,
+        &log_dir,
+        log.clone(),
+        models::store_embedder(config, embedder.clone()),
+    )
+    .await?;
     if let Some(fingerprint) = fingerprint {
         fingerprint.commit()?;
     }
@@ -77,7 +84,7 @@ pub async fn run_offline(
             database_path: database.to_path_buf(),
             log_dir,
             log,
-            embedder,
+            embedder: models::store_embedder(config, embedder),
         }),
         probes: Arc::new(StoreProbes),
     };

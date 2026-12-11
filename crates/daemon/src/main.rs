@@ -54,7 +54,8 @@ use liam_daemon::consolidation::maintenance::standard_steps;
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::models::{
     arctic_files_cached, build_embedder, embedder_start, resolve_config_path, resolve_log_dir,
-    resolve_snapshot_dir, ArcticLoader, EmbedderSlot, EmbedderStart, SlotEmbedder, TokioSleeper,
+    resolve_snapshot_dir, store_embedder, ArcticLoader, EmbedderSlot, EmbedderStart, SlotEmbedder,
+    TokioSleeper,
 };
 use liam_daemon::{embedder_fingerprint, state_dir, storelock, telemetry};
 use liam_log::compactor::CompactorTask;
@@ -293,22 +294,26 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     if let Some(warning) = config.missing_config_warning() {
         tracing::warn!("{warning}");
     }
-    let mut slot = Arc::new(EmbedderSlot::empty());
-    let fetch = match embedder_start(&config, arctic_files_cached)? {
-        EmbedderStart::Ready => {
-            slot.set(build_embedder(&config)?);
-            None
-        }
+    let (slot, fetch) = match embedder_start(&config, arctic_files_cached)? {
+        EmbedderStart::Ready => (
+            Arc::new(EmbedderSlot::filled(build_embedder(&config)?)),
+            None,
+        ),
         EmbedderStart::Absent => {
-            tracing::info!("embedder.provider is none, no embedding model is loaded");
-            slot = Arc::new(EmbedderSlot::absent());
-            None
+            tracing::info!(
+                "the model-free profile is active: embedder.provider is none, so no \
+                 embedding model is loaded or downloaded"
+            );
+            (Arc::new(EmbedderSlot::absent()), None)
         }
         EmbedderStart::Deferred => {
             tracing::info!(
                 "the arctic model is downloading and recall runs keyword-only until it finishes"
             );
-            Some(Arc::new(ArcticLoader::from_config(&config)?))
+            (
+                Arc::new(EmbedderSlot::empty()),
+                Some(Arc::new(ArcticLoader::from_config(&config)?)),
+            )
         }
     };
     // Replay and the consolidation job go through the slot, so they degrade
@@ -324,7 +329,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         &config,
         &database_path,
         &log_dir,
-        embedder.clone(),
+        store_embedder(&config, embedder.clone()),
         &shutdown,
     )
     .await?;

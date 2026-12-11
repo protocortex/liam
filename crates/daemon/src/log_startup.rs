@@ -37,7 +37,7 @@ pub async fn open_store_with_log(
     config: &Config,
     database_path: &Path,
     log_dir: &Path,
-    embedder: Arc<dyn Embedder>,
+    embedder: Option<Arc<dyn Embedder>>,
     shutdown: &Shutdown,
 ) -> anyhow::Result<StartedStore> {
     tracing::info!(log_dir = %log_dir.display(), "opening the event log");
@@ -195,7 +195,7 @@ pub(crate) mod test_support {
 
     pub(crate) const DIMS: usize = 8;
 
-    const WAL: WalConfig = WalConfig {
+    pub(crate) const WAL: WalConfig = WalConfig {
         segment_max_bytes: 1 << 20,
         rotate_interval_secs: 3600,
     };
@@ -495,7 +495,7 @@ mod tests {
             config,
             &database_in(dir),
             &log_dir_in(dir),
-            embedder(),
+            Some(embedder()),
             &Shutdown::default(),
         )
         .await
@@ -850,7 +850,7 @@ mod tests {
             &config_in(dir.path()),
             &database_in(dir.path()),
             &other_log,
-            embedder(),
+            Some(embedder()),
             &Shutdown::default(),
         )
         .await
@@ -879,7 +879,7 @@ mod tests {
             &config_in(dir.path()),
             &database_in(dir.path()),
             &blocker.join("events"),
-            embedder(),
+            Some(embedder()),
             &Shutdown::default(),
         )
         .await;
@@ -943,7 +943,7 @@ mod tests {
             &config_in(dir.path()),
             &database_in(dir.path()),
             &typo,
-            embedder(),
+            Some(embedder()),
             &Shutdown::default(),
         )
         .await;
@@ -968,7 +968,7 @@ mod tests {
             &config_in(dir.path()),
             &other,
             &log_dir_in(dir.path()),
-            embedder(),
+            Some(embedder()),
             &Shutdown::default(),
         )
         .await;
@@ -1037,7 +1037,7 @@ mod tests {
             &database_in(dir.path()),
             &log_dir_in(dir.path()),
             log,
-            embedder(),
+            Some(embedder()),
         )
         .await;
 
@@ -1062,8 +1062,14 @@ mod tests {
             .unwrap();
 
         // Act
-        let result =
-            open_store_on_log(store, &database_in(dir.path()), &log_dir, log, embedder()).await;
+        let result = open_store_on_log(
+            store,
+            &database_in(dir.path()),
+            &log_dir,
+            log,
+            Some(embedder()),
+        )
+        .await;
 
         // Assert
         let message = error_text(result);
@@ -1117,7 +1123,7 @@ mod tests {
             &config_in(dir.path()),
             &database_in(dir.path()),
             &log_dir_in(dir.path()),
-            empty,
+            Some(empty),
             &Shutdown::default(),
         )
         .await
@@ -1127,6 +1133,49 @@ mod tests {
         assert!(has_node(&started.store, "late-node").await);
         let left = started.store.reembed_missing().await.unwrap();
         assert_eq!(left.failed, 1);
+    }
+
+    #[tokio::test]
+    async fn startup_without_an_embedder_replays_nodes_and_leaves_them_pending() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        drop(start(dir.path()).await.expect("first start"));
+        append_unapplied_node(&log_dir_in(dir.path()), "late-node", "from a crash");
+        let store = open_database(&config_in(dir.path()), &database_in(dir.path()))
+            .await
+            .unwrap();
+        let log = event_log::shared_log(
+            event_log::open_writer(
+                &log_dir_in(dir.path()),
+                crate::log_startup::test_support::WAL,
+            )
+            .unwrap(),
+            &log_dir_in(dir.path()),
+            liam_log::dedup::BloomConfig::default(),
+            None,
+            event_log::open_key_registry(
+                &log_dir_in(dir.path()),
+                &config_in(dir.path()).encryption,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Act
+        let store = open_store_on_log(
+            store,
+            &database_in(dir.path()),
+            &log_dir_in(dir.path()),
+            log,
+            None,
+        )
+        .await
+        .expect("a store with no embedder must open");
+
+        // Assert
+        assert!(has_node(&store, "late-node").await);
+        let left = store.reembed_missing().await.unwrap();
+        assert_eq!((left.pending, left.failed), (1, 0));
     }
 
     #[tokio::test]
@@ -1157,7 +1206,7 @@ mod tests {
             &config_in(dir.path()),
             &database_in(dir.path()),
             &log_dir_in(dir.path()),
-            Arc::new(FailingEmbedder),
+            Some(Arc::new(FailingEmbedder)),
             &Shutdown::default(),
         )
         .await;
@@ -1423,9 +1472,15 @@ mod tests {
         let store = open_database(&config_in(dir.path()), &database_in(dir.path()))
             .await
             .unwrap();
-        let store = open_store_on_log(store, &database_in(dir.path()), &log_dir, log, embedder())
-            .await
-            .unwrap();
+        let store = open_store_on_log(
+            store,
+            &database_in(dir.path()),
+            &log_dir,
+            log,
+            Some(embedder()),
+        )
+        .await
+        .unwrap();
         poisoned.store(true, Ordering::SeqCst);
         capture();
 

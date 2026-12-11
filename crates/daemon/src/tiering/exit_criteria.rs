@@ -525,7 +525,7 @@ async fn file_store(database: &Path, clock: Arc<FixedClock>, log: SharedLog) -> 
         database,
         &log_dir,
         log,
-        Arc::new(MockEmbedder::new(DIMS)),
+        Some(Arc::new(MockEmbedder::new(DIMS))),
     )
     .await
     .unwrap()

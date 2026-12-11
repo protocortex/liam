@@ -153,7 +153,7 @@ mod tests {
             config,
             &database_in(dir),
             &log_dir_in(dir),
-            embedder(),
+            Some(embedder()),
             &Shutdown::default(),
         )
         .await
