@@ -464,7 +464,7 @@ fn each_failing_step_undoes_what_earlier_steps_created_in_reverse_order() {
             let home = tempfile::tempdir().unwrap();
             let liam = home.path().join(".liam");
             let config = liam.join("liam.toml");
-            let original = "# mine\n[gc]\n";
+            let original = "# mine\n[embedder]\nprovider = \"local\"\n";
             let mut fakes = Fakes::default();
             match failing {
                 Step::Folder => std::fs::write(&liam, "in the way").unwrap(),
@@ -1373,7 +1373,7 @@ fn a_config_that_cannot_be_rewritten_removes_the_key_made_for_it() {
     // Arrange
     let home = tempfile::tempdir().unwrap();
     let fakes = Fakes::default();
-    let config = write_config(home.path(), "[gc]\n");
+    let config = write_config(home.path(), "[embedder]\nprovider = \"local\"\n");
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o444)).unwrap();
 
     // Act
@@ -1396,7 +1396,7 @@ fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
     let mut fakes = Fakes::default();
     let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
     seed_registry(home.path(), &keychain);
-    let config = write_config(home.path(), "[gc]\n");
+    let config = write_config(home.path(), "[embedder]\nprovider = \"local\"\n");
     fakes.readiness.fail = true;
 
     // Act
@@ -1408,7 +1408,10 @@ fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
         error.rolled_back,
         [Step::JobInstall, Step::Receipt, Step::Key]
     );
-    assert_eq!(std::fs::read_to_string(config).unwrap(), "[gc]\n");
+    assert_eq!(
+        std::fs::read_to_string(config).unwrap(),
+        "[embedder]\nprovider = \"local\"\n"
+    );
 }
 
 #[test]
@@ -1547,6 +1550,87 @@ fn a_rollback_that_cannot_remove_a_file_says_so_and_goes_on() {
     assert_eq!(error.rolled_back, [Step::Key]);
     assert!(
         output(&fakes).contains("could not undo the config step, remove it by hand"),
+        "{}",
+        output(&fakes)
+    );
+}
+
+/// A store under `home` whose record says it was built with the local embedder.
+fn write_local_store(home: &Path) {
+    let database = home.join(".liam/data/liam.db");
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+    std::fs::write(&database, b"existing rows").unwrap();
+    let fingerprint = crate::embedder_fingerprint::EmbedderFingerprint {
+        provider: LOCAL_PROVIDER.to_string(),
+        ..crate::embedder_fingerprint::EmbedderFingerprint::from_config(
+            &Config::with_mock_embedder(),
+        )
+    };
+    crate::embedder_fingerprint::record(&database, &fingerprint).unwrap();
+}
+
+#[test]
+fn a_config_without_a_provider_over_a_local_store_is_pinned_so_the_default_fetches_nothing_new() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    write_existing_config(home.path(), "[gc]\n");
+    write_local_store(home.path());
+    let fakes = Fakes::default();
+    fakes.model_cached.store(true, Ordering::SeqCst);
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::IfConfigured)).unwrap();
+
+    // Assert
+    assert_eq!(provider_of(home.path()), LOCAL_PROVIDER);
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_config_without_a_provider_over_a_store_with_no_vectors_stays_model_free() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    write_existing_config(home.path(), "[gc]\n");
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::IfConfigured)).unwrap();
+
+    // Assert
+    assert_eq!(provider_of(home.path()), "none");
+}
+
+#[test]
+fn asking_for_the_model_on_a_config_without_a_provider_selects_local() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    write_existing_config(home.path(), "[gc]\n");
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::Fetch)).unwrap();
+
+    // Assert
+    assert_eq!(provider_of(home.path()), LOCAL_PROVIDER);
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn asking_for_the_model_on_a_config_that_says_none_keeps_it_and_says_so() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let embedder = "[embedder]\nprovider = \"none\"\n";
+    write_existing_config(home.path(), embedder);
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::Fetch)).unwrap();
+
+    // Assert
+    let text = std::fs::read_to_string(home.path().join(".liam/liam.toml")).unwrap();
+    assert!(text.starts_with(embedder), "{text}");
+    assert!(
+        output(&fakes).contains("still selects"),
         "{}",
         output(&fakes)
     );

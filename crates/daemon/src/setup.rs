@@ -28,6 +28,9 @@ use crate::models::{resolve_path_with_home, EmbedderLoader, LOCAL_PROVIDER};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::launchd::{CommandRunner, Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
+use crate::upgrade::config_pin::{
+    names_embedder_choice, pin_local_provider, with_pin, write_atomically,
+};
 use crate::upgrade::{InterruptedUpgrade, SystemRecovery};
 
 const KEY_FILE: &str = "liam.key";
@@ -568,11 +571,67 @@ impl<'a> Run<'a> {
     fn config(&mut self) -> anyhow::Result<()> {
         let path = self.config_path();
         if path.exists() {
-            return Ok(());
+            return self.keep_existing_config(&path);
         }
         std::fs::write(&path, self.new_config_text())
             .with_context(|| format!("could not write {}", path.display()))?;
         self.record(Step::Config, Box::new(move || remove_file(&path)));
+        Ok(())
+    }
+
+    /// An existing config keeps its embedder choice across the change of the
+    /// default: a store of arctic vectors pins local, and asking for the model
+    /// on a config that names no embedder selects it. The pin stays on a
+    /// rollback, because it only says what the store was built with.
+    fn keep_existing_config(&mut self, path: &Path) -> anyhow::Result<()> {
+        let original = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        if self.options.model == ModelChoice::Fetch {
+            self.select_local_for_fetch(path, &original)?;
+        } else {
+            let home = self
+                .env
+                .home
+                .to_str()
+                .context("the home path is not UTF-8")?;
+            let value = toml::from_str(&original)
+                .with_context(|| format!("could not parse {}", path.display()))?;
+            let config = Config::from_value(value, home)
+                .with_context(|| format!("could not load {}", path.display()))?;
+            let database = resolve_path_with_home("database_path", &config.database_path, home)?;
+            pin_local_provider(path, Path::new(&database))?;
+        }
+        Ok(())
+    }
+
+    /// Pins local when the config names no embedder; says so when it names one
+    /// that is not local, because the model is then fetched but unused.
+    fn select_local_for_fetch(&self, path: &Path, text: &str) -> anyhow::Result<()> {
+        let value: toml::Value =
+            toml::from_str(text).with_context(|| format!("could not parse {}", path.display()))?;
+        if !names_embedder_choice(&value) {
+            let pinned = with_pin(text);
+            if toml::from_str::<toml::Value>(&pinned).is_ok() {
+                return write_atomically(path, &pinned);
+            }
+        }
+        let home = self
+            .env
+            .home
+            .to_str()
+            .context("the home path is not UTF-8")?;
+        let selects_local = Config::from_value(value, home)
+            .with_context(|| format!("could not load {}", path.display()))?
+            .embedder
+            .provider
+            == LOCAL_PROVIDER;
+        if !selects_local {
+            self.say(&format!(
+                "The arctic embedder will be fetched, but {} still selects no model: set \
+                 provider = \"local\" under [embedder] to use it.",
+                path.display()
+            ));
+        }
         Ok(())
     }
 

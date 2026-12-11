@@ -3,7 +3,7 @@
 //! none of them for real: the store lock, free disk space and the prompt. The
 //! daemon is stopped and started through `ServiceManager`.
 
-mod config_pin;
+pub(crate) mod config_pin;
 pub mod release;
 pub mod swap;
 mod system;
@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 
-use crate::config::LIAM_DIR;
+use crate::config::{DEFAULT_CONFIG, LIAM_DIR};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::ServiceManager;
 use crate::setup::{Readiness, SetupLock, READY_TIMEOUT, SOCKET_FILE};
+use config_pin::pin_local_provider;
 use release::{ReleaseSource, Staged};
 use swap::Leftovers;
 
@@ -208,6 +209,12 @@ fn upgrade_script(
     tracing::info!("upgrade step: look up the latest version");
     let latest = env.releases.latest_version()?;
     if !release::is_newer(&latest, env.version)? {
+        // Re-running install.sh swaps in a new binary and runs `liam setup`, so
+        // an install that reads as current can still need its provider pinned.
+        pin_local_provider(
+            &env.home.join(LIAM_DIR).join(DEFAULT_CONFIG),
+            &env.store.database_path()?,
+        )?;
         say(env, &format!("liam is up to date ({})", env.version));
         return Ok(Outcome::UpToDate {
             version: env.version.to_owned(),
