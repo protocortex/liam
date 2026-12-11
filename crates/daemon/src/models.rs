@@ -349,6 +349,19 @@ impl EmbedderSlot {
         }
     }
 
+    /// The embedder, or why there is none: `Absent` under the `none` provider,
+    /// an embed error while the model is still loading. One lock read, so the
+    /// reason always matches the state the caller saw.
+    pub fn require(&self) -> Result<Arc<dyn Embedder>, ModelError> {
+        match &*self.0.read().expect("embedder slot lock poisoned") {
+            SlotState::Filled(embedder) => Ok(Arc::clone(embedder)),
+            SlotState::Absent => Err(ModelError::Absent),
+            SlotState::Empty => Err(ModelError::Embed(
+                "the embedder is not loaded yet".to_string(),
+            )),
+        }
+    }
+
     pub fn mode(&self) -> EmbedderMode {
         match &*self.0.read().expect("embedder slot lock poisoned") {
             SlotState::Absent => EmbedderMode::Absent,
@@ -472,15 +485,6 @@ impl SlotEmbedder {
     pub fn mode(&self) -> EmbedderMode {
         self.slot.mode()
     }
-
-    fn filled(&self) -> Result<Arc<dyn Embedder>, ModelError> {
-        self.slot.get().ok_or_else(|| match self.slot.mode() {
-            EmbedderMode::Absent => ModelError::Absent,
-            EmbedderMode::Loading | EmbedderMode::Ready => {
-                ModelError::Embed("the embedder is not loaded yet".to_string())
-            }
-        })
-    }
 }
 
 #[async_trait]
@@ -490,7 +494,7 @@ impl Embedder for SlotEmbedder {
     }
 
     async fn embed(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, ModelError> {
-        self.filled()?.embed(text, kind).await
+        self.slot.require()?.embed(text, kind).await
     }
 
     async fn embed_batch(
@@ -498,7 +502,7 @@ impl Embedder for SlotEmbedder {
         texts: &[String],
         kind: TextKind,
     ) -> Result<Vec<Vec<f32>>, ModelError> {
-        self.filled()?.embed_batch(texts, kind).await
+        self.slot.require()?.embed_batch(texts, kind).await
     }
 }
 

@@ -4,7 +4,7 @@
 //! model-written, so every one is rendered with its inferred label and the
 //! events it rests on.
 
-use liam_daemon::models::EmbedderMode;
+use liam_model::{ModelError, TextKind};
 use liam_store::{validate_scope, ChildKind, DefaultGraph, NodeId, Summary, SummaryEntry};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -89,13 +89,13 @@ async fn run(server: &MemoryServer, args: SummariesArgs) -> Result<Listing, Stri
         .as_deref()
         .map(str::trim)
         .filter(|q| !q.is_empty());
-    let embedder_loaded = server.embedder.get().is_some();
-    let degraded = (query.is_some() && server.embedder.mode() == EmbedderMode::Loading)
+    let embedder = server.embedder.require();
+    let degraded = (query.is_some() && matches!(embedder, Err(ModelError::Embed(_))))
         .then_some(Degraded::EmbedFailed);
-    let question = match query {
-        Some(text) if embedder_loaded => Some(
-            server
-                .embed_query(text)
+    let question = match (query, embedder) {
+        (Some(text), Ok(embedder)) => Some(
+            embedder
+                .embed(text, TextKind::Query)
                 .await
                 .map_err(|error| format!("the query could not be embedded: {error}"))?,
         ),
