@@ -15,7 +15,7 @@ instead of `~/.liam/models`.
 
 | Flag | Meaning |
 |---|---|
-| `--quick` | Run only the deterministic gate test. No model is loaded and nothing is downloaded. |
+| `--quick` | Run only the deterministic gate test. No model loads and nothing is fetched. |
 | `--daemon-only` | Run only the `liamd` cold start and idle memory step. |
 | `--out <file>` | Where to write the results. The default is `target/baseline-results.toml`. |
 
