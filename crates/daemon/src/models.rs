@@ -170,6 +170,9 @@ pub const LOCAL_PROVIDER: &str = "local";
 /// The provider value that selects the mock embedder, for tests and dev.
 pub const MOCK_PROVIDER: &str = "mock";
 
+/// The provider value that loads no embedding model.
+pub const NONE_PROVIDER: &str = "none";
+
 /// Choose the embedder from config. `mock` is for tests and dev; the `local`
 /// provider loads the arctic ONNX model in-process. Any other name is an error,
 /// so a typo cannot quietly select the mock.

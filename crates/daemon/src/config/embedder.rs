@@ -2,21 +2,59 @@
 //! The `[embedder]` section: which provider embeds text, which model it loads
 //! and where the model's files live.
 
-use serde::Deserialize;
-#[cfg(test)]
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{LOCAL_PROVIDER, MOCK_PROVIDER, NONE_PROVIDER};
 
 /// The warning for a `device` key left in an old config.
 const REMOVED_DEVICE_WARNING: &str =
     "embedder.device was removed and is ignored, the embedder always runs on the CPU: \
      delete it from your liam.toml";
 
+/// How much of the work runs without a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EmbedderProfile {
+    ModelFree,
+    Hybrid,
+    Adaptive,
+}
+
+impl EmbedderProfile {
+    /// The provider a profile sets when the file has no provider line.
+    fn implied_provider(self) -> &'static str {
+        match self {
+            Self::ModelFree => NONE_PROVIDER,
+            Self::Hybrid | Self::Adaptive => LOCAL_PROVIDER,
+        }
+    }
+
+    fn accepts(self, provider: &str) -> bool {
+        match self {
+            Self::ModelFree => provider == NONE_PROVIDER,
+            Self::Hybrid | Self::Adaptive => {
+                provider == LOCAL_PROVIDER || provider == MOCK_PROVIDER
+            }
+        }
+    }
+}
+
+/// Whether a parsed config file sets `embedder.provider`.
+pub fn provider_line_present(value: &toml::Value) -> bool {
+    value
+        .get("embedder")
+        .and_then(|embedder| embedder.get("provider"))
+        .is_some()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct EmbedderConfig {
-    /// "mock" (tests and dev) or "local" (in-process ONNX).
+    /// "none" (no model), "mock" (tests and dev) or "local" (in-process ONNX).
     pub provider: String,
+    /// The profile the config asks for. Left out, it follows from `provider`.
+    pub profile: Option<EmbedderProfile>,
     /// The Hugging Face id of the embedding model. Only arctic-embed-m-v2.0
     /// loads, so this key can be left out.
     pub model: String,
@@ -34,6 +72,7 @@ impl Default for EmbedderConfig {
     fn default() -> Self {
         Self {
             provider: "mock".into(),
+            profile: None,
             model: liam_model::EMBEDDER_MODEL_ID.into(),
             cache_dir: "~/.liam/models".into(),
             device: None,
@@ -45,7 +84,11 @@ impl EmbedderConfig {
     /// Refuses a model other than arctic-embed-m-v2.0, and stores the id
     /// spelled the way the model library spells it, since Hugging Face ids are
     /// case-insensitive.
-    pub fn validate(&mut self) -> anyhow::Result<()> {
+    ///
+    /// `provider_line_present` says whether the file set a provider, so a
+    /// profile can fill in the provider only when the file left it out.
+    pub fn validate(&mut self, provider_line_present: bool) -> anyhow::Result<()> {
+        self.settle_provider(provider_line_present)?;
         anyhow::ensure!(
             self.model
                 .eq_ignore_ascii_case(liam_model::EMBEDDER_MODEL_ID),
@@ -58,6 +101,38 @@ impl EmbedderConfig {
         Ok(())
     }
 
+    fn settle_provider(&mut self, provider_line_present: bool) -> anyhow::Result<()> {
+        match self.profile {
+            Some(profile) if !provider_line_present => {
+                self.provider = profile.implied_provider().into();
+            }
+            Some(profile) => anyhow::ensure!(
+                profile.accepts(&self.provider),
+                "embedder.profile = {profile:?} conflicts with embedder.provider = {:?}: \
+                 change one of the two keys, or delete embedder.provider to take the \
+                 profile's provider",
+                self.provider
+            ),
+            None => {}
+        }
+        anyhow::ensure!(
+            [NONE_PROVIDER, LOCAL_PROVIDER, MOCK_PROVIDER].contains(&self.provider.as_str()),
+            "embedder.provider = {:?} is not one of {LOCAL_PROVIDER:?}, {MOCK_PROVIDER:?}, \
+             {NONE_PROVIDER:?}",
+            self.provider
+        );
+        Ok(())
+    }
+
+    /// The profile in effect: the one set, or the one the provider implies.
+    pub fn resolved_profile(&self) -> EmbedderProfile {
+        self.profile.unwrap_or(if self.provider == NONE_PROVIDER {
+            EmbedderProfile::ModelFree
+        } else {
+            EmbedderProfile::Hybrid
+        })
+    }
+
     /// The warning to log at start when the config still has the removed
     /// `device` key.
     pub fn removed_device_warning(&self) -> Option<&'static str> {
@@ -67,6 +142,7 @@ impl EmbedderConfig {
 
 #[cfg(test)]
 mod tests {
+    use super::EmbedderProfile;
     use crate::config::Config;
 
     const OLD_MODEL_IDS: [&str; 4] = [
@@ -172,6 +248,93 @@ mod tests {
         // Assert
         assert_eq!(loaded.embedder.removed_device_warning(), None);
         assert_eq!(Config::default().embedder.removed_device_warning(), None);
+    }
+
+    #[test]
+    fn a_model_free_profile_without_a_provider_line_sets_the_none_provider() {
+        // Arrange
+        let text = "[embedder]\nprofile = \"model-free\"\n";
+
+        // Act
+        let loaded = load(text).unwrap();
+
+        // Assert
+        assert_eq!(loaded.embedder.provider, "none");
+    }
+
+    #[test]
+    fn a_model_free_profile_with_the_local_provider_names_both_keys() {
+        // Arrange
+        let text = "[embedder]\nprofile = \"model-free\"\nprovider = \"local\"\n";
+
+        // Act
+        let error = load(text).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains("embedder.profile"), "{error}");
+        assert!(error.contains("embedder.provider"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_provider_names_the_value_and_the_allowed_list() {
+        // Arrange
+        let text = "[embedder]\nprovider = \"nonne\"\n";
+
+        // Act
+        let error = load(text).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains("nonne"), "{error}");
+        for allowed in ["local", "mock", "none"] {
+            assert!(error.contains(allowed), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_profile_without_a_provider_line_sets_local_and_accepts_mock() {
+        // Arrange
+        let bare = "[embedder]\nprofile = \"hybrid\"\n";
+        let with_mock = "[embedder]\nprofile = \"adaptive\"\nprovider = \"mock\"\n";
+
+        // Act
+        let implied = load(bare).unwrap();
+        let mocked = load(with_mock).unwrap();
+
+        // Assert
+        assert_eq!(implied.embedder.provider, "local");
+        assert_eq!(mocked.embedder.provider, "mock");
+    }
+
+    #[test]
+    fn the_resolved_profile_follows_the_provider_when_none_is_set() {
+        for (provider, expected) in [
+            ("none", EmbedderProfile::ModelFree),
+            ("local", EmbedderProfile::Hybrid),
+            ("mock", EmbedderProfile::Hybrid),
+        ] {
+            // Arrange
+            let text = format!("[embedder]\nprovider = \"{provider}\"\n");
+
+            // Act
+            let loaded = load(&text).unwrap();
+
+            // Assert
+            assert_eq!(loaded.embedder.resolved_profile(), expected);
+        }
+    }
+
+    #[test]
+    fn unparseable_toml_names_the_file() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("liam.toml");
+        std::fs::write(&path, "[embedder\nprovider = ").unwrap();
+
+        // Act
+        let error = Config::load(&path).unwrap_err().to_string();
+
+        // Assert
+        assert!(error.contains(&path.display().to_string()), "{error}");
     }
 
     #[test]

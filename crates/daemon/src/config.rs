@@ -29,7 +29,7 @@ pub use archive::ArchiveConfig;
 pub(crate) use consolidation::default_snapshot_dir;
 pub use consolidation::ConsolidationConfig;
 pub use deletion::DeletionConfig;
-pub use embedder::EmbedderConfig;
+pub use embedder::{provider_line_present, EmbedderConfig, EmbedderProfile};
 pub use encryption::{EncryptionConfig, MasterKeySource};
 pub use extraction::{resolve_vocabulary, ExtractionConfig, PredicateOverride};
 pub use metrics::{MetricsConfig, SinkKind};
@@ -500,16 +500,23 @@ impl Config {
         // matching on toml's error string: error text is not part of the
         // crate's stability contract, so a string match would silently stop
         // catching this the next time the `toml` dependency is upgraded.
-        Self::from_value(toml::from_str(&text)?, home)
+        let value = toml::from_str(&text).map_err(|error| {
+            anyhow::anyhow!(
+                "could not parse the config file {}: {error}",
+                path.display()
+            )
+        })?;
+        Self::from_value(value, home)
     }
 
     /// The config a parsed file describes, checked the way `load` checks it.
     pub fn from_value(mut value: toml::Value, home: &str) -> anyhow::Result<Self> {
         reject_removed_model_keys(&value)?;
         let ignored_tuning_keys = take_ignored_tuning_keys(&mut value);
+        let provider_line_present = provider_line_present(&value);
         let mut config: Self = value.try_into()?;
         config.ignored_tuning_keys = ignored_tuning_keys;
-        config.embedder.validate()?;
+        config.embedder.validate(provider_line_present)?;
         config.encryption.expand_paths(home)?;
         config.archive.expand_paths(home)?;
         config.log.validate()?;
