@@ -401,7 +401,7 @@ async fn entity_pages_and_summary_children_are_not_demoted_and_a_summary_keeps_i
                 kind: ChildKind::Node,
             }],
             &origins,
-            &[0.5; DIMS],
+            Some(&[0.5; DIMS]),
             &[],
             WRITER,
         )

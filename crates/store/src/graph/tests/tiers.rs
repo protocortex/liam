@@ -936,7 +936,7 @@ async fn entity_pages_and_summary_children_are_exempt_from_demotion() {
             event_id: "e1".to_string(),
             synthetic: false,
         }],
-        &[0.5; DIMS],
+        Some(&[0.5; DIMS]),
         &[],
         WRITER,
     )

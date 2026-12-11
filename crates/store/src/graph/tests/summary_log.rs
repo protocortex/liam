@@ -72,7 +72,7 @@ async fn put<B: Backend>(
             new_summary(text),
             &children(ids),
             &sources(),
-            &vector(),
+            Some(&vector()),
             closes,
             run,
         )
@@ -201,7 +201,7 @@ async fn an_unchanged_put_appends_nothing() {
             new_summary("regenerated"),
             &children(&["a", "b"]),
             &sources(),
-            &vector(),
+            Some(&vector()),
             &[],
             RUN,
         )
@@ -479,7 +479,7 @@ async fn a_failed_void_after_a_failed_summary_write_poisons_the_log_until_reopen
             new_summary("first"),
             &children(&["a"]),
             &sources(),
-            &vector(),
+            Some(&vector()),
             &[],
             RUN,
         )
@@ -490,7 +490,7 @@ async fn a_failed_void_after_a_failed_summary_write_poisons_the_log_until_reopen
             new_summary("second"),
             &children(&["b"]),
             &sources(),
-            &vector(),
+            Some(&vector()),
             &[],
             RUN,
         )

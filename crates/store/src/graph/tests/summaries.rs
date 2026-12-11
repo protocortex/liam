@@ -66,7 +66,7 @@ async fn put<B: Backend>(g: &Graph<B>, children: &[&str], closes: &[String]) -> 
         new_summary(""),
         &nodes(children),
         &[event("e1"), event("e2")],
-        &vector(),
+        Some(&vector()),
         closes,
         WRITER,
     )
@@ -132,7 +132,14 @@ async fn the_children_of_a_summary_are_listed_with_their_kind() {
         })
         .collect();
     let outcome = g
-        .put_summary(upper, &children, &[event("e1")], &vector(), &[], WRITER)
+        .put_summary(
+            upper,
+            &children,
+            &[event("e1")],
+            Some(&vector()),
+            &[],
+            WRITER,
+        )
         .await
         .unwrap();
 
@@ -164,7 +171,7 @@ async fn a_child_of_the_wrong_kind_for_the_level_is_refused_and_leaves_no_row() 
             new_summary(""),
             &summary_child,
             &[event("e1")],
-            &vector(),
+            Some(&vector()),
             &[],
             WRITER,
         )
@@ -174,7 +181,7 @@ async fn a_child_of_the_wrong_kind_for_the_level_is_refused_and_leaves_no_row() 
             upper,
             &nodes(&["a"]),
             &[event("e1")],
-            &vector(),
+            Some(&vector()),
             &[],
             WRITER,
         )
@@ -239,10 +246,24 @@ async fn a_summary_with_no_sources_or_no_children_is_refused_and_leaves_no_row()
 
     // Act
     let no_sources = g
-        .put_summary(new_summary(""), &nodes(&["a"]), &[], &vector(), &[], WRITER)
+        .put_summary(
+            new_summary(""),
+            &nodes(&["a"]),
+            &[],
+            Some(&vector()),
+            &[],
+            WRITER,
+        )
         .await;
     let no_children = g
-        .put_summary(new_summary(""), &[], &[event("e1")], &vector(), &[], WRITER)
+        .put_summary(
+            new_summary(""),
+            &[],
+            &[event("e1")],
+            Some(&vector()),
+            &[],
+            WRITER,
+        )
         .await;
 
     // Assert
@@ -262,7 +283,7 @@ async fn a_vector_of_the_wrong_width_is_refused() {
             new_summary(""),
             &nodes(&["a"]),
             &[event("e1")],
-            &[0.5; DIMS + 1],
+            Some(&[0.5; DIMS + 1]),
             &[],
             WRITER,
         )
@@ -316,7 +337,7 @@ async fn the_closure_reports_a_child_whose_events_the_summary_lacks() {
             new_summary(""),
             &children,
             &covered_events,
-            &vector(),
+            Some(&vector()),
             &[],
             WRITER,
         )
@@ -352,7 +373,7 @@ async fn the_closure_of_a_parent_covers_the_events_of_its_child_summary() {
             },
             &parent_children,
             &[event("e1"), event("e2"), event("e3")],
-            &vector(),
+            Some(&vector()),
             &[],
             WRITER,
         )
@@ -540,14 +561,14 @@ async fn the_inputs_are_the_recorded_nodes_of_one_scope_that_have_a_vector() {
     let work = g.summary_inputs("work").await.unwrap();
 
     // Assert
-    assert_eq!(inputs.items.len(), 1);
-    assert_eq!(inputs.items[0].id, kept);
-    assert_eq!(inputs.items[0].content.as_str(), "kept");
-    assert_eq!(inputs.items[0].vector, vector());
-    assert_eq!(inputs.items[0].origin_events.len(), 1);
-    assert_eq!(inputs.skipped_no_vector, 1);
-    assert_eq!(work.items.len(), 1);
-    assert_eq!(work.items[0].scope.as_deref(), Some("work"));
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].id, kept);
+    assert_eq!(inputs[0].content.as_str(), "kept");
+    assert_eq!(inputs[0].vector, Some(vector()));
+    assert_eq!(inputs[0].origin_events.len(), 1);
+    assert_eq!(inputs[1].vector, None);
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].scope.as_deref(), Some("work"));
 }
 
 #[tokio::test]
@@ -575,14 +596,12 @@ async fn an_input_carries_the_producer_its_node_was_sealed_for_and_none_without_
     // Assert
     let sources = |id: &NodeId| {
         inputs
-            .items
             .iter()
             .find(|item| &item.id == id)
             .map(|item| item.sources.clone())
     };
     assert_eq!(sources(&sealed), Some(vec!["client:mcp".to_owned()]));
     let plain_sources: Vec<_> = inputs
-        .items
         .iter()
         .filter(|item| item.id != sealed)
         .map(|item| item.sources.clone())
@@ -618,7 +637,7 @@ async fn a_scope_with_only_an_open_summary_is_still_listed() {
         new_summary("retired"),
         &nodes(&["child"]),
         &[event("e")],
-        &vector(),
+        Some(&vector()),
         &[],
         WRITER,
     )
@@ -749,7 +768,14 @@ async fn put_in(g: &DefaultGraph, scope: &str, level: u8, children: &[&str]) -> 
         })
         .collect();
     let outcome = g
-        .put_summary(summary, &children, &[event("e1")], &vector(), &[], WRITER)
+        .put_summary(
+            summary,
+            &children,
+            &[event("e1")],
+            Some(&vector()),
+            &[],
+            WRITER,
+        )
         .await
         .unwrap();
     id_of(outcome)
@@ -815,9 +841,16 @@ async fn only_summaries_known_and_finished_by_the_instant_are_returned_for_it() 
         valid_max: Millis(3000),
         ..new_summary("")
     };
-    g.put_summary(late, &nodes(&["b"]), &[event("e1")], &vector(), &[], WRITER)
-        .await
-        .unwrap();
+    g.put_summary(
+        late,
+        &nodes(&["b"]),
+        &[event("e1")],
+        Some(&vector()),
+        &[],
+        WRITER,
+    )
+    .await
+    .unwrap();
 
     // Act
     let before_either = g
@@ -910,4 +943,89 @@ async fn a_summary_is_found_by_id_open_or_closed() {
     // Assert
     assert_eq!(found.unwrap().tx_to, Millis(1500));
     assert!(missing.is_none());
+}
+
+/// What a summary or an input read does when its vector is absent or wrong.
+#[derive(Clone, Copy, Debug)]
+enum VectorCase {
+    Absent,
+    WrongWidth,
+    InputsMixed,
+}
+
+#[tokio::test]
+async fn summaries_and_inputs_are_handled_with_or_without_vectors() {
+    for case in [
+        VectorCase::Absent,
+        VectorCase::WrongWidth,
+        VectorCase::InputsMixed,
+    ] {
+        // Arrange
+        let g = open().await;
+        let wrong_width = vec![0.5; DIMS + 1];
+
+        match case {
+            VectorCase::Absent => {
+                // Act
+                let outcome = g
+                    .put_summary(
+                        new_summary(""),
+                        &nodes(&["a"]),
+                        &[event("e1")],
+                        None,
+                        &[],
+                        WRITER,
+                    )
+                    .await
+                    .unwrap();
+
+                // Assert
+                let id = id_of(outcome);
+                assert_eq!(
+                    g.live_summaries(LEVEL, "").await.unwrap().len(),
+                    1,
+                    "{case:?}"
+                );
+                assert_eq!(g.live_summaries(LEVEL, "").await.unwrap()[0].id, id);
+                assert_eq!(count(&g, "summary_children").await, 1, "{case:?}");
+                assert!(
+                    g.summary_embeddings("", LEVEL).await.unwrap().is_empty(),
+                    "{case:?}"
+                );
+            }
+            VectorCase::WrongWidth => {
+                // Act
+                let result = g
+                    .put_summary(
+                        new_summary(""),
+                        &nodes(&["a"]),
+                        &[event("e1")],
+                        Some(&wrong_width),
+                        &[],
+                        WRITER,
+                    )
+                    .await;
+
+                // Assert
+                assert!(
+                    matches!(result, Err(Error::Dimension { .. })),
+                    "{case:?}: {result:?}"
+                );
+            }
+            VectorCase::InputsMixed => {
+                g.insert(fact("with").with_embedding(vector()))
+                    .await
+                    .unwrap();
+                g.insert(fact("without")).await.unwrap();
+
+                // Act
+                let inputs = g.summary_inputs("").await.unwrap();
+
+                // Assert
+                let vectors: Vec<Option<Vec<f32>>> =
+                    inputs.iter().map(|item| item.vector.clone()).collect();
+                assert_eq!(vectors, [Some(vector()), None], "{case:?}");
+            }
+        }
+    }
 }

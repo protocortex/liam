@@ -47,13 +47,14 @@ pub struct Point {
     pub time: Millis,
 }
 
-impl From<&SummaryInput> for Point {
-    fn from(input: &SummaryInput) -> Self {
-        Self {
+impl Point {
+    /// The point of a node, or none while the node has no vector to place it by.
+    pub fn from_input(input: &SummaryInput) -> Option<Self> {
+        Some(Self {
             id: input.id.as_str().to_string(),
-            vector: input.vector.clone(),
+            vector: input.vector.clone()?,
             time: input.valid_from,
-        }
+        })
     }
 }
 

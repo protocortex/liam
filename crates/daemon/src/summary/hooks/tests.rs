@@ -109,7 +109,7 @@ impl Rig {
         };
         match self
             .store
-            .put_summary(summary, &ids, &[source], &axis(0), &[], SOURCE)
+            .put_summary(summary, &ids, &[source], Some(&axis(0)), &[], SOURCE)
             .await
             .unwrap()
         {

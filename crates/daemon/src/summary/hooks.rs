@@ -45,14 +45,14 @@ struct Item {
     valid_max: Millis,
 }
 
-fn node_item(input: &SummaryInput) -> Item {
-    Item {
-        point: Point::from(input),
+fn node_item(input: &SummaryInput) -> Option<Item> {
+    Some(Item {
+        point: Point::from_input(input)?,
         text: input.content.as_str().to_string(),
         sources: input.origin_events.clone(),
         valid_min: input.valid_from,
         valid_max: input.valid_from,
-    }
+    })
 }
 
 fn summary_item(summary: &Summary, vector: Vec<f32>, sources: Vec<EventRef>) -> Item {
@@ -160,13 +160,14 @@ impl<'a> Run<'a> {
             .summary_inputs(scope)
             .await
             .context("could not read the nodes to summarize")?;
-        if inputs.skipped_no_vector > 0 {
+        let mut items: Vec<Item> = inputs.iter().filter_map(node_item).collect();
+        let skipped_no_vector = inputs.len() - items.len();
+        if skipped_no_vector > 0 {
             warn!(
-                skipped = inputs.skipped_no_vector,
+                skipped = skipped_no_vector,
                 "summary: nodes without a vector are left out until they are embedded"
             );
         }
-        let mut items: Vec<Item> = inputs.items.iter().map(node_item).collect();
         for level in 1..=self.params.max_depth {
             if !self.build_level(scope, level, &items).await? {
                 break;
@@ -322,7 +323,7 @@ impl<'a> Run<'a> {
                 summary,
                 &children,
                 &sources,
-                &embedding,
+                Some(&embedding),
                 &closes,
                 self.source,
             )

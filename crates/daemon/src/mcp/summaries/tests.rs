@@ -75,7 +75,7 @@ async fn seed(server: &MemoryServer, seed: Seed<'_>) -> String {
     };
     let store = server.store().await.unwrap();
     match store
-        .put_summary(summary, &children, &[source], &vector, &[], "test")
+        .put_summary(summary, &children, &[source], Some(&vector), &[], "test")
         .await
         .unwrap()
     {

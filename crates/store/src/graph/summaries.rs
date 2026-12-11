@@ -23,7 +23,7 @@ use crate::ids::{Millis, NodeId, FOREVER};
 use crate::types::{
     ChildKind, ClosureReport, Derivation, EventRef, EventRole, InferredText, NewSummary,
     PutOutcome, RecordedText, Summary, SummaryChild, SummaryEntry, SummaryFailure, SummaryInput,
-    SummaryInputs, TreeState,
+    TreeState,
 };
 use crate::value::{Row, Value};
 
@@ -110,8 +110,8 @@ const RECORD_FAILURE_SQL: &str =
      RETURNING failures";
 
 impl<B: Backend> Graph<B> {
-    /// Stores a summary with its children, source events and vector, and closes
-    /// the summaries in `closes` that it replaces, all in one transaction. A
+    /// Stores a summary with its children, source events and optional vector, and
+    /// closes the summaries in `closes` that it replaces, all in one transaction. A
     /// live summary of the same child set makes this a no-op that names it,
     /// appends nothing and leaves `closes` alone. A closed summary of the same
     /// child set does not block a new one, so a child set that returns to an
@@ -126,14 +126,14 @@ impl<B: Backend> Graph<B> {
     ///
     /// Fails when there are no children, when a child is not of the kind the
     /// level takes (nodes at level 1, summaries above), when there are no source
-    /// events, when the vector is not `dims` wide, and when a summary in
+    /// events, when a given vector is not `dims` wide, and when a summary in
     /// `closes` is not open.
     pub async fn put_summary(
         &self,
         summary: NewSummary,
         children: &[SummaryChild],
         source_event_ids: &[EventRef],
-        embedding: &[f32],
+        embedding: Option<&[f32]>,
         closes: &[String],
         write_source: &str,
     ) -> Result<PutOutcome> {
@@ -155,7 +155,9 @@ impl<B: Backend> Graph<B> {
         if source_event_ids.is_empty() {
             return Err(Error::SummaryWithoutSources(hash));
         }
-        self.check_dims(embedding)?;
+        if let Some(embedding) = embedding {
+            self.check_dims(embedding)?;
+        }
 
         let OpenWrite { held, mut tx } = self.open_write().await?;
         let at = self.clock.now();
@@ -209,11 +211,13 @@ impl<B: Backend> Graph<B> {
             LogPayload::DerivedArtifact(artifact),
         );
         let mut steps = steps_for(&event.payload);
-        steps.push(Step::SummaryEmbedding {
-            id: id.clone(),
-            embedding: encode_vector(embedding),
-            dims: self.dims,
-        });
+        if let Some(embedding) = embedding {
+            steps.push(Step::SummaryEmbedding {
+                id: id.clone(),
+                embedding: encode_vector(embedding),
+                dims: self.dims,
+            });
+        }
         match held {
             Some(mut held) => self.append_and_commit(tx, &mut held, event, &steps).await?,
             None => self.apply_and_commit(tx, &steps).await?,
@@ -637,10 +641,10 @@ impl<B: Backend> Graph<B> {
         rows.iter().map(|row| row.get_string(0)).collect()
     }
 
-    /// The live recorded and extracted nodes of `scope` with a stored vector, in
-    /// insertion order. `scope` is the exact scope, '' for the unscoped group, so
+    /// The live recorded and extracted nodes of `scope`, with their stored vector
+    /// when they have one, in insertion order. `scope` is the exact scope, '' for the unscoped group, so
     /// a summary never mixes scopes. Entity pages are left out, being composed.
-    pub async fn summary_inputs(&self, scope: &str) -> Result<SummaryInputs> {
+    pub async fn summary_inputs(&self, scope: &str) -> Result<Vec<SummaryInput>> {
         let rows = self
             .backend
             .query(
@@ -664,12 +668,8 @@ impl<B: Backend> Graph<B> {
             .listed_events(&ids.iter().map(String::as_str).collect::<Vec<_>>())
             .await?;
         let mut items = Vec::with_capacity(rows.len());
-        let mut skipped_no_vector = 0;
         for (row, id) in rows.iter().zip(ids) {
-            let Some(vector) = self.backend.vector_get(&id, self.dims).await? else {
-                skipped_no_vector += 1;
-                continue;
-            };
+            let vector = self.backend.vector_get(&id, self.dims).await?;
             let origin_events = listed.remove(&id).unwrap_or_default().origin;
             items.push(SummaryInput {
                 id: NodeId::from_raw(id),
@@ -689,10 +689,7 @@ impl<B: Backend> Graph<B> {
                 vector,
             });
         }
-        Ok(SummaryInputs {
-            items,
-            skipped_no_vector,
-        })
+        Ok(items)
     }
 }
 

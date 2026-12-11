@@ -591,11 +591,11 @@ fn a_point_from_an_input_takes_its_id_vector_and_valid_time() {
         scope: None,
         origin_events: Vec::new(),
         sources: Vec::new(),
-        vector: axis(2),
+        vector: Some(axis(2)),
     };
 
     // Act
-    let converted = Point::from(&input);
+    let converted = Point::from_input(&input).unwrap();
 
     // Assert
     assert_eq!(converted, point("node-1", axis(2), 42));
