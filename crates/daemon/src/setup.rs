@@ -20,11 +20,11 @@ use liam_log::private_fs::private_file_options;
 
 use crate::claude_plugin;
 use crate::config::{
-    EncryptionConfig, MasterKeySource, DEFAULT_CONFIG, DEFAULT_CONFIG_TOML, LIAM_DIR,
+    Config, EncryptionConfig, MasterKeySource, DEFAULT_CONFIG, DEFAULT_CONFIG_TOML, LIAM_DIR,
 };
 use crate::event_log::{check_master_key, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::health::{probe_health, Health};
-use crate::models::{resolve_path_with_home, EmbedderLoader};
+use crate::models::{resolve_path_with_home, EmbedderLoader, LOCAL_PROVIDER};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::launchd::{CommandRunner, Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
@@ -33,6 +33,10 @@ use crate::upgrade::{InterruptedUpgrade, SystemRecovery};
 const KEY_FILE: &str = "liam.key";
 /// The model cache when the config does not name one.
 const DEFAULT_CACHE_DIR: &str = "~/.liam/models";
+/// The provider line the shipped config carries, and what setup writes in its place
+/// for a new config that asked for the model.
+const DEFAULT_PROVIDER_LINE: &str = "provider  = \"none\"";
+const LOCAL_PROVIDER_LINE: &str = "provider  = \"local\"";
 pub(crate) const SOCKET_FILE: &str = "liamd.sock";
 /// Where the log, and so its key registry, lives under `~/.liam`.
 const LOG_DIR: &str = "data/log";
@@ -202,6 +206,8 @@ pub struct SetupEnv<'a> {
     pub readiness: &'a dyn Readiness,
     /// Says whether the pinned model files are in the given cache directory.
     pub model_cached: &'a dyn Fn(&str) -> bool,
+    /// Fails, naming the cargo feature, when this build cannot run the local embedder.
+    pub local_available: &'a dyn Fn() -> anyhow::Result<()>,
     /// Runs the `claude` CLI for the plugin step.
     pub claude: &'a dyn CommandRunner,
     /// Finishes an upgrade a crash interrupted, before setup changes anything.
@@ -211,10 +217,21 @@ pub struct SetupEnv<'a> {
     pub lock_wait: Duration,
 }
 
+/// Whether setup fetches the arctic embedder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelChoice {
+    /// Never, and a new config stays model-free.
+    Skip,
+    /// Only when the config already selects the local embedder.
+    IfConfigured,
+    /// Always, and a new config selects the local embedder.
+    Fetch,
+}
+
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
-    /// Fetch the arctic embedder as a step.
-    pub fetch_model: bool,
+    /// Whether the arctic embedder is fetched as a step.
+    pub model: ModelChoice,
     /// A person ran `liam setup`, as opposed to an automatic setup.
     pub explicit: bool,
     /// Where a new key goes when the config does not choose.
@@ -256,7 +273,7 @@ pub const NOT_SET_UP_NOTICE: &str = "liam is not set up, running liam setup";
 /// fallback and no receipt: nothing here can start `claude` or download.
 pub fn automatic_options() -> SetupOptions {
     SetupOptions {
-        fetch_model: false,
+        model: ModelChoice::Skip,
         explicit: false,
         key_source: MasterKeySource::Keychain,
         receipt: None,
@@ -344,6 +361,7 @@ pub fn ensure_set_up(
         loader: env.loader,
         readiness: env.readiness,
         model_cached: env.model_cached,
+        local_available: env.local_available,
         claude: env.claude,
         recovery: env.recovery,
         out: err,
@@ -409,6 +427,7 @@ pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow:
         loader: &loader,
         readiness: &ProbeReadiness,
         model_cached: &crate::models::arctic_files_cached,
+        local_available: &crate::models::ensure_local_available,
         claude: &SystemRunner,
         recovery: &SystemRecovery,
         out: &err,
@@ -551,10 +570,19 @@ impl<'a> Run<'a> {
         if path.exists() {
             return Ok(());
         }
-        std::fs::write(&path, DEFAULT_CONFIG_TOML)
+        std::fs::write(&path, self.new_config_text())
             .with_context(|| format!("could not write {}", path.display()))?;
         self.record(Step::Config, Box::new(move || remove_file(&path)));
         Ok(())
+    }
+
+    /// The shipped config, with the local embedder selected when the model was asked for.
+    fn new_config_text(&self) -> String {
+        if self.options.model == ModelChoice::Fetch {
+            DEFAULT_CONFIG_TOML.replacen(DEFAULT_PROVIDER_LINE, LOCAL_PROVIDER_LINE, 1)
+        } else {
+            DEFAULT_CONFIG_TOML.to_owned()
+        }
     }
 
     fn key(&mut self) -> anyhow::Result<()> {
@@ -777,10 +805,33 @@ impl<'a> Run<'a> {
         resolve_path_with_home("embedder.cache_dir", configured, home)
     }
 
+    /// Whether the config on disk selects the local embedder, by provider or profile.
+    fn config_selects_local(&self) -> anyhow::Result<bool> {
+        let path = self.config_path();
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let home = self
+            .env
+            .home
+            .to_str()
+            .context("the home path is not UTF-8")?;
+        let value =
+            toml::from_str(&text).with_context(|| format!("could not parse {}", path.display()))?;
+        let config = Config::from_value(value, home)
+            .with_context(|| format!("could not load {}", path.display()))?;
+        Ok(config.embedder.provider == LOCAL_PROVIDER)
+    }
+
     fn model_fetch(&mut self) -> anyhow::Result<()> {
-        if !self.options.fetch_model {
+        let wanted = match self.options.model {
+            ModelChoice::Skip => false,
+            ModelChoice::Fetch => true,
+            ModelChoice::IfConfigured => self.config_selects_local()?,
+        };
+        if !wanted {
             return Ok(());
         }
+        (self.env.local_available)()?;
         if (self.env.model_cached)(&self.cache_dir()?) {
             self.say("The arctic embedder is already cached.");
             return Ok(());

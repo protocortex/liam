@@ -9,12 +9,13 @@
 # short runs nothing. It downloads the release tarball and SHA256SUMS, checks
 # the tarball against its line in SHA256SUMS, copies liam and liamd into the
 # install directory, then runs `liam setup`, which creates ~/.liam, the config
-# and the master key, fetches the embedding model, installs and starts the
-# launchd job, and records the install receipt.
+# and the master key, installs and starts the launchd job, and records the
+# install receipt. The embedding model is fetched only with --with-model.
 #
 # Options:
 #   --prefix DIR    where the binaries go (default ~/.local/bin)
-#   --skip-models   install everything but do not download weights
+#   --with-model    download the embedding model and use it for recall
+#   --skip-models   never download weights, even for a config that uses them
 #   -h, --help      show this text
 #
 # Environment:
@@ -33,13 +34,14 @@ CURL_SECURITY=""
 
 usage() {
     cat <<'EOF'
-Usage: install.sh [--prefix DIR] [--skip-models]
+Usage: install.sh [--prefix DIR] [--with-model | --skip-models]
 
 Installs LIAM (macOS, Apple Silicon) from a GitHub release.
 
 Options:
   --prefix DIR    where the binaries go (default ~/.local/bin)
-  --skip-models   install everything but do not download weights
+  --with-model    download the embedding model and use it for recall
+  --skip-models   never download weights, even for a config that uses them
   -h, --help      show this text
 
 Environment:
@@ -150,6 +152,7 @@ warn_if_off_path() {
 main() {
     install_dir="${LIAM_INSTALL_DIR:-${HOME}/.local/bin}"
     skip_models=0
+    with_model=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -170,6 +173,10 @@ main() {
                 skip_models=1
                 shift
                 ;;
+            --with-model)
+                with_model=1
+                shift
+                ;;
             -h | --help)
                 usage
                 exit 0
@@ -180,6 +187,11 @@ main() {
                 ;;
         esac
     done
+
+    if [ "$skip_models" -eq 1 ] && [ "$with_model" -eq 1 ]; then
+        echo "install.sh: --with-model and --skip-models cannot be used together" >&2
+        exit 2
+    fi
 
     # Setup records the binary folder it is given; a relative one would resolve
     # against whatever directory later runs start in.
@@ -226,8 +238,10 @@ main() {
     if [ "$skip_models" -eq 1 ]; then
         echo "skipping the model download"
         "${install_dir}/liam" setup --receipt script --bin-dir "$install_dir" --no-model
+    elif [ "$with_model" -eq 1 ]; then
+        echo "setting up; this downloads the embedding model and loads it to verify it"
+        "${install_dir}/liam" setup --receipt script --bin-dir "$install_dir" --with-model
     else
-        echo "setting up; the first run downloads the embedding model and loads it to verify it"
         "${install_dir}/liam" setup --receipt script --bin-dir "$install_dir"
     fi
 

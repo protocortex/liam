@@ -257,6 +257,39 @@ fn skip_models_passes_no_model_to_setup() {
 }
 
 #[test]
+fn with_models_passes_with_model_to_setup() {
+    // Arrange
+    let sandbox = Sandbox::new(&Release::good("v0.2.0"));
+
+    // Act
+    let output = sandbox.run(&["--with-model"]);
+
+    // Assert
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        sandbox.calls(),
+        [format!(
+            "liam setup --receipt script --bin-dir {} --with-model",
+            sandbox.install_dir().display()
+        )]
+    );
+}
+
+#[test]
+fn with_model_and_skip_models_together_are_refused_before_anything_is_installed() {
+    // Arrange
+    let sandbox = Sandbox::new(&Release::good("v0.2.0"));
+
+    // Act
+    let output = sandbox.run(&["--with-model", "--skip-models"]);
+
+    // Assert
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(!sandbox.installed_anything());
+    assert!(sandbox.calls().is_empty());
+}
+
+#[test]
 fn install_leaves_the_home_to_setup_and_never_writes_the_config_or_the_job() {
     // Arrange
     let sandbox = Sandbox::new(&Release::good("v0.2.0"));
@@ -292,8 +325,12 @@ fn a_truncated_script_installs_nothing_and_runs_nothing() {
     // Arrange
     let sandbox = Sandbox::new(&Release::good("v0.2.0"));
     let full = std::fs::read(script()).unwrap();
+    // Cut inside `main`, after the download, so the function never closes.
+    let cut = String::from_utf8_lossy(&full)
+        .find("tar -xzf")
+        .expect("the script unpacks the tarball");
     let truncated = sandbox.path("truncated.sh");
-    std::fs::write(&truncated, &full[..full.len() / 2]).unwrap();
+    std::fs::write(&truncated, &full[..cut]).unwrap();
 
     // Act
     let output = sandbox.command(&truncated).output().unwrap();

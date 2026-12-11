@@ -129,6 +129,9 @@ impl InterruptedUpgrade for FakeRecovery {
     }
 }
 
+/// What the fake build says when the local embedder is not in it.
+const NEEDS_ONNX: &str = "embedder.provider = \"local\" needs the \"onnx\" cargo feature";
+
 #[derive(Default)]
 struct Fakes {
     recovery: FakeRecovery,
@@ -137,6 +140,7 @@ struct Fakes {
     loader: FakeLoader,
     readiness: FakeReadiness,
     model_cached: AtomicBool,
+    local_unavailable: bool,
     claude: FakeClaude,
     out: Mutex<Vec<u8>>,
 }
@@ -170,6 +174,10 @@ fn run_as(
     let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
     let out: &Mutex<dyn Write + Send> = &fakes.out;
     let model_cached = |_: &str| fakes.model_cached.load(Ordering::SeqCst);
+    let local_available = || {
+        anyhow::ensure!(!fakes.local_unavailable, "{NEEDS_ONNX}");
+        Ok(())
+    };
     let env = SetupEnv {
         home,
         exe,
@@ -179,6 +187,7 @@ fn run_as(
         loader: &fakes.loader,
         readiness: &fakes.readiness,
         model_cached: &model_cached,
+        local_available: &local_available,
         claude: &fakes.claude,
         recovery: &fakes.recovery,
         out,
@@ -189,7 +198,7 @@ fn run_as(
 
 fn options() -> SetupOptions {
     SetupOptions {
-        fetch_model: true,
+        model: ModelChoice::Fetch,
         explicit: true,
         key_source: MasterKeySource::Keychain,
         receipt: Some((InstallMethod::Script, PathBuf::from("/home/ada/.local/bin"))),
@@ -279,7 +288,7 @@ fn without_a_model_fetch_the_loader_is_never_called() {
     let home = tempfile::tempdir().unwrap();
     let fakes = Fakes::default();
     let options = SetupOptions {
-        fetch_model: false,
+        model: ModelChoice::Skip,
         ..options()
     };
 
@@ -287,6 +296,150 @@ fn without_a_model_fetch_the_loader_is_never_called() {
     run(home.path(), &fakes, &options).unwrap();
 
     // Assert
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+/// The provider the config under `home` resolves to.
+fn provider_of(home: &Path) -> String {
+    let text = std::fs::read_to_string(home.join(".liam/liam.toml")).unwrap();
+    let config =
+        crate::config::Config::from_value(toml::from_str(&text).unwrap(), home.to_str().unwrap())
+            .unwrap();
+    config.embedder.provider
+}
+
+fn with_model(model: ModelChoice) -> SetupOptions {
+    SetupOptions { model, ..options() }
+}
+
+fn write_existing_config(home: &Path, embedder: &str) {
+    let liam = home.join(".liam");
+    std::fs::create_dir_all(&liam).unwrap();
+    std::fs::write(liam.join("liam.toml"), embedder).unwrap();
+}
+
+#[test]
+fn a_new_home_with_the_default_choice_is_model_free_and_fetches_nothing() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::IfConfigured)).unwrap();
+
+    // Assert
+    assert_eq!(provider_of(home.path()), "none");
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_new_home_with_the_model_requested_selects_local_and_fetches_exactly_once() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::Fetch)).unwrap();
+
+    // Assert
+    assert_eq!(provider_of(home.path()), "local");
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_new_home_with_the_model_skipped_stays_model_free() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::Skip)).unwrap();
+
+    // Assert
+    assert_eq!(provider_of(home.path()), "none");
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_existing_config_decides_the_fetch_when_the_choice_is_the_default() {
+    for (embedder, fetches) in [
+        ("[embedder]\nprovider = \"local\"\n", 1),
+        ("[embedder]\nprofile = \"adaptive\"\n", 1),
+        ("[embedder]\nprovider = \"none\"\n", 0),
+        ("[gc]\n", 0),
+    ] {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        write_existing_config(home.path(), embedder);
+        let fakes = Fakes::default();
+
+        // Act
+        run(home.path(), &fakes, &with_model(ModelChoice::IfConfigured)).unwrap();
+
+        // Assert
+        assert_eq!(
+            fakes.loader.calls.load(Ordering::SeqCst),
+            fetches,
+            "{embedder}"
+        );
+    }
+}
+
+#[test]
+fn skipping_the_model_fetches_nothing_even_when_the_config_is_local() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    write_existing_config(home.path(), "[embedder]\nprovider = \"local\"\n");
+    let fakes = Fakes::default();
+
+    // Act
+    run(home.path(), &fakes, &with_model(ModelChoice::Skip)).unwrap();
+
+    // Assert
+    assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_build_without_the_local_embedder_fails_naming_the_feature_and_fetches_nothing() {
+    for (choice, embedder) in [
+        (ModelChoice::Fetch, "[gc]\n"),
+        (
+            ModelChoice::IfConfigured,
+            "[embedder]\nprovider = \"local\"\n",
+        ),
+    ] {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        write_existing_config(home.path(), embedder);
+        let fakes = Fakes {
+            local_unavailable: true,
+            ..Fakes::default()
+        };
+
+        // Act
+        let error = run(home.path(), &fakes, &with_model(choice)).unwrap_err();
+
+        // Assert
+        assert_eq!(error.step, Step::ModelFetch, "{choice:?}");
+        assert!(error.to_string().contains(NEEDS_ONNX), "{error}");
+        assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0, "{choice:?}");
+    }
+}
+
+#[test]
+fn a_build_without_the_local_embedder_still_sets_up_a_model_free_config() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        local_unavailable: true,
+        ..Fakes::default()
+    };
+
+    // Act
+    let result = run(home.path(), &fakes, &with_model(ModelChoice::IfConfigured));
+
+    // Assert
+    result.unwrap();
     assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -705,6 +858,10 @@ fn automatic(
     let out: &Mutex<dyn Write + Send> = &fakes.out;
     let err: &Mutex<dyn Write + Send> = err;
     let model_cached = |_: &str| fakes.model_cached.load(Ordering::SeqCst);
+    let local_available = || {
+        anyhow::ensure!(!fakes.local_unavailable, "{NEEDS_ONNX}");
+        Ok(())
+    };
     let env = SetupEnv {
         home,
         exe: &exe,
@@ -714,6 +871,7 @@ fn automatic(
         loader: &fakes.loader,
         readiness: &fakes.readiness,
         model_cached: &model_cached,
+        local_available: &local_available,
         claude: &fakes.claude,
         recovery: &fakes.recovery,
         out,
@@ -809,7 +967,7 @@ fn automatic_setup_fetches_no_model_and_starts_nothing_else() {
     automatic(home.path(), &fakes, &fakes.service, &err).unwrap();
 
     // Assert
-    assert!(!options.fetch_model);
+    assert_eq!(options.model, ModelChoice::Skip);
     assert!(!options.explicit);
     assert!(options.receipt.is_none());
     assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 0);
