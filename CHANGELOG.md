@@ -6,6 +6,8 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
 
 - Word summaries: `summary.word_min_similarity` (default `0.2`) and `summary.word_min_attach_similarity` (default `0.25`) set how close two items must be, by word similarity, to link or to join a cluster under the model-free profile. See [Summaries](docs/concepts/summaries.md).
