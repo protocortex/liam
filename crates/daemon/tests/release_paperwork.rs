@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-const UNRELEASED_HEADING: &str = "## [Unreleased]";
+const RELEASE_HEADING: &str = "## [0.2.0]";
 const REMOVED_HEADING: &str = "### Removed";
 const ENTRY_MARKER: &str = "- ";
 const REMOVAL_WORDS: [&str; 2] = ["removed", "gone"];
@@ -19,11 +19,11 @@ fn changelog() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn unreleased_section(changelog: &str) -> &str {
+fn release_section(changelog: &str) -> &str {
     let start = changelog
-        .find(UNRELEASED_HEADING)
-        .expect("CHANGELOG.md has an [Unreleased] section");
-    let rest = &changelog[start + UNRELEASED_HEADING.len()..];
+        .find(RELEASE_HEADING)
+        .expect("CHANGELOG.md has a [0.2.0] section");
+    let rest = &changelog[start + RELEASE_HEADING.len()..];
     let end = rest.find("\n## [").unwrap_or(rest.len());
     &rest[..end]
 }
@@ -52,12 +52,12 @@ fn names_ask(entry: &str) -> bool {
 }
 
 #[test]
-fn the_unreleased_section_has_a_removed_heading() {
+fn the_release_section_has_a_removed_heading() {
     // Arrange
     let changelog = changelog();
 
     // Act
-    let section = unreleased_section(&changelog);
+    let section = release_section(&changelog);
 
     // Assert
     assert!(section.contains(REMOVED_HEADING));
@@ -89,12 +89,12 @@ fn v0_1_0_and_v0_1_1_are_marked_pre_release() {
 }
 
 #[test]
-fn every_unreleased_entry_that_names_ask_describes_its_removal() {
+fn every_release_entry_that_names_ask_describes_its_removal() {
     // Arrange
     let changelog = changelog();
 
     // Act
-    let live: Vec<String> = entries(unreleased_section(&changelog))
+    let live: Vec<String> = entries(release_section(&changelog))
         .into_iter()
         .filter(|entry| names_ask(entry))
         .filter(|entry| {
