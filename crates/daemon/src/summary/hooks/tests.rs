@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use liam_store::{child_hash, EmbedError, GraphConfig, NewNode, NodeId};
+use liam_store::{child_hash, EmbedError, GraphConfig, InputVectors, NewNode, NodeId};
 
 use super::*;
 use crate::summary::tree::SummaryBasis;
@@ -660,12 +660,53 @@ async fn six_memories_without_vectors_on_two_topics_get_two_summaries_quoting_th
     assert!(texts.iter().any(|t| BILLING.iter().any(|b| b.contains(t))));
 }
 
+/// The texts of the level one summaries after a words run over the topics,
+/// with a stored vector on every memory or on none.
+async fn word_summary_texts(with_vectors: bool) -> (BTreeSet<String>, usize) {
+    let rig = Rig::new().await;
+    for (n, text) in DEPLOY.iter().chain(BILLING.iter()).enumerate() {
+        let mut node = NewNode::now("fact", format!("Note {n}"), *text)
+            .with_valid_from(Millis(1000 + n as i64));
+        if with_vectors {
+            node = node.with_embedding(axis(n % 2));
+        }
+        rig.store.insert(node).await.unwrap();
+    }
+    let (events, _guard) = crate::test_events::count_events(HOOKS_TARGET);
+    rig.run_words(Arc::new(FixedEmbedder)).await;
+    let texts = rig
+        .live(1)
+        .await
+        .into_iter()
+        .map(|summary| summary.text.as_str().to_string())
+        .collect();
+    (texts, events.at(tracing::Level::WARN))
+}
+
+#[tokio::test]
+async fn memories_with_stored_vectors_give_the_same_word_summaries_and_no_warning() {
+    // Arrange
+    let (without_vectors, _) = word_summary_texts(false).await;
+
+    // Act
+    let (with_vectors, warnings) = word_summary_texts(true).await;
+
+    // Assert
+    assert_eq!(with_vectors.len(), 2);
+    assert_eq!(with_vectors, without_vectors);
+    assert_eq!(warnings, 0);
+}
+
 #[tokio::test]
 async fn each_word_summary_cites_the_events_of_its_members() {
     // Arrange
     let rig = Rig::new().await;
     rig.add_topics().await;
-    let inputs = rig.store.summary_inputs("").await.unwrap();
+    let inputs = rig
+        .store
+        .summary_inputs("", InputVectors::Load)
+        .await
+        .unwrap();
 
     // Act
     rig.run_words(Arc::new(FixedEmbedder)).await;
@@ -813,4 +854,21 @@ async fn the_level_above_is_built_from_summary_text_under_words() {
         .await
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn input_vectors_follow_the_basis() {
+    // Arrange
+    let cases = [
+        (SummaryBasis::Words, InputVectors::Skip),
+        (SummaryBasis::Vectors, InputVectors::Load),
+    ];
+
+    for (basis, expected) in cases {
+        // Act
+        let chosen = input_vectors_for(basis);
+
+        // Assert
+        assert_eq!(chosen, expected);
+    }
 }

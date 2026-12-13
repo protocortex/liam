@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use super::support::{count, fact, injected, StubEmbedder};
+use super::support::{count, fact, injected, ReembedProbe, StubEmbedder};
 use super::*;
-use crate::graph::summaries::child_hash;
+use crate::graph::summaries::{child_hash, InputVectors};
 use crate::types::{
     ChildKind, EventRef, EventRole, NewSummary, PutOutcome, SummaryChild, TreeState,
 };
@@ -557,8 +557,8 @@ async fn the_inputs_are_the_recorded_nodes_of_one_scope_that_have_a_vector() {
     g.insert(fact("no vector")).await.unwrap();
 
     // Act
-    let inputs = g.summary_inputs("").await.unwrap();
-    let work = g.summary_inputs("work").await.unwrap();
+    let inputs = g.summary_inputs("", InputVectors::Load).await.unwrap();
+    let work = g.summary_inputs("work", InputVectors::Load).await.unwrap();
 
     // Assert
     assert_eq!(inputs.len(), 2);
@@ -569,6 +569,47 @@ async fn the_inputs_are_the_recorded_nodes_of_one_scope_that_have_a_vector() {
     assert_eq!(inputs[1].vector, None);
     assert_eq!(work.len(), 1);
     assert_eq!(work[0].scope.as_deref(), Some("work"));
+}
+
+async fn probed_graph_with_vectors() -> Graph<ReembedProbe> {
+    let g = Graph::<ReembedProbe>::open_with_clock(":memory:", GraphConfig::new(DIMS), clock())
+        .await
+        .unwrap();
+    for n in 0..3 {
+        g.insert(fact(&format!("note {n}")).with_embedding(vector()))
+            .await
+            .unwrap();
+    }
+    g
+}
+
+#[tokio::test]
+async fn skipping_the_vectors_reads_none_and_leaves_every_input_without_one() {
+    // Arrange
+    let g = probed_graph_with_vectors().await;
+    let reads_before = g.backend.vector_batch_reads();
+
+    // Act
+    let inputs = g.summary_inputs("", InputVectors::Skip).await.unwrap();
+
+    // Assert
+    assert_eq!(g.backend.vector_batch_reads(), reads_before);
+    assert_eq!(inputs.len(), 3);
+    assert!(inputs.iter().all(|input| input.vector.is_none()));
+}
+
+#[tokio::test]
+async fn loading_the_vectors_reads_them_in_one_batch_and_returns_each() {
+    // Arrange
+    let g = probed_graph_with_vectors().await;
+    let reads_before = g.backend.vector_batch_reads();
+
+    // Act
+    let inputs = g.summary_inputs("", InputVectors::Load).await.unwrap();
+
+    // Assert
+    assert_eq!(g.backend.vector_batch_reads(), reads_before + 1);
+    assert!(inputs.iter().all(|input| input.vector == Some(vector())));
 }
 
 #[tokio::test]
@@ -591,7 +632,7 @@ async fn inputs_with_and_without_vectors_keep_their_order_and_their_own_vectors(
     }
 
     // Act
-    let inputs = g.summary_inputs("").await.unwrap();
+    let inputs = g.summary_inputs("", InputVectors::Load).await.unwrap();
 
     // Assert
     let contents: Vec<&str> = inputs.iter().map(|i| i.content.as_str()).collect();
@@ -620,7 +661,7 @@ async fn an_input_carries_the_producer_its_node_was_sealed_for_and_none_without_
         .unwrap();
 
     // Act
-    let inputs = g.summary_inputs("").await.unwrap();
+    let inputs = g.summary_inputs("", InputVectors::Load).await.unwrap();
 
     // Assert
     let sources = |id: &NodeId| {
@@ -1048,7 +1089,7 @@ async fn summaries_and_inputs_are_handled_with_or_without_vectors() {
                 g.insert(fact("without")).await.unwrap();
 
                 // Act
-                let inputs = g.summary_inputs("").await.unwrap();
+                let inputs = g.summary_inputs("", InputVectors::Load).await.unwrap();
 
                 // Assert
                 let vectors: Vec<Option<Vec<f32>>> =
