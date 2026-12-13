@@ -20,6 +20,7 @@ use crate::envelope::{
     OpenError, RowKind, SealError, Sealer,
 };
 use crate::event::{EventError, LogEvent};
+use crate::wal::frames::FrameReader;
 use crate::wal::{
     encode_frame, numbered_files, read_segment, record_length, segment_paths, sync_dir, WalError,
     PARQUET_EXTENSION,
@@ -181,9 +182,9 @@ pub fn seal_log(
 /// they are, so it needs no key.
 pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
     for partition in partitions(dir)? {
-        let sealed = read_events(&partition)?
-            .iter()
-            .any(|event| matches!(event.payload, crate::event::LogPayload::Sealed(_)));
+        let sealed = any_event(&partition, |event| {
+            matches!(event.payload, crate::event::LogPayload::Sealed(_))
+        })?;
         if sealed {
             return Ok(true);
         }
@@ -195,9 +196,7 @@ pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
 /// would encrypt. It reads the files as they are, so it needs no key.
 pub fn holds_unsealed_records(dir: &Path) -> Result<bool, MigrateError> {
     for partition in partitions(dir)? {
-        let unsealed = read_events(&partition)?
-            .iter()
-            .any(|event| needs_sealing(&event.payload));
+        let unsealed = any_event(&partition, |event| needs_sealing(&event.payload))?;
         if unsealed {
             return Ok(true);
         }
@@ -240,6 +239,31 @@ fn read_events(partition: &Partition) -> Result<Vec<LogEvent>, MigrateError> {
     match &partition.parquet {
         Some(parquet) => Ok(decode_parquet(File::open(parquet)?, partition.sequence)?),
         None => Ok(Vec::new()),
+    }
+}
+
+/// Whether any event of the partition matches. A WAL is read one record at a
+/// time and the read stops at the first match, so damage after it goes
+/// unreported here.
+fn any_event(
+    partition: &Partition,
+    matches: impl Fn(&LogEvent) -> bool,
+) -> Result<bool, MigrateError> {
+    if let Some(wal) = &partition.wal {
+        if let Some(mut reader) = FrameReader::open(wal)? {
+            while let Some((_, event)) = reader.next_event()? {
+                if matches(&event) {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+    }
+    match &partition.parquet {
+        Some(parquet) => Ok(decode_parquet(File::open(parquet)?, partition.sequence)?
+            .iter()
+            .any(matches)),
+        None => Ok(false),
     }
 }
 

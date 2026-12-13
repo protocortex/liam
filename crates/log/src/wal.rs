@@ -44,6 +44,8 @@ const CRC_BYTES: usize = 4;
 pub(crate) const HEADER_BYTES: usize = LENGTH_PREFIX_BYTES + 2 * CRC_BYTES;
 const SEQUENCE_DIGITS: usize = 20;
 
+pub(crate) mod frames;
+
 /// Why a WAL operation failed. `Display` includes the cause on purpose,
 /// because most callers print the plain form.
 #[derive(Debug, thiserror::Error)]
@@ -426,10 +428,8 @@ fn segment_record_count(
     archived: &[ArchivedPartition],
 ) -> Result<Option<u64>, WalError> {
     let wal = dir.join(segment_name(sequence));
-    match fs::read(&wal) {
-        Ok(bytes) => return Ok(Some(scan_segment(&wal, &bytes)?.events.len() as u64)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    if let Some(count) = frames::count_records(&wal, false)? {
+        return Ok(Some(count.records));
     }
     let parquet = dir.join(parquet_name(sequence));
     if !parquet.exists() {
@@ -444,6 +444,25 @@ fn segment_record_count(
             sequence,
             reason: error.to_string(),
         })
+}
+
+#[cfg(test)]
+thread_local! {
+    static WHOLE_SEGMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every read of a whole segment into memory goes through here so tests can
+/// count them.
+fn read_whole_segment(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    WHOLE_SEGMENT_READS.with(|count| count.set(count.get() + 1));
+    fs::read(path)
+}
+
+/// Whole-segment reads made on this thread so far.
+#[cfg(test)]
+fn whole_segment_reads() -> usize {
+    WHOLE_SEGMENT_READS.with(std::cell::Cell::get)
 }
 
 pub(crate) fn encode_frame(length: u32, payload: &[u8]) -> Vec<u8> {
@@ -477,7 +496,7 @@ pub(crate) fn replay(dir: &Path) -> Result<Vec<LogEvent>, WalError> {
 /// that is empty or ends in a torn record is damage. An open segment may end
 /// in an interrupted append, which is dropped.
 pub(crate) fn read_segment(path: &Path, closed: bool) -> Result<Option<Vec<LogEvent>>, WalError> {
-    let bytes = match fs::read(path) {
+    let bytes = match read_whole_segment(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -558,17 +577,39 @@ enum Frame<'a> {
     },
 }
 
+/// A header whose own checksum held: the payload length and checksum it claims.
+pub(crate) struct FrameHeader<'a> {
+    pub(crate) length: usize,
+    pub(crate) payload_crc: &'a [u8],
+}
+
+/// Reads the `HEADER_BYTES` of a record header; `None` when the header
+/// checksum fails, which leaves its length untrusted.
+pub(crate) fn parse_header(header: &[u8]) -> Option<FrameHeader<'_>> {
+    let (prefix, checksums) = header.split_at(LENGTH_PREFIX_BYTES);
+    let (header_crc, payload_crc) = checksums.split_at(CRC_BYTES);
+    if crc32fast::hash(prefix).to_le_bytes() != header_crc {
+        return None;
+    }
+    let length = u32::from_le_bytes(prefix.try_into().expect("prefix is 4 bytes")) as usize;
+    Some(FrameHeader {
+        length,
+        payload_crc,
+    })
+}
+
 /// Classifies the record at the start of `bytes`.
 fn read_frame(bytes: &[u8]) -> Frame<'_> {
     let Some((header, body)) = bytes.split_at_checked(HEADER_BYTES) else {
         return Frame::BadHeader;
     };
-    let (prefix, checksums) = header.split_at(LENGTH_PREFIX_BYTES);
-    let (header_crc, payload_crc) = checksums.split_at(CRC_BYTES);
-    if crc32fast::hash(prefix).to_le_bytes() != header_crc {
+    let Some(FrameHeader {
+        length,
+        payload_crc,
+    }) = parse_header(header)
+    else {
         return Frame::BadHeader;
-    }
-    let length = u32::from_le_bytes(prefix.try_into().expect("prefix is 4 bytes")) as usize;
+    };
     let Some((payload, _)) = body.split_at_checked(length) else {
         return Frame::TornPayload;
     };
@@ -740,22 +781,22 @@ fn reopen_segment(
 ) -> Result<OpenSegment, WalError> {
     let file = OpenOptions::new().append(true).open(path)?;
     let on_disk = file.metadata()?.len();
-    let scan = scan_segment(path, &fs::read(path)?)?;
-    let valid = scan.valid_len;
-    if valid < on_disk {
+    let frames::SegmentCount { records, valid_len } = frames::count_records(path, false)?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    if valid_len < on_disk {
         tracing::warn!(
             segment = %path.display(),
-            dropped_bytes = on_disk - valid,
+            dropped_bytes = on_disk - valid_len,
             "truncating torn final wal record"
         );
-        ops.truncate(&file, valid)?;
+        ops.truncate(&file, valid_len)?;
         ops.sync_file(&file)?;
     }
     Ok(OpenSegment {
         file,
         sequence,
-        size: valid,
-        records: scan.events.len() as u64,
+        size: valid_len,
+        records,
         opened_at: now,
     })
 }
@@ -1890,6 +1931,76 @@ mod tests {
 
         // Assert
         assert_eq!(writer.head(), None);
+    }
+
+    #[test]
+    fn opening_a_writer_counts_records_through_the_frame_reader_without_reading_a_whole_segment() {
+        // Arrange: one segment with a torn tail and nothing below it, then a
+        // closed segment followed by an empty open one.
+        const TORN_RECORDS: usize = 50;
+        const CLOSED_RECORDS: usize = 7;
+        let cases = [
+            ("torn tail, no earlier segment", TORN_RECORDS, true, false),
+            (
+                "closed segment then empty open one",
+                CLOSED_RECORDS,
+                false,
+                true,
+            ),
+        ];
+        for (name, records, torn_tail, empty_successor) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let clock = FakeClock::default();
+            let events: Vec<LogEvent> = (0..records).map(event).collect();
+            write_events(dir.path(), &events, &clock);
+            let segment = wal_path(dir.path(), 0);
+            let valid_len = fs::metadata(&segment).expect("metadata").len();
+            if torn_tail {
+                append_raw(&segment, &frame(&event(records))[..HEADER_BYTES + 2]);
+            }
+            if empty_successor {
+                fs::write(wal_path(dir.path(), 1), b"").expect("write empty segment");
+            }
+            let whole_reads = whole_segment_reads();
+            let frames = frames::FrameReader::frames_read();
+
+            // Act
+            let writer = open(dir.path(), LARGE, &clock);
+
+            // Assert
+            assert_eq!(whole_segment_reads(), whole_reads, "{name}: whole reads");
+            assert_eq!(
+                frames::FrameReader::frames_read() - frames,
+                records,
+                "{name}: frames read"
+            );
+            assert_eq!(
+                writer.head(),
+                Some(LogOffset {
+                    segment: 0,
+                    index: records as u64 - 1
+                }),
+                "{name}: head"
+            );
+            assert_eq!(fs::metadata(&segment).expect("metadata").len(), valid_len);
+            drop(writer);
+
+            // Act: reopen with nothing changed
+            let frames = frames::FrameReader::frames_read();
+            let _writer = open(dir.path(), LARGE, &clock);
+
+            // Assert
+            assert_eq!(
+                whole_segment_reads(),
+                whole_reads,
+                "{name}: whole reads again"
+            );
+            assert_eq!(
+                frames::FrameReader::frames_read() - frames,
+                records,
+                "{name}: frames read again"
+            );
+        }
     }
 
     #[test]
