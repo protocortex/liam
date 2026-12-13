@@ -12,7 +12,7 @@ use liam_log::event::{LogEvent, LogPayload};
 use liam_log::wal::{SystemClock, WalConfig, WalError, WalWriter};
 use liam_log::{LogOffset, LogWriter};
 use liam_model::ModelError;
-use liam_store::{EmbedError, GraphConfig, NewNode, SharedLog, BEGINNING};
+use liam_store::{EmbedError, GraphConfig, NewNode, RetentionPolicy, SharedLog, BEGINNING};
 use tracing::Level;
 
 use super::*;
@@ -1228,4 +1228,180 @@ fn a_leftover_that_cannot_be_removed_is_left_in_place_and_does_not_stop_the_run(
     // Assert
     assert!(a_directory_named_as_a_file.is_dir());
     assert!(unreadable_parent.is_file());
+}
+
+const SWEEP_KIND: &str = "scrap";
+const SWEEP_CONTENT: &str = "scrap";
+const SWEEP_PRODUCER: &str = "client:mcp";
+/// Lets a node pass the 1 ms age a sweep needs on the real clock.
+const SWEEP_AGE_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+const OTHER_LOG_ID: uuid::Uuid = uuid::Uuid::from_u128(7);
+
+fn offset(index: u64) -> LogOffset {
+    LogOffset { segment: 0, index }
+}
+
+fn meta_with_log(log: Option<SnapshotLog>) -> SnapshotMeta {
+    SnapshotMeta {
+        snapshot_id: "snapshot".to_owned(),
+        created_at: Millis(0),
+        log,
+        sha256: String::new(),
+        bytes: 0,
+    }
+}
+
+fn log_at(log_id: uuid::Uuid, head: Option<LogOffset>) -> SnapshotLog {
+    SnapshotLog {
+        log_id,
+        cursor: None,
+        head,
+    }
+}
+
+#[test]
+fn a_snapshot_of_the_same_log_with_a_head_starts_the_sweep_scan_there() {
+    // Arrange
+    let log_id = uuid::Uuid::from_u128(1);
+    let meta = meta_with_log(Some(log_at(log_id, Some(offset(4)))));
+
+    // Act
+    let start = sweep_start(Some(&meta), Some(log_id));
+
+    // Assert
+    assert_eq!(start, Some(offset(4)));
+}
+
+#[test]
+fn a_snapshot_that_cannot_vouch_for_the_log_starts_the_sweep_scan_at_the_beginning() {
+    // Arrange
+    let log_id = uuid::Uuid::from_u128(1);
+    let cases = [
+        ("no meta", None, Some(log_id)),
+        ("no log recorded", Some(meta_with_log(None)), Some(log_id)),
+        (
+            "no head recorded",
+            Some(meta_with_log(Some(log_at(log_id, None)))),
+            Some(log_id),
+        ),
+        (
+            "another log",
+            Some(meta_with_log(Some(log_at(OTHER_LOG_ID, Some(offset(4)))))),
+            Some(log_id),
+        ),
+        (
+            "the store has no log id",
+            Some(meta_with_log(Some(log_at(log_id, Some(offset(4)))))),
+            None,
+        ),
+    ];
+
+    for (name, meta, stored) in cases {
+        // Act
+        let start = sweep_start(meta.as_ref(), stored);
+
+        // Assert
+        assert_eq!(start, None, "{name}");
+    }
+}
+
+/// Q swept, a snapshot taken, then R swept, all under the manifest's source.
+struct SweepsAroundASnapshot {
+    shared: SharedStore,
+    manifest: RunManifest,
+    q: NodeId,
+    r: NodeId,
+}
+
+async fn sweeps_around_a_snapshot(env: &Env) -> SweepsAroundASnapshot {
+    let shared = env.open().await;
+    let manifest = RunManifest::new("run-1".to_owned(), SEED, fingerprint(), Millis(0));
+    let source = manifest.write_source();
+    let policy = RetentionPolicy::keep(SWEEP_KIND, Millis(1)).without_reclaim();
+    let store = shared.get().await.unwrap();
+    let node =
+        || NewNode::now(SWEEP_KIND, SWEEP_CONTENT, SWEEP_CONTENT).with_producer(SWEEP_PRODUCER);
+    let q = store.insert(node()).await.unwrap();
+    tokio::time::sleep(SWEEP_AGE_WAIT).await;
+    store.gc_from(&policy, &source).await.unwrap();
+    let snapshot = store
+        .snapshot(&env.dir.path().join("snapshots"))
+        .await
+        .unwrap();
+    let r = store.insert(node()).await.unwrap();
+    tokio::time::sleep(SWEEP_AGE_WAIT).await;
+    store.gc_from(&policy, &source).await.unwrap();
+    drop(store);
+    let mut manifest = manifest;
+    manifest.snapshot_meta_path = Some(snapshot.meta_path);
+    SweepsAroundASnapshot {
+        shared,
+        manifest,
+        q,
+        r,
+    }
+}
+
+#[tokio::test]
+async fn the_sweeps_before_the_snapshot_are_not_scanned_again() {
+    // Arrange
+    let env = Env::new();
+    let fixture = sweeps_around_a_snapshot(&env).await;
+    let store = fixture.shared.get().await.unwrap();
+
+    // Act
+    let swept = swept_since_snapshot(&store, &fixture.manifest)
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(swept, HashSet::from([fixture.r]));
+}
+
+/// Rewrites the snapshot's metadata file as `edit` changes its JSON.
+fn edit_meta(manifest: &RunManifest, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = manifest.snapshot_meta_path.as_ref().unwrap();
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    edit(&mut meta);
+    std::fs::write(path, serde_json::to_vec(&meta).unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn a_snapshot_that_cannot_be_used_leaves_every_sweep_of_the_run_in_view() {
+    type Break = fn(&mut RunManifest);
+    let breaks: [(&str, Break); 4] = [
+        ("no meta path", |manifest| {
+            manifest.snapshot_meta_path = None
+        }),
+        ("missing meta file", |manifest| {
+            std::fs::remove_file(manifest.snapshot_meta_path.as_ref().unwrap()).unwrap();
+        }),
+        ("no head", |manifest| {
+            edit_meta(manifest, |meta| {
+                meta["log"]["head"] = serde_json::Value::Null
+            });
+        }),
+        ("another log", |manifest| {
+            edit_meta(manifest, |meta| {
+                meta["log"]["log_id"] = OTHER_LOG_ID.to_string().into();
+            });
+        }),
+    ];
+
+    for (name, break_it) in breaks {
+        // Arrange
+        let env = Env::new();
+        let mut fixture = sweeps_around_a_snapshot(&env).await;
+        break_it(&mut fixture.manifest);
+        let store = fixture.shared.get().await.unwrap();
+
+        // Act
+        let swept = swept_since_snapshot(&store, &fixture.manifest)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(swept, HashSet::from([fixture.q, fixture.r]), "{name}");
+    }
 }
