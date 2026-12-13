@@ -73,7 +73,7 @@ The full index is in [docs/README.md](docs/README.md).
 
 ## Status
 
-LIAM is pre-1.0. The latest release is v0.1.1 (macOS on Apple Silicon). v0.2.0 is not released yet. `main` carries more since. See [Status and roadmap](docs/development/status-and-roadmap.md).
+LIAM is pre-1.0. The latest release is v0.2.0 (macOS on Apple Silicon). `main` carries more since. See [Status and roadmap](docs/development/status-and-roadmap.md).
 
 ## License
 
