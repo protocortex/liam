@@ -62,6 +62,8 @@ schemars = "1"
 # straight through to `liam_store::NewNode::with_attributes`.
 serde_json = { version = "1", features = ["raw_value"] }
 time = "0.3"
+# The consolidation run compares the log id a snapshot recorded with the log's.
+uuid = { version = "1", default-features = false }
 # Mode dispatch. Declared directly even though leiden-rs pulls clap in through
 # liam-store anyway, and always will now that ADR-0002 made clustering
 # unconditional: a transitive edge belongs to a crate under no obligation to
@@ -102,8 +104,6 @@ liam-log = { path = "../log", features = ["test-support"] }
 liam-store = { path = "../store", features = ["test-support"] }
 # storelock tests need an isolated, disposable directory per test.
 tempfile = "3"
-# Test log writers implement `LogWriter`, whose `log_id` returns a `Uuid`.
-uuid = { version = "1", default-features = false }
 # The keychain test double returns the key type `KeychainItems::read` names.
 zeroize = "1.9.1"
 # Several tests drive deadlines with a paused clock instead of a real sleep. The `full` feature

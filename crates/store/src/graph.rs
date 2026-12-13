@@ -30,7 +30,8 @@ pub use self::replay::CatchUpReport;
 pub use self::rolled_back::RUN_SOURCE_PREFIX;
 pub use self::scrub::ScrubReport;
 pub use self::snapshot::{
-    recover_interrupted_restore, verify_snapshot, Snapshot, SnapshotLog, SnapshotMeta,
+    recover_interrupted_restore, snapshot_meta, verify_snapshot, Snapshot, SnapshotLog,
+    SnapshotMeta,
 };
 pub use self::stats::{QueryTimings, TierBytes};
 pub use self::summaries::child_hash;

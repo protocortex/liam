@@ -8,12 +8,17 @@
 //! the run's own writes, the snapshot is restored, and `catch_up` replays
 //! everything else that was logged since, so concurrent client writes survive.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context;
 use async_trait::async_trait;
-use liam_store::{ContentEmbedder, DefaultGraph, Millis, NodeId, FOREVER};
+use liam_log::LogOffset;
+use liam_store::{
+    ContentEmbedder, DefaultGraph, Millis, NodeId, SnapshotLog, SnapshotMeta, FOREVER,
+};
+use uuid::Uuid;
 
 use super::dedup::{merge_near_duplicates, LOG_TARGET as DEDUP_LOG_TARGET};
 use super::dedup_cursor;
@@ -56,6 +61,42 @@ const STEPS: [&str; 8] = [
 
 /// Just before the end of time, so every live row is visible.
 const ALL_LIVE: Millis = Millis(FOREVER.0 - 1);
+
+/// Where a scan for the run's sweeps may begin: the head the snapshot recorded,
+/// when the snapshot belongs to the log the database is attached to. Anything
+/// else scans from the start of the log.
+fn sweep_start(meta: Option<&SnapshotMeta>, log_id: Option<Uuid>) -> Option<LogOffset> {
+    let SnapshotLog {
+        log_id: recorded,
+        head,
+        ..
+    } = meta?.log?;
+    (Some(recorded) == log_id).then_some(head).flatten()
+}
+
+/// The nodes the run's own sweeps removed, scanned from the snapshot's head
+/// when it can be trusted, since the snapshot already holds everything before.
+async fn swept_since_snapshot(
+    store: &DefaultGraph,
+    manifest: &RunManifest,
+) -> anyhow::Result<HashSet<NodeId>> {
+    let meta = manifest.snapshot_meta_path.as_deref().and_then(|path| {
+        match liam_store::snapshot_meta(path) {
+            Ok(meta) => Some(meta),
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    "consolidation: the snapshot meta is unreadable, scanning the whole log"
+                );
+                None
+            }
+        }
+    });
+    let after = sweep_start(meta.as_ref(), store.stored_log_id().await?);
+    Ok(store
+        .nodes_swept_by(&manifest.write_source(), after)
+        .await?)
+}
 
 /// What a run is tuned by.
 #[derive(Debug, Clone)]
@@ -505,7 +546,7 @@ impl Consolidator {
             );
             return Ok(StepOutcome::Done);
         }
-        let swept = store.nodes_swept_by(&manifest.write_source()).await?;
+        let swept = swept_since_snapshot(store, manifest).await?;
         let surviving = loaded.without_swept(store, &swept, ALL_LIVE).await?;
         if !surviving.lost.is_empty() {
             return Ok(StepOutcome::Failed(format!(
