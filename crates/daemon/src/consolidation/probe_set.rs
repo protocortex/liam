@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use liam_log::wal::{write_atomically, OsFileOps};
-use liam_store::{DefaultGraph, Millis, NodeId, BEGINNING};
+use liam_store::{DefaultGraph, Millis, NodeId};
 use rand_chacha::rand_core::RngCore;
 use serde::{Deserialize, Serialize};
 
@@ -42,7 +42,7 @@ pub fn probe_set_path_for(database_path: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Picks up to `count` live recorded nodes with content, in an order set by `rng` alone,
+/// Picks at most `count` live recorded nodes with content, in an order set by `rng` alone,
 /// and makes a probe of each. Candidates are ordered by content before the draw
 /// so that stores holding the same content pick the same probes whatever ids
 /// their nodes were given. A page or a summary is never picked: a strict query
@@ -58,32 +58,22 @@ pub async fn pick_probes(
     as_of: Millis,
     count: usize,
 ) -> liam_store::Result<Vec<Probe>> {
-    let ids: HashSet<NodeId> = store
-        .changes_since(BEGINNING)
-        .await?
-        .into_iter()
-        .filter(|change| !change.closed)
-        .map(|change| change.id)
-        .collect();
+    let mut ids = store.probe_candidate_ids(as_of).await?;
 
-    let mut candidates = Vec::new();
-    for id in &ids {
-        if let Some(node) = store.get(id, as_of).await? {
-            let text = node.retrieved.as_text();
-            if !text.is_empty() && !node.retrieved.is_inferred() {
-                candidates.push((text.to_string(), node.id));
-            }
+    let drawn = count.min(ids.len());
+    for i in 0..drawn {
+        let j = i + (rng.next_u64() % (ids.len() - i) as u64) as usize;
+        ids.swap(i, j);
+    }
+    ids.truncate(drawn);
+    let mut candidates = Vec::with_capacity(drawn);
+    for id in ids {
+        // A concurrent write can close a drawn node before it is read, so the
+        // pick may come up short of `count`.
+        if let Some(node) = store.get(&id, as_of).await? {
+            candidates.push((node.retrieved.as_text().to_string(), node.id));
         }
     }
-    candidates
-        .sort_by(|(a, a_id), (b, b_id)| a.cmp(b).then_with(|| a_id.as_str().cmp(b_id.as_str())));
-
-    let drawn = count.min(candidates.len());
-    for i in 0..drawn {
-        let j = i + (rng.next_u64() % (candidates.len() - i) as u64) as usize;
-        candidates.swap(i, j);
-    }
-    candidates.truncate(drawn);
     Ok(candidates
         .into_iter()
         .map(|(content, id)| Probe {
@@ -229,9 +219,10 @@ mod file_tests;
 mod tests {
     use super::*;
     use crate::consolidation::probes::ProbeScore;
-    use liam_store::{GraphConfig, NewNode, FOREVER};
+    use liam_store::{FixedClock, GraphConfig, NewNode, BEGINNING, FOREVER};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+    use std::sync::Arc;
 
     const DIMS: usize = 4;
     /// Just before the end of time, so every live row is visible.
@@ -363,6 +354,177 @@ mod tests {
             assert_eq!(node.retrieved.as_text(), probe.query);
             assert_eq!(probe.relevant.len(), 1);
         }
+    }
+
+    /// The pick before probe candidates came from ids alone: every change read
+    /// and every node loaded, kept as the reference the new pick must match.
+    async fn reference_pick(
+        store: &DefaultGraph,
+        rng: &mut impl RngCore,
+        as_of: Millis,
+        count: usize,
+    ) -> Vec<Probe> {
+        let ids: HashSet<NodeId> = store
+            .changes_since(BEGINNING)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|change| !change.closed)
+            .map(|change| change.id)
+            .collect();
+        let mut candidates = Vec::new();
+        for id in &ids {
+            if let Some(node) = store.get(id, as_of).await.unwrap() {
+                let text = node.retrieved.as_text();
+                if !text.is_empty() && !node.retrieved.is_inferred() {
+                    candidates.push((text.to_string(), node.id));
+                }
+            }
+        }
+        candidates.sort_by(|(a, a_id), (b, b_id)| {
+            a.cmp(b).then_with(|| a_id.as_str().cmp(b_id.as_str()))
+        });
+        let drawn = count.min(candidates.len());
+        for i in 0..drawn {
+            let j = i + (rng.next_u64() % (candidates.len() - i) as u64) as usize;
+            candidates.swap(i, j);
+        }
+        candidates.truncate(drawn);
+        candidates
+            .into_iter()
+            .map(|(content, id)| Probe {
+                name: format!("node:{}", id.as_str()),
+                query: content,
+                relevant: vec![id],
+                embedding: None,
+            })
+            .collect()
+    }
+
+    const SEEDS: u64 = 20;
+    const WRITTEN_AT: Millis = Millis(100);
+    const BETWEEN: Millis = Millis(150);
+    const CLOSED_AT: Millis = Millis(200);
+    const OVERSIZED: usize = 20;
+    const RECORDED_ONLY: usize = 7;
+
+    /// Recorded, duplicate, empty, multi-byte, case-differing, page, closed and
+    /// superseded nodes, the last closed at a finite time after `BETWEEN`.
+    async fn mixed_store(dir: &tempfile::TempDir) -> DefaultGraph {
+        let clock = Arc::new(FixedClock::new(WRITTEN_AT));
+        let path = dir.path().join("mixed.db");
+        let store = DefaultGraph::open_with_clock(
+            path.to_str().unwrap(),
+            GraphConfig::new(DIMS),
+            clock.clone(),
+        )
+        .await
+        .unwrap();
+        for content in ["a", "B", "caf\u{e9} \u{2615}", "dup", "dup", "", "keep"] {
+            store
+                .insert(NewNode::now("fact", content, content))
+                .await
+                .unwrap();
+        }
+        let mut page = NewNode::entity("person", "Kim");
+        page.content = "Kim (person)".to_string();
+        store.upsert_by(page).await.unwrap();
+        let superseded = store
+            .insert(NewNode::now("fact", "old", "old"))
+            .await
+            .unwrap();
+        let removed = store
+            .insert(NewNode::now("fact", "gone", "gone"))
+            .await
+            .unwrap();
+        clock.set(CLOSED_AT);
+        store
+            .supersede(&superseded, NewNode::now("fact", "new", "new"))
+            .await
+            .unwrap();
+        store
+            .supersede(&removed, NewNode::now("fact", "next", "next"))
+            .await
+            .unwrap();
+        store
+    }
+
+    #[tokio::test]
+    async fn the_pick_equals_the_reference_over_every_seed_and_time() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let store = mixed_store(&dir).await;
+
+        for as_of in [AS_OF, BETWEEN] {
+            for count in [PICKED, OVERSIZED] {
+                for seed in 0..SEEDS {
+                    let mut expected_rng = ChaCha8Rng::seed_from_u64(seed);
+                    let mut actual_rng = ChaCha8Rng::seed_from_u64(seed);
+
+                    // Act
+                    let expected = reference_pick(&store, &mut expected_rng, as_of, count).await;
+                    let actual = pick_probes(&store, &mut actual_rng, as_of, count)
+                        .await
+                        .unwrap();
+
+                    // Assert
+                    assert_eq!(
+                        actual, expected,
+                        "as_of {as_of:?} count {count} seed {seed}"
+                    );
+                    assert_eq!(expected_rng.next_u64(), actual_rng.next_u64());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_closed_after_the_time_asked_is_not_a_candidate() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let store = mixed_store(&dir).await;
+
+        // Act
+        let ids = store.probe_candidate_ids(BETWEEN).await.unwrap();
+
+        // Assert
+        for id in &ids {
+            let node = store.get(id, BETWEEN).await.unwrap().unwrap();
+            assert!(!["old", "gone"].contains(&node.retrieved.as_text()));
+        }
+        assert!(!ids.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fewer_candidates_than_the_count_gives_all_of_them_as_the_reference_does() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with(&dir, "seven.db", &contents(RECORDED_ONLY)).await;
+        let mut expected_rng = ChaCha8Rng::seed_from_u64(SEED);
+        let mut actual_rng = ChaCha8Rng::seed_from_u64(SEED);
+
+        // Act
+        let expected = reference_pick(&store, &mut expected_rng, AS_OF, OVERSIZED).await;
+        let actual = pick_probes(&store, &mut actual_rng, AS_OF, OVERSIZED)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(actual.len(), RECORDED_ONLY);
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn no_candidates_gives_an_empty_pick() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_with(&dir, "none.db", &[]).await;
+
+        // Act
+        let ids = store.probe_candidate_ids(AS_OF).await.unwrap();
+
+        // Assert
+        assert!(ids.is_empty());
     }
 
     #[test]
