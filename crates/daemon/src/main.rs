@@ -55,6 +55,7 @@ use config::Config;
 use consolidation_job::{ConsolidationJob, JobSetup};
 use liam_daemon::consolidation::maintenance::standard_steps;
 use liam_daemon::consolidation::shared_store::SharedStore;
+use liam_daemon::idle_release::{spawn_idle_release, Activity};
 use liam_daemon::memory_relief::{release_off_thread, FreedMemory, SystemAllocator};
 use liam_daemon::models::{
     arctic_files_cached, build_embedder, embedder_start, resolve_config_path, resolve_log_dir,
@@ -401,7 +402,9 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         Some(metrics) => server.with_metrics(metrics.clone()),
         None => server,
     };
+    let activity = Arc::new(Activity::new());
     let server = server
+        .with_activity(Arc::clone(&activity))
         .with_shutdown(shutdown.token())
         .with_recall_timeout(config.recall_timeout_secs)
         .with_vocabulary(config::resolve_vocabulary(&config.extraction))
@@ -459,7 +462,8 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     .await?;
     drop(slot);
     let maintenance = spawn_gc(&config, job, run_now);
-    let _start_release = release_after_start(relief);
+    let _start_release = release_after_start(Arc::clone(&relief));
+    let _idle_release = spawn_idle_release(activity, relief, shutdown.token());
     let usage_flush = usage.map(|recorder| {
         UsageFlush::start(UsageFlusher::new(
             recorder,

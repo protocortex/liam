@@ -39,6 +39,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use liam_daemon::consolidation::shared_store::SharedStore;
+use liam_daemon::idle_release::Activity;
 #[cfg(test)]
 use liam_model::Embedder;
 use liam_model::TextKind;
@@ -462,6 +463,7 @@ pub struct MemoryServer {
     consolidator: Option<Arc<ConsolidationJob>>,
     /// Where `recall` reports its timings, when metrics are on.
     metrics: Option<Arc<Metrics>>,
+    activity: Option<Arc<Activity>>,
     tool_router: rmcp::handler::server::tool::ToolRouter<Self>,
 }
 
@@ -576,6 +578,7 @@ impl MemoryServer {
             page_retries: Arc::default(),
             consolidator: None,
             metrics: None,
+            activity: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -654,6 +657,12 @@ impl MemoryServer {
     /// Reports the timings of `recall` to `metrics`.
     pub(crate) fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
+        self
+    }
+
+    /// Marks `activity` on every tool call.
+    pub(crate) fn with_activity(mut self, activity: Arc<Activity>) -> Self {
+        self.activity = Some(activity);
         self
     }
 
@@ -1643,6 +1652,9 @@ impl ServerHandler for MemoryServer {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if let Some(activity) = &self.activity {
+            activity.touch();
+        }
         let tool = request.name.to_string();
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let response = self.tool_router.call(call).await?;
