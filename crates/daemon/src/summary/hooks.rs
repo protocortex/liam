@@ -18,8 +18,8 @@ use liam_daemon::consolidation::hooks::{SummaryCtx, SummaryHook, SummaryReport};
 use liam_daemon::lexical::WordVectors;
 use liam_daemon::models::skips_quietly;
 use liam_store::{
-    ChildKind, ContentEmbedder, DefaultGraph, EmbedError, EventRef, Millis, NewSummary, PutOutcome,
-    Summary, SummaryChild, SummaryInput,
+    ChildKind, ContentEmbedder, DefaultGraph, EmbedError, EventRef, InputVectors, Millis,
+    NewSummary, PutOutcome, Summary, SummaryChild, SummaryInput,
 };
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
@@ -81,6 +81,14 @@ fn summary_draft(summary: &Summary, vector: Option<Vec<f32>>, sources: Vec<Event
         valid_min: summary.valid_min,
         valid_max: summary.valid_max,
         vector,
+    }
+}
+
+/// Word-basis clustering never reads node vectors, so the read is skipped.
+fn input_vectors_for(basis: SummaryBasis) -> InputVectors {
+    match basis {
+        SummaryBasis::Words => InputVectors::Skip,
+        SummaryBasis::Vectors => InputVectors::Load,
     }
 }
 
@@ -203,9 +211,10 @@ impl<'a> Run<'a> {
     }
 
     async fn build_scope(&mut self, scope: &str) -> anyhow::Result<()> {
+        let vectors = input_vectors_for(self.params.basis);
         let inputs = self
             .store
-            .summary_inputs(scope)
+            .summary_inputs(scope, vectors)
             .await
             .context("could not read the nodes to summarize")?;
         let mut items = place(inputs.iter().map(node_draft).collect(), self.params.basis);

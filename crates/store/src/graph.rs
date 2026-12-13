@@ -34,7 +34,7 @@ pub use self::snapshot::{
     SnapshotMeta,
 };
 pub use self::stats::{QueryTimings, TierBytes};
-pub use self::summaries::child_hash;
+pub use self::summaries::{child_hash, InputVectors};
 pub use self::tiers::{
     dequantize, hamming, quantize, IndexedEntry, QuantIndex, Quantized, BITS_PER_WORD,
 };

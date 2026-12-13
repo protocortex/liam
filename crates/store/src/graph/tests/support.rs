@@ -142,6 +142,7 @@ pub(super) struct ReembedProbe {
     /// A log, and whether it was free when the orphan vectors were swept.
     watched: StdMutex<Option<SharedLog>>,
     log_free_at_orphan_sweep: StdMutex<Option<bool>>,
+    vector_batch_reads: AtomicU64,
 }
 
 impl ReembedProbe {
@@ -177,6 +178,11 @@ impl ReembedProbe {
         *self.watched.lock().unwrap() = Some(Arc::clone(log));
     }
 
+    /// How many batched vector reads have run.
+    pub(super) fn vector_batch_reads(&self) -> u64 {
+        self.vector_batch_reads.load(Ordering::SeqCst)
+    }
+
     /// `None` until the orphan vectors have been swept.
     pub(super) fn log_free_at_orphan_sweep(&self) -> Option<bool> {
         *self.log_free_at_orphan_sweep.lock().unwrap()
@@ -195,6 +201,7 @@ impl Backend for ReembedProbe {
             inserted_after_query: StdMutex::new(None),
             watched: StdMutex::new(None),
             log_free_at_orphan_sweep: StdMutex::new(None),
+            vector_batch_reads: AtomicU64::new(0),
         })
     }
     async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
@@ -251,6 +258,14 @@ impl Backend for ReembedProbe {
     }
     async fn vector_get(&self, node_id: &str, dims: usize) -> Result<Option<Vec<f32>>> {
         self.inner.vector_get(node_id, dims).await
+    }
+    async fn vector_get_many(
+        &self,
+        node_ids: &[&str],
+        dims: usize,
+    ) -> Result<std::collections::HashMap<String, Vec<f32>>> {
+        self.vector_batch_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.vector_get_many(node_ids, dims).await
     }
     async fn vector_search(
         &self,

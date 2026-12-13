@@ -7,7 +7,7 @@
 //! union of its children's, so asking where a summary comes from is a lookup
 //! and not a walk down the tree.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use liam_log::event::{BasisRef, DerivedArtifact, LogPayload, ARTIFACT_KIND_SUMMARY};
 use sha2::{Digest, Sha256};
@@ -642,9 +642,14 @@ impl<B: Backend> Graph<B> {
     }
 
     /// The live recorded and extracted nodes of `scope`, with their stored vector
-    /// when they have one, in insertion order. `scope` is the exact scope, '' for the unscoped group, so
-    /// a summary never mixes scopes. Entity pages are left out, being composed.
-    pub async fn summary_inputs(&self, scope: &str) -> Result<Vec<SummaryInput>> {
+    /// when they have one and `vectors` asks for it, in insertion order. `scope`
+    /// is the exact scope, '' for the unscoped group, so a summary never mixes
+    /// scopes. Entity pages are left out, being composed.
+    pub async fn summary_inputs(
+        &self,
+        scope: &str,
+        vectors: InputVectors,
+    ) -> Result<Vec<SummaryInput>> {
         let rows = self
             .backend
             .query(
@@ -667,16 +672,20 @@ impl<B: Backend> Graph<B> {
         let mut listed = self
             .listed_events(&ids.iter().map(String::as_str).collect::<Vec<_>>())
             .await?;
-        let mut vectors = self
-            .backend
-            .vector_get_many(
-                &ids.iter().map(String::as_str).collect::<Vec<_>>(),
-                self.dims,
-            )
-            .await?;
+        let mut stored = match vectors {
+            InputVectors::Load => {
+                self.backend
+                    .vector_get_many(
+                        &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+                        self.dims,
+                    )
+                    .await?
+            }
+            InputVectors::Skip => HashMap::new(),
+        };
         let mut items = Vec::with_capacity(rows.len());
         for (row, id) in rows.iter().zip(ids) {
-            let vector = vectors.remove(&id);
+            let vector = stored.remove(&id);
             let origin_events = listed.remove(&id).unwrap_or_default().origin;
             items.push(SummaryInput {
                 id: NodeId::from_raw(id),
@@ -708,6 +717,15 @@ async fn live_with_hash(tx: &mut dyn BackendTx, hash: &str) -> Result<Option<Str
         )
         .await?;
     rows.first().map(|row| row.get_string(0)).transpose()
+}
+
+/// Whether `summary_inputs` reads the stored vector of each node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputVectors {
+    /// Reads each input's stored vector in one batch.
+    Load,
+    /// Leaves every input's vector empty and runs no vector query.
+    Skip,
 }
 
 /// The kind of child a summary of `level` is made of.
