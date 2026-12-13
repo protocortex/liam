@@ -17,6 +17,7 @@ use liam_daemon::consolidation::run::{
 };
 use liam_daemon::consolidation::settings::{identity, run_settings};
 use liam_daemon::consolidation::shared_store::SharedStore;
+use liam_daemon::memory_relief::{release_off_thread, FreedMemory};
 use liam_daemon::models::{store_embedder, StoreEmbedder};
 use liam_daemon::store_open::LogReopener;
 use liam_log::archive::{
@@ -82,6 +83,8 @@ pub struct JobSetup<'a> {
     pub shutdown: &'a Shutdown,
     /// Where the run reports its measurements, when metrics are on.
     pub metrics: Option<Arc<Metrics>>,
+    /// Hands memory a run freed back to the system once the run ends.
+    pub relief: Arc<dyn FreedMemory>,
 }
 
 /// Model calls the hooks may have in flight at once.
@@ -189,6 +192,7 @@ pub struct ConsolidationJob {
     store: Arc<SharedStore>,
     shutdown: Shutdown,
     metrics: Option<RunMetrics>,
+    relief: Arc<dyn FreedMemory>,
 }
 
 /// Where a run reports to, and what it reads at its end.
@@ -240,6 +244,7 @@ impl ConsolidationJob {
             server,
             shutdown,
             metrics,
+            relief,
         } = setup;
         let maintenance = DaemonMaintenance {
             server: server.clone(),
@@ -295,6 +300,7 @@ impl ConsolidationJob {
             store: server.shared_store(),
             shutdown: shutdown.clone(),
             metrics,
+            relief,
         })
     }
 
@@ -411,6 +417,7 @@ impl ConsolidationJob {
     async fn consolidate(&self) -> anyhow::Result<RunManifest> {
         let started = std::time::Instant::now();
         let run = self.consolidator.consolidate(&self.store).await;
+        release_off_thread(Arc::clone(&self.relief)).await;
         match &run {
             Ok(run) => {
                 report(&run.run_id, run.outcome);

@@ -19,6 +19,7 @@ mod entity_page_build;
 mod entity_pages_and_modes;
 mod entity_pages_in_timeline;
 mod error_replies;
+mod idle_activity;
 mod keyword_recall_without_embedder;
 mod query_limits_and_embed_kinds;
 mod read_tool_errors;

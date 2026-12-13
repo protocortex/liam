@@ -190,6 +190,7 @@ async fn with_tiering_off_the_tier_step_is_skipped() {
         server: &server,
         shutdown: &harness.shutdown,
         metrics: None,
+        relief: Arc::new(NoRelief),
     })
     .unwrap();
 
