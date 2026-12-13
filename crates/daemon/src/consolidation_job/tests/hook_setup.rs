@@ -39,6 +39,7 @@ fn setup<'a>(
         server,
         shutdown: &harness.shutdown,
         metrics,
+        relief: Arc::new(NoRelief),
     }
 }
 

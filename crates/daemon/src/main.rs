@@ -55,7 +55,7 @@ use config::Config;
 use consolidation_job::{ConsolidationJob, JobSetup};
 use liam_daemon::consolidation::maintenance::standard_steps;
 use liam_daemon::consolidation::shared_store::SharedStore;
-use liam_daemon::memory_relief::SystemAllocator;
+use liam_daemon::memory_relief::{release_off_thread, FreedMemory, SystemAllocator};
 use liam_daemon::models::{
     arctic_files_cached, build_embedder, embedder_start, resolve_config_path, resolve_log_dir,
     resolve_snapshot_dir, store_embedder, ArcticLoader, ConfiguredLoader, EmbedderSlot,
@@ -301,6 +301,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     if let Some(warning) = config.missing_config_warning() {
         tracing::warn!("{warning}");
     }
+    let relief: Arc<dyn FreedMemory> = Arc::new(SystemAllocator);
     let start = embedder_start(&config, arctic_files_cached)?;
     let adaptive = config.embedder.resolved_profile() == config::EmbedderProfile::Adaptive;
     let (slot, fetch) = match start {
@@ -314,7 +315,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
                 Arc::new(EmbedderSlot::on_demand(
                     Arc::new(ConfiguredLoader::new(&config)),
                     std::time::Duration::from_secs(config.embedder.idle_unload_secs),
-                    Arc::new(SystemAllocator),
+                    Arc::clone(&relief),
                     shutdown.token(),
                 )),
                 None,
@@ -375,7 +376,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
             slot,
             loader,
             Arc::new(TokioSleeper),
-            Arc::new(SystemAllocator),
+            Arc::clone(&relief),
         );
         embedder_backfill::spawn_backfill_after_fetch(fetch, server.shared_store());
     }
@@ -416,6 +417,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         server: &server,
         shutdown: &shutdown,
         metrics: metrics.clone(),
+        relief: Arc::clone(&relief),
     })?);
     let run_now = job
         .start(config.gc.run_on_start)
@@ -457,6 +459,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     .await?;
     drop(slot);
     let maintenance = spawn_gc(&config, job, run_now);
+    let _start_release = release_after_start(relief);
     let usage_flush = usage.map(|recorder| {
         UsageFlush::start(UsageFlusher::new(
             recorder,
@@ -627,6 +630,11 @@ async fn serve_socket(
         transport::shutdown::DEFAULT_DRAIN_DEADLINE,
     )
     .await
+}
+
+/// Returns what start-up freed, such as the models loaded and dropped, to the system.
+fn release_after_start(relief: Arc<dyn FreedMemory>) -> JoinHandle<()> {
+    tokio::spawn(release_off_thread(relief))
 }
 
 /// The consolidation job on its schedule, on the SAME `Graph` every request
@@ -900,6 +908,27 @@ mod tests {
     use liam_store::{
         relation, FixedClock, GraphConfig, Millis, NewEdge, NewNode, RetentionPolicy,
     };
+
+    #[tokio::test]
+    async fn the_start_releases_freed_memory_once() {
+        // Arrange
+        let relief = Arc::new(RecordingRelief::default());
+
+        // Act
+        release_after_start(relief.clone()).await.unwrap();
+
+        // Assert
+        assert_eq!(relief.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[derive(Default)]
+    struct RecordingRelief(std::sync::atomic::AtomicUsize);
+
+    impl liam_daemon::memory_relief::FreedMemory for RecordingRelief {
+        fn release(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn automatic_setup_runs_for_the_proxy_only() {

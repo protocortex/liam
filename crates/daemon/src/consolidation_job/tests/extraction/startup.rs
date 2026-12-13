@@ -15,6 +15,7 @@ fn started(harness: &Harness, server: &MemoryServer, config: &Config) -> Consoli
         server,
         shutdown: &harness.shutdown,
         metrics: None,
+        relief: Arc::new(NoRelief),
     })
     .unwrap()
 }

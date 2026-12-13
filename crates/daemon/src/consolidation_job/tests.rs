@@ -21,6 +21,7 @@ use super::*;
 use crate::log_startup::test_support::{
     config_in, database_in, embedder, log_dir_in, log_over, standalone_log, ToggledWriter, DIMS,
 };
+use liam_daemon::memory_relief::FreedMemory;
 
 const POLL: std::time::Duration = std::time::Duration::from_millis(5);
 const WAIT_POLLS: usize = 2_000;
@@ -35,6 +36,13 @@ struct Harness {
     config: Config,
     log: SharedLog,
     shutdown: Shutdown,
+}
+
+/// Frees nothing, for the tests that do not look at the release.
+struct NoRelief;
+
+impl FreedMemory for NoRelief {
+    fn release(&self) {}
 }
 
 impl Harness {
@@ -121,6 +129,18 @@ impl Harness {
         hooks: ConsolidationHookSet,
         metrics: Option<Arc<Metrics>>,
     ) -> ConsolidationJob {
+        self.job_relieving(server, probes, reopener, hooks, metrics, Arc::new(NoRelief))
+    }
+
+    fn job_relieving(
+        &self,
+        server: &MemoryServer,
+        probes: Arc<dyn ProbeRunner>,
+        reopener: Option<Arc<dyn StoreReopener>>,
+        hooks: ConsolidationHookSet,
+        metrics: Option<Arc<Metrics>>,
+        relief: Arc<dyn FreedMemory>,
+    ) -> ConsolidationJob {
         ConsolidationJob::with_parts(
             JobSetup {
                 keys: None,
@@ -132,6 +152,7 @@ impl Harness {
                 server,
                 shutdown: &self.shutdown,
                 metrics,
+                relief,
             },
             probes,
             reopener,
@@ -186,6 +207,7 @@ async fn linked_pair(store: &DefaultGraph, kind: &str) {
 }
 
 mod metrics;
+mod relief;
 
 #[tokio::test]
 async fn the_tick_refreshes_clusters_after_the_sweep_through_a_consolidation_run() {
@@ -960,6 +982,7 @@ fn archiving_job(
             server,
             shutdown: &harness.shutdown,
             metrics: None,
+            relief: Arc::new(NoRelief),
         },
         honest(),
         None,

@@ -7,6 +7,13 @@ pub trait FreedMemory: Send + Sync + 'static {
     fn release(&self);
 }
 
+/// Runs `relief` on a blocking thread, since a release can take long enough to stall a worker.
+pub async fn release_off_thread(relief: std::sync::Arc<dyn FreedMemory>) {
+    if let Err(error) = tokio::task::spawn_blocking(move || relief.release()).await {
+        tracing::warn!(%error, "the memory release ended abnormally");
+    }
+}
+
 /// Asks the system allocator to give back the pages it holds but no longer uses.
 /// A no-op on targets without a call for it.
 pub struct SystemAllocator;
