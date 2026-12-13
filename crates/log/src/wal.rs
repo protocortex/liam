@@ -44,6 +44,12 @@ const CRC_BYTES: usize = 4;
 pub(crate) const HEADER_BYTES: usize = LENGTH_PREFIX_BYTES + 2 * CRC_BYTES;
 const SEQUENCE_DIGITS: usize = 20;
 
+#[allow(
+    dead_code,
+    reason = "streaming readers are adopted by callers incrementally"
+)]
+mod frames;
+
 /// Why a WAL operation failed. `Display` includes the cause on purpose,
 /// because most callers print the plain form.
 #[derive(Debug, thiserror::Error)]
@@ -558,17 +564,39 @@ enum Frame<'a> {
     },
 }
 
+/// A header whose own checksum held: the payload length and checksum it claims.
+pub(crate) struct FrameHeader<'a> {
+    pub(crate) length: usize,
+    pub(crate) payload_crc: &'a [u8],
+}
+
+/// Reads the `HEADER_BYTES` of a record header; `None` when the header
+/// checksum fails, which leaves its length untrusted.
+pub(crate) fn parse_header(header: &[u8]) -> Option<FrameHeader<'_>> {
+    let (prefix, checksums) = header.split_at(LENGTH_PREFIX_BYTES);
+    let (header_crc, payload_crc) = checksums.split_at(CRC_BYTES);
+    if crc32fast::hash(prefix).to_le_bytes() != header_crc {
+        return None;
+    }
+    let length = u32::from_le_bytes(prefix.try_into().expect("prefix is 4 bytes")) as usize;
+    Some(FrameHeader {
+        length,
+        payload_crc,
+    })
+}
+
 /// Classifies the record at the start of `bytes`.
 fn read_frame(bytes: &[u8]) -> Frame<'_> {
     let Some((header, body)) = bytes.split_at_checked(HEADER_BYTES) else {
         return Frame::BadHeader;
     };
-    let (prefix, checksums) = header.split_at(LENGTH_PREFIX_BYTES);
-    let (header_crc, payload_crc) = checksums.split_at(CRC_BYTES);
-    if crc32fast::hash(prefix).to_le_bytes() != header_crc {
+    let Some(FrameHeader {
+        length,
+        payload_crc,
+    }) = parse_header(header)
+    else {
         return Frame::BadHeader;
-    }
-    let length = u32::from_le_bytes(prefix.try_into().expect("prefix is 4 bytes")) as usize;
+    };
     let Some((payload, _)) = body.split_at_checked(length) else {
         return Frame::TornPayload;
     };
