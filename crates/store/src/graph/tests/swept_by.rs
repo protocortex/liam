@@ -28,7 +28,7 @@ async fn the_nodes_a_source_swept_are_named_and_another_sources_are_not() {
     live.gc_from(&sweep_facts(), OTHER_SOURCE).await.unwrap();
 
     // Act
-    let named = live.nodes_swept_by(RUN_SOURCE).await.unwrap();
+    let named = live.nodes_swept_by(RUN_SOURCE, None).await.unwrap();
 
     // Assert
     assert_eq!(named, HashSet::from([swept]));
@@ -40,7 +40,7 @@ async fn a_source_that_swept_nothing_names_no_node() {
     let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
     live.insert(fact_at("kept note")).await.unwrap();
 
-    let named = live.nodes_swept_by(RUN_SOURCE).await.unwrap();
+    let named = live.nodes_swept_by(RUN_SOURCE, None).await.unwrap();
 
     assert!(named.is_empty());
 }
@@ -51,7 +51,27 @@ async fn a_store_with_no_log_cannot_say() {
         .await
         .unwrap();
 
-    let result = g.nodes_swept_by(RUN_SOURCE).await;
+    let result = g.nodes_swept_by(RUN_SOURCE, None).await;
 
     assert!(matches!(result, Err(Error::NoEventLog)));
+}
+
+#[tokio::test]
+async fn only_the_nodes_swept_after_the_offset_are_named() {
+    // Arrange
+    let env = Env::new();
+    let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+    live.insert(fact_at("before note")).await.unwrap();
+    live.gc_from(&sweep_facts(), RUN_SOURCE).await.unwrap();
+    live.insert(fact_at("at note")).await.unwrap();
+    live.gc_from(&sweep_facts(), RUN_SOURCE).await.unwrap();
+    let boundary = live.log_position().await.unwrap().head;
+    let after = live.insert(fact_at("after note")).await.unwrap();
+    live.gc_from(&sweep_facts(), RUN_SOURCE).await.unwrap();
+
+    // Act
+    let named = live.nodes_swept_by(RUN_SOURCE, boundary).await.unwrap();
+
+    // Assert
+    assert_eq!(named, HashSet::from([after]));
 }

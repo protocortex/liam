@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use futures_util::StreamExt;
 use liam_log::event::{LogPayload, TombstoneTable};
+use liam_log::LogOffset;
 
 use super::logged_write::HeldLog;
 use super::Graph;
@@ -14,14 +15,19 @@ use crate::ids::NodeId;
 
 impl<B: Backend> Graph<B> {
     /// The ids of the nodes whose tombstones carry `source`, as the log holds
-    /// them now. A consolidation run asks this of its own source to tell the
-    /// nodes its sweep removed on purpose from nodes that vanished otherwise.
+    /// them now, among the records after `after` (all of them when `None`). A
+    /// consolidation run asks this of its own source to tell the nodes its
+    /// sweep removed on purpose from nodes that vanished otherwise.
     ///
     /// # Errors
     ///
     /// Fails without an event log, on a poisoned log, and when the log cannot
     /// be read.
-    pub async fn nodes_swept_by(&self, source: &str) -> Result<HashSet<NodeId>> {
+    pub async fn nodes_swept_by(
+        &self,
+        source: &str,
+        after: Option<LogOffset>,
+    ) -> Result<HashSet<NodeId>> {
         let log = self.log.as_ref().ok_or(Error::NoEventLog)?;
         let (reader, head) = {
             let held = HeldLog::acquire(log).await?;
@@ -31,7 +37,7 @@ impl<B: Backend> Graph<B> {
         let Some(head) = head else {
             return Ok(swept);
         };
-        let mut records = reader.scan_through(None, head);
+        let mut records = reader.scan_through(after, head);
         while let Some(record) = records.next().await {
             let event = record?.event;
             if event.source != source {

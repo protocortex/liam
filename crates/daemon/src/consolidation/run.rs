@@ -505,7 +505,7 @@ impl Consolidator {
             );
             return Ok(StepOutcome::Done);
         }
-        let swept = store.nodes_swept_by(&manifest.write_source()).await?;
+        let swept = store.nodes_swept_by(&manifest.write_source(), None).await?;
         let surviving = loaded.without_swept(store, &swept, ALL_LIVE).await?;
         if !surviving.lost.is_empty() {
             return Ok(StepOutcome::Failed(format!(

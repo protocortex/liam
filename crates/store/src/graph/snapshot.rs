@@ -341,6 +341,16 @@ pub fn verify_snapshot(meta_path: &Path) -> Result<SnapshotMeta> {
     Ok(meta)
 }
 
+/// Reads the metadata file at `meta_path` without touching the snapshot's
+/// database file.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or is not metadata this build can use.
+pub fn snapshot_meta(meta_path: &Path) -> Result<SnapshotMeta> {
+    read_meta(meta_path)
+}
+
 pub(crate) fn restore_files(
     ops: &mut impl SnapshotOps,
     database_path: &Path,
