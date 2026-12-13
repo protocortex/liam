@@ -3,9 +3,10 @@
 //! Read side of the log: a pluggable `LogReader` and a sequential scan over a
 //! log directory.
 //!
-//! A scan is an async stream that loads one segment's events at a time, so a
-//! very large log is never held in memory whole and a caller that stops early
-//! never pays for the segments it did not reach. It runs on the caller's
+//! A scan is an async stream that holds one segment's events, or one batch of
+//! a WAL segment's records, at a time, so a very large log is never held in
+//! memory whole and a caller that stops early never pays for the segments it
+//! did not reach. It runs on the caller's
 //! runtime and owns none. A DuckDB-backed reader can implement `LogReader`
 //! later without changing the writer or the on-disk format.
 
@@ -26,9 +27,9 @@ use crate::archive::{read_manifest, ArchiveError};
 use crate::compactor::{decode_parquet, read_event_count, read_parquet, CompactError};
 use crate::envelope::RowKeyRef;
 use crate::event::LogEvent;
+use crate::wal::frames::{count_frames, FrameReader, Next};
 use crate::wal::{
-    numbered_files, open_segment_sequences, read_segment, segment_paths, WalError,
-    PARQUET_EXTENSION,
+    numbered_files, open_segment_sequences, segment_paths, WalError, PARQUET_EXTENSION,
 };
 use crate::{KeyId, LogOffset};
 
@@ -146,6 +147,7 @@ impl SequentialScanReader {
             through,
             segments: None,
             records: Vec::new().into_iter(),
+            wal: None,
             finished: false,
         };
         Box::pin(stream::unfold(scan, |mut scan| async move {
@@ -178,15 +180,191 @@ struct SegmentFiles {
     archived: Option<PathBuf>,
 }
 
+/// Records kept in memory per blocking call while a WAL segment is yielded.
+/// Frames the scan skips are not counted, since they are not retained.
+const SCAN_BATCH_RECORDS: usize = 64;
+
 /// The stream state behind `SequentialScanReader::scan`. The directory is
-/// listed on the first pull and one segment's records are resident at a time.
+/// listed on the first pull and at most one segment's records, or one batch of
+/// a WAL segment's, are resident at a time.
 struct Scan {
     reader: SequentialScanReader,
     from: Option<LogOffset>,
     through: Option<LogOffset>,
     segments: Option<vec::IntoIter<SegmentFiles>>,
+    /// The records ready to yield: a whole segment, or one WAL batch.
     records: vec::IntoIter<LogRecord>,
+    /// The WAL segment still being yielded, if any.
+    wal: Option<WalCursor>,
     finished: bool,
+}
+
+/// A WAL segment validated end to end and rewound, to be yielded in batches.
+/// It holds the file open, so an unlink does not affect the scan.
+struct WalCursor {
+    sequence: u64,
+    closed: bool,
+    reader: FrameReader,
+    next_index: u64,
+    validated: u64,
+}
+
+/// Where a WAL segment sits in the log and which of its records a scan wants.
+#[derive(Debug, Clone, Copy)]
+struct SegmentBounds {
+    segment: u64,
+    closed: bool,
+    from: Option<LogOffset>,
+    through: Option<LogOffset>,
+}
+
+impl SegmentBounds {
+    fn at(&self, index: u64) -> LogOffset {
+        LogOffset {
+            segment: self.segment,
+            index,
+        }
+    }
+
+    fn keeps(&self, offset: LogOffset) -> bool {
+        self.from.is_none_or(|from| offset > from)
+    }
+
+    /// No record at or after `index` is left to pull.
+    fn exhausted(&self, index: u64, validated: u64) -> bool {
+        index >= validated || self.through.is_some_and(|through| self.at(index) > through)
+    }
+
+    /// An open segment may lose its tail to the writer's rollback, which only
+    /// removes records past the acknowledged head. Ending early is clean only
+    /// when every record up to `through` was already read; a closed segment
+    /// never shrinks, so there it is damage.
+    fn early_end_is_clean(&self, stop_index: u64) -> bool {
+        !self.closed
+            && self
+                .through
+                .is_none_or(|through| through < self.at(stop_index))
+    }
+}
+
+/// One pull of a WAL segment.
+#[derive(Debug)]
+struct Batch {
+    records: Vec<LogRecord>,
+    next_index: u64,
+    /// No record is left to pull: `validated` was reached, or the scan's
+    /// `through` bound was passed, or an open segment ended early.
+    done: bool,
+}
+
+/// Opens the segment and validates it end to end, then rewinds the same
+/// reader for the yielding pass; `None` when the file is gone.
+fn open_validated(path: &Path, closed: bool) -> Result<Option<(FrameReader, u64)>, WalError> {
+    let Some(mut reader) = FrameReader::open(path)? else {
+        return Ok(None);
+    };
+    let count = count_frames(&mut reader, closed)?;
+    reader.rewind()?;
+    Ok(Some((reader, count.records)))
+}
+
+/// Pulls frames from `next_index` towards `validated` until `limit` are kept,
+/// decoding those the scan keeps. The file length is re-read first and bounds
+/// every read, so bytes buffered from before a truncation are never used.
+fn pull_batch(
+    reader: &mut FrameReader,
+    bounds: &SegmentBounds,
+    next_index: u64,
+    validated: u64,
+    limit: usize,
+) -> Result<Batch, WalError> {
+    reader.refresh_len()?;
+    let mut records = Vec::new();
+    let mut index = next_index;
+    let mut ended_early = false;
+    while records.len() < limit {
+        if bounds.exhausted(index, validated) {
+            break;
+        }
+        match pull_frame(reader, bounds, index, &mut records)? {
+            Pulled::Frame => {}
+            Pulled::End if bounds.early_end_is_clean(index) => {
+                tracing::warn!(
+                    segment = bounds.segment,
+                    index,
+                    offset = reader.offset(),
+                    file_len = reader.len(),
+                    "open wal ended before its validated record count, stopping at its last whole record"
+                );
+                ended_early = true;
+                break;
+            }
+            Pulled::End => return Err(incomplete(reader)),
+        }
+        index += 1;
+    }
+    Ok(Batch {
+        records,
+        next_index: index,
+        done: ended_early || bounds.exhausted(index, validated),
+    })
+}
+
+enum Pulled {
+    Frame,
+    End,
+}
+
+/// Reads the next frame and pushes it onto `records` when the scan keeps it.
+/// A closed segment never changes, so a frame that failed only now means the
+/// file was rewritten.
+fn pull_frame(
+    reader: &mut FrameReader,
+    bounds: &SegmentBounds,
+    index: u64,
+    records: &mut Vec<LogRecord>,
+) -> Result<Pulled, WalError> {
+    let offset = bounds.at(index);
+    let start = reader.offset();
+    let pulled = match reader.next_frame() {
+        Ok(Next::End) => Ok(Pulled::End),
+        Ok(Next::Frame(_)) if !bounds.keeps(offset) => Ok(Pulled::Frame),
+        Ok(Next::Frame(payload)) => LogEvent::decode(payload)
+            .map(|event| {
+                records.push(LogRecord::new(offset, event));
+                Pulled::Frame
+            })
+            .map_err(|source| WalError::Decode {
+                segment: reader.path().to_path_buf(),
+                offset: start,
+                source,
+            }),
+        Err(WalError::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(Pulled::End),
+        Err(error) => Err(error),
+    };
+    match pulled {
+        Err(WalError::Corrupt { .. } | WalError::Decode { .. }) if bounds.closed => {
+            Err(incomplete(reader))
+        }
+        other => other,
+    }
+}
+
+fn incomplete(reader: &FrameReader) -> WalError {
+    WalError::IncompleteSegment {
+        segment: reader.path().to_path_buf(),
+    }
+}
+
+impl WalCursor {
+    fn bounds(&self, scan: &Scan) -> SegmentBounds {
+        SegmentBounds {
+            segment: self.sequence,
+            closed: self.closed,
+            from: scan.from,
+            through: scan.through,
+        }
+    }
 }
 
 impl Scan {
@@ -204,6 +382,10 @@ impl Scan {
             if let Some(record) = self.records.next() {
                 return Ok(Some(record));
             }
+            if let Some(cursor) = self.wal.take() {
+                self.pull_wal_batch(cursor).await?;
+                continue;
+            }
             if self.segments.is_none() {
                 let listed = self.reader.list(self.from, self.through).await?;
                 self.segments = Some(listed.into_iter());
@@ -211,15 +393,95 @@ impl Scan {
             let Some(files) = self.segments.as_mut().and_then(Iterator::next) else {
                 return Ok(None);
             };
-            self.records = self.load(&files).await?.into_iter();
+            self.enter(&files).await?;
         }
     }
 
-    /// The records of one segment inside the scan's bounds.
-    async fn load(&self, files: &SegmentFiles) -> Result<Vec<LogRecord>, ReaderError> {
-        let segment = files.sequence;
-        let events = self.reader.read_events(files).await?;
-        Ok(events
+    /// Starts yielding one segment: a WAL one batch at a time, anything else
+    /// whole.
+    async fn enter(&mut self, files: &SegmentFiles) -> Result<(), ReaderError> {
+        let sequence = files.sequence;
+        let events = match self.open_wal(files).await? {
+            WalEntry::Cursor(cursor) => {
+                self.wal = Some(cursor);
+                return Ok(());
+            }
+            WalEntry::Events(events) => events,
+            WalEntry::Gone => self.reader.read_partition(files).await?,
+        };
+        self.records = self.in_bounds(sequence, events).into_iter();
+        Ok(())
+    }
+
+    /// The WAL wins while it exists: the compactor removes a WAL only after its
+    /// Parquet verified, so while the WAL exists it is the only copy known
+    /// good and a twin beside it may be partial or stale.
+    async fn open_wal(&self, files: &SegmentFiles) -> Result<WalEntry, ReaderError> {
+        let sequence = files.sequence;
+        let Some(wal) = files.wal.clone() else {
+            return Ok(WalEntry::Gone);
+        };
+        let closed = !files.open;
+        let opened = tokio::task::spawn_blocking(move || open_validated(&wal, closed))
+            .await
+            .map_err(io::Error::other)?;
+        match opened {
+            Ok(Some((reader, validated))) => {
+                if files.parquet {
+                    self.reader
+                        .ensure_twin_agrees(sequence, validated as usize)
+                        .await?;
+                }
+                Ok(WalEntry::Cursor(WalCursor {
+                    sequence,
+                    closed,
+                    reader,
+                    next_index: 0,
+                    validated,
+                }))
+            }
+            Ok(None) => Ok(WalEntry::Gone), // Compacted after the directory was listed.
+            Err(source) => self
+                .reader
+                .fall_back_to_twin(files, source)
+                .await
+                .map(WalEntry::Events),
+        }
+    }
+
+    /// Pulls the next batch of a WAL segment. Every failure here comes after
+    /// the segment was validated, so it means the file changed underneath the
+    /// scan and is never answered from the twin: records of this segment may
+    /// already have been yielded.
+    async fn pull_wal_batch(&mut self, mut cursor: WalCursor) -> Result<(), ReaderError> {
+        let bounds = cursor.bounds(self);
+        let sequence = cursor.sequence;
+        let (cursor, batch) = tokio::task::spawn_blocking(move || {
+            let batch = pull_batch(
+                &mut cursor.reader,
+                &bounds,
+                cursor.next_index,
+                cursor.validated,
+                SCAN_BATCH_RECORDS,
+            );
+            (cursor, batch)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        let batch = batch.map_err(|source| ReaderError::Wal { sequence, source })?;
+        self.records = batch.records.into_iter();
+        if !batch.done {
+            self.wal = Some(WalCursor {
+                next_index: batch.next_index,
+                ..cursor
+            });
+        }
+        Ok(())
+    }
+
+    /// The records of one whole segment inside the scan's bounds.
+    fn in_bounds(&self, segment: u64, events: Vec<LogEvent>) -> Vec<LogRecord> {
+        events
             .into_iter()
             .zip(0..)
             .map(|(event, index)| LogRecord::new(LogOffset { segment, index }, event))
@@ -227,8 +489,18 @@ impl Scan {
                 self.from.is_none_or(|from| record.offset > from)
                     && self.through.is_none_or(|through| record.offset <= through)
             })
-            .collect())
+            .collect()
     }
+}
+
+/// Where a segment's records come from once its WAL was looked at.
+enum WalEntry {
+    /// A validated WAL to yield in batches.
+    Cursor(WalCursor),
+    /// The twin's events, replacing a damaged WAL.
+    Events(Vec<LogEvent>),
+    /// No WAL to read, so the partition holds the segment.
+    Gone,
 }
 
 impl SequentialScanReader {
@@ -241,31 +513,6 @@ impl SequentialScanReader {
         tokio::task::spawn_blocking(move || list_segments(&dir, from, through))
             .await
             .map_err(io::Error::other)?
-    }
-
-    /// The WAL wins while it exists: the compactor removes a WAL only after its
-    /// Parquet verified, so while the WAL exists it is the only copy known
-    /// good and a twin beside it may be partial or stale. The twin is a
-    /// cross-check of the event count, and the fallback when the WAL is damaged.
-    async fn read_events(&self, files: &SegmentFiles) -> Result<Vec<LogEvent>, ReaderError> {
-        let sequence = files.sequence;
-        if let Some(wal) = files.wal.clone() {
-            let closed = !files.open;
-            let read = tokio::task::spawn_blocking(move || read_segment(&wal, closed))
-                .await
-                .map_err(io::Error::other)?;
-            match read {
-                Ok(Some(events)) => {
-                    if files.parquet {
-                        self.ensure_twin_agrees(sequence, events.len()).await?;
-                    }
-                    return Ok(events);
-                }
-                Ok(None) => {} // Compacted after the directory was listed.
-                Err(source) => return self.fall_back_to_twin(files, source).await,
-            }
-        }
-        self.read_partition(files).await
     }
 
     /// A closed partition from the log directory, or from the archive when the
@@ -437,11 +684,13 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::event::{LogPayload, TombstoneTable, TombstoneTarget};
     use crate::fixtures::{
         compact_segments, event, frame_len, parquet_path, put_parquet, rotating_config, snapshot,
         wal_path, write_log,
     };
-    use crate::wal::{SystemClock, WalWriter, HEADER_BYTES};
+    use crate::wal::frames::FrameReader;
+    use crate::wal::{encode_frame, read_segment, SystemClock, WalWriter, HEADER_BYTES};
     use crate::LogWriter;
 
     type Logged = Vec<(LogOffset, LogEvent)>;
@@ -1189,5 +1438,369 @@ mod tests {
 
         // Assert
         assert_eq!(resumed, after(&logged, Some(at(1, 0))));
+    }
+
+    const LONG_SEGMENT: usize = 200;
+    /// Records in the open-WAL cut-back tests, and how many survive the cut.
+    const OPEN_WAL_RECORDS: usize = 10;
+    const RECORDS_KEPT_AFTER_CUT: usize = OPEN_WAL_RECORDS - 1;
+    /// Records of a closed WAL cut back to this many are no longer all there.
+    const CLOSED_WAL_KEPT_RECORDS: u64 = 99;
+    /// The `BufReader` capacity: a file under it sits in the buffer after the
+    /// first read.
+    const READ_BUFFER_BYTES: u64 = 8 * 1024;
+    const PAYLOAD_BUFFER_BOUND: usize = 4 * 1024;
+
+    /// An event of a few dozen bytes, with a distinct id per index below 1000.
+    fn small_event(index: usize) -> LogEvent {
+        let mut small = event(index);
+        small.event_id = format!("e{index:03}");
+        small.source = "s".into();
+        small.payload = LogPayload::Tombstone(vec![TombstoneTarget {
+            table: TombstoneTable::Nodes,
+            id: "n".into(),
+        }]);
+        small
+    }
+
+    fn small_events(count: usize) -> Vec<LogEvent> {
+        (0..count).map(small_event).collect()
+    }
+
+    fn frame_of(event: &LogEvent) -> Vec<u8> {
+        let payload = event.encode().expect("encode event");
+        encode_frame(payload.len() as u32, &payload)
+    }
+
+    fn write_wal(dir: &Path, sequence: u64, events: &[LogEvent]) -> PathBuf {
+        let path = wal_path(dir, sequence);
+        fs::write(&path, events.iter().flat_map(frame_of).collect::<Vec<u8>>()).expect("write wal");
+        path
+    }
+
+    /// Segment 0 holding `count` small events, closed by a one record
+    /// segment 1, with everything the scan yields in order.
+    fn closed_wal(dir: &Path, count: usize) -> (Vec<LogEvent>, Logged) {
+        let events = small_events(count);
+        write_wal(dir, 0, &events);
+        write_wal(dir, 1, &[small_event(count)]);
+        let mut logged: Logged = events
+            .iter()
+            .zip(0..)
+            .map(|(event, index)| (at(0, index), event.clone()))
+            .collect();
+        logged.push((at(1, 0), small_event(count)));
+        (events, logged)
+    }
+
+    fn whole_bounds(closed: bool) -> SegmentBounds {
+        SegmentBounds {
+            segment: 0,
+            closed,
+            from: None,
+            through: None,
+        }
+    }
+
+    /// What a whole-segment read yields for the segment inside the bounds.
+    fn reference(path: &Path, bounds: &SegmentBounds) -> Logged {
+        read_segment(path, bounds.closed)
+            .expect("read segment")
+            .expect("segment exists")
+            .into_iter()
+            .zip(0..)
+            .map(|(event, index)| (at(bounds.segment, index), event))
+            .filter(|(offset, _)| {
+                bounds.from.is_none_or(|from| *offset > from)
+                    && bounds.through.is_none_or(|through| *offset <= through)
+            })
+            .collect()
+    }
+
+    fn cursor_over(path: &Path, closed: bool) -> WalCursor {
+        let (reader, validated) = open_validated(path, closed)
+            .expect("validate segment")
+            .expect("segment exists");
+        WalCursor {
+            sequence: 0,
+            closed,
+            reader,
+            next_index: 0,
+            validated,
+        }
+    }
+
+    fn next_batch(cursor: &mut WalCursor, bounds: &SegmentBounds) -> Result<Batch, WalError> {
+        let batch = pull_batch(
+            &mut cursor.reader,
+            bounds,
+            cursor.next_index,
+            cursor.validated,
+            SCAN_BATCH_RECORDS,
+        )?;
+        cursor.next_index = batch.next_index;
+        Ok(batch)
+    }
+
+    /// The length to cut a segment of ten equal frames back to.
+    type CutFor = fn(u64) -> u64;
+
+    fn truncate_in_place(path: &Path, len: u64) {
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open wal")
+            .set_len(len)
+            .expect("truncate wal");
+    }
+
+    #[test]
+    fn a_wal_is_pulled_in_batches_without_reading_ahead() {
+        // Arrange
+        let cases = [
+            (63, vec![63]),
+            (64, vec![64]),
+            (65, vec![64, 1]),
+            (200, vec![64, 64, 64, 8]),
+        ];
+        for (count, expected) in cases {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = write_wal(dir.path(), 0, &small_events(count));
+            let mut cursor = cursor_over(&path, true);
+            let bounds = whole_bounds(true);
+            let mut sizes = Vec::new();
+
+            // Act
+            loop {
+                let frames = FrameReader::frames_read();
+                let batch = next_batch(&mut cursor, &bounds).expect("pull batch");
+
+                // Assert
+                assert_eq!(
+                    FrameReader::frames_read() - frames,
+                    batch.records.len(),
+                    "{count} records: frames read"
+                );
+                assert!(cursor.reader.buffer_capacity() < PAYLOAD_BUFFER_BOUND);
+                sizes.push(batch.records.len());
+                if batch.done {
+                    break;
+                }
+            }
+            assert_eq!(sizes, expected, "{count} records");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bounded_scan_of_a_long_wal_equals_the_reference_read() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        closed_wal(dir.path(), LONG_SEGMENT);
+        let bounds = SegmentBounds {
+            from: Some(at(0, 50)),
+            through: Some(at(0, 150)),
+            ..whole_bounds(true)
+        };
+
+        // Act
+        let (scanned, error) = drain(
+            local_reader(dir.path()).scan_through(bounds.from, bounds.through.expect("through")),
+        )
+        .await;
+
+        // Assert
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(scanned, reference(&wal_path(dir.path(), 0), &bounds));
+    }
+
+    #[test]
+    fn a_wal_rewritten_in_place_under_a_buffered_reader_is_an_incomplete_segment() {
+        // Arrange
+        const RECORDS: usize = 100;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_wal(dir.path(), 0, &small_events(RECORDS));
+        let file_len = fs::metadata(&path).expect("metadata").len();
+        assert!(file_len < READ_BUFFER_BYTES, "{file_len} bytes");
+        let mut cursor = cursor_over(&path, true);
+        let bounds = whole_bounds(true);
+        let first = next_batch(&mut cursor, &bounds).expect("first batch");
+        assert_eq!(first.records.len(), SCAN_BATCH_RECORDS);
+        truncate_in_place(&path, file_len / RECORDS as u64 * CLOSED_WAL_KEPT_RECORDS);
+
+        // Act
+        let second = next_batch(&mut cursor, &bounds);
+
+        // Assert
+        assert!(
+            matches!(second, Err(WalError::IncompleteSegment { .. })),
+            "{second:?}"
+        );
+    }
+
+    #[test]
+    fn a_closed_wal_with_a_payload_damaged_in_place_after_the_first_batch_is_an_incomplete_segment()
+    {
+        // Arrange
+        const RECORDS: usize = 400;
+        const DAMAGED_INDEX: u64 = 300;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_wal(dir.path(), 0, &small_events(RECORDS));
+        let frame = fs::metadata(&path).expect("metadata").len() / RECORDS as u64;
+        let damaged_at = (DAMAGED_INDEX * frame) as usize + HEADER_BYTES;
+        assert!(damaged_at as u64 > 2 * READ_BUFFER_BYTES, "{damaged_at}");
+        let mut cursor = cursor_over(&path, true);
+        let bounds = whole_bounds(true);
+        next_batch(&mut cursor, &bounds).expect("first batch");
+        let mut bytes = fs::read(&path).expect("read wal");
+        bytes[damaged_at] ^= 0xFF;
+        fs::write(&path, bytes).expect("damage payload in place");
+
+        // Act
+        let outcome = loop {
+            match next_batch(&mut cursor, &bounds) {
+                Ok(batch) if !batch.done => {}
+                other => break other,
+            }
+        };
+
+        // Assert
+        assert!(
+            matches!(outcome, Err(WalError::IncompleteSegment { .. })),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wal_rewritten_mid_scan_stops_the_scan_without_falling_back_to_its_twin() {
+        // Arrange
+        const RECORDS: usize = 100;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (events, logged) = closed_wal(dir.path(), RECORDS);
+        put_parquet(dir.path(), 0, &events).await;
+        let path = wal_path(dir.path(), 0);
+        let file_len = fs::metadata(&path).expect("metadata").len();
+        let mut stream = local_reader(dir.path()).scan(None);
+        let mut first = Logged::new();
+        for _ in 0..SCAN_BATCH_RECORDS {
+            first.push(pair(
+                stream
+                    .next()
+                    .await
+                    .expect("item")
+                    .expect("record of the first batch"),
+            ));
+        }
+        truncate_in_place(&path, file_len / RECORDS as u64 * CLOSED_WAL_KEPT_RECORDS);
+
+        // Act
+        let (rest, error) = drain(stream).await;
+
+        // Assert
+        assert!(rest.is_empty(), "no record after the first batch");
+        assert_eq!(first, logged[..SCAN_BATCH_RECORDS]);
+        assert!(
+            matches!(
+                error,
+                Some(ReaderError::Wal {
+                    sequence: 0,
+                    source: WalError::IncompleteSegment { .. }
+                })
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wal_unlinked_mid_scan_is_still_read_through_the_held_file() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (events, logged) = closed_wal(dir.path(), LONG_SEGMENT);
+        put_parquet(dir.path(), 0, &events).await;
+        let mut stream = local_reader(dir.path()).scan(None);
+        let first = pair(stream.next().await.expect("item").expect("first record"));
+
+        // Act
+        fs::remove_file(wal_path(dir.path(), 0)).expect("unlink wal");
+        let (rest, error) = drain(stream).await;
+
+        // Assert
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!([vec![first], rest].concat(), logged);
+    }
+
+    #[test]
+    fn a_record_appended_to_an_open_wal_between_the_passes_is_not_yielded() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_wal(dir.path(), 0, &small_events(OPEN_WAL_RECORDS));
+        let mut cursor = cursor_over(&path, false);
+        append_bytes(&path, &frame_of(&small_event(OPEN_WAL_RECORDS)));
+
+        // Act
+        let batch = next_batch(&mut cursor, &whole_bounds(false)).expect("pull batch");
+
+        // Assert
+        assert_eq!(batch.records.len(), OPEN_WAL_RECORDS);
+        assert!(batch.done);
+    }
+
+    #[test]
+    fn an_open_wal_cut_back_between_the_passes_ends_cleanly_unless_through_needs_the_lost_record() {
+        // Arrange
+        let cuts: [(&str, CutFor); 2] = [
+            ("after the last surviving record", |frame| {
+                RECORDS_KEPT_AFTER_CUT as u64 * frame
+            }),
+            ("in the middle of the first lost record", |frame| {
+                RECORDS_KEPT_AFTER_CUT as u64 * frame + frame / 2
+            }),
+        ];
+        let through = Some(at(0, RECORDS_KEPT_AFTER_CUT as u64));
+        for (label, cut) in cuts {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let path = write_wal(dir.path(), 0, &small_events(OPEN_WAL_RECORDS));
+            let whole = reference(&path, &whole_bounds(false));
+            let frame = fs::metadata(&path).expect("metadata").len() / OPEN_WAL_RECORDS as u64;
+            let mut unbounded = cursor_over(&path, false);
+            let mut bounded = cursor_over(&path, false);
+            truncate_in_place(&path, cut(frame));
+
+            // Act
+            let open_ended = next_batch(&mut unbounded, &whole_bounds(false));
+            let through_lost = next_batch(
+                &mut bounded,
+                &SegmentBounds {
+                    through,
+                    ..whole_bounds(false)
+                },
+            );
+
+            // Assert
+            let batch = open_ended.expect("an unbounded scan stops cleanly");
+            let yielded: Logged = batch.records.into_iter().map(pair).collect();
+            assert_eq!(yielded, whole[..RECORDS_KEPT_AFTER_CUT], "{label}");
+            assert!(batch.done, "{label}");
+            assert!(
+                matches!(through_lost, Err(WalError::IncompleteSegment { .. })),
+                "{label}: {through_lost:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wal_that_is_gone_is_none_and_an_empty_open_wal_pulls_nothing() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let empty = write_wal(dir.path(), 0, &[]);
+
+        // Act
+        let gone = open_validated(&wal_path(dir.path(), 5), true).expect("validate");
+        let batch =
+            next_batch(&mut cursor_over(&empty, false), &whole_bounds(false)).expect("pull");
+
+        // Assert
+        assert!(gone.is_none());
+        assert!(batch.records.is_empty());
+        assert!(batch.done);
     }
 }

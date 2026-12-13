@@ -18,7 +18,7 @@ thread_local! {
 /// A record-by-record reader over one WAL file.
 ///
 /// Every read is bounded by `len`, the file length when the reader was opened
-/// or last rewound, so bytes appended or left over past it are never read.
+/// or last refreshed, so bytes appended or left over past it are never read.
 pub(crate) struct FrameReader {
     path: PathBuf,
     reader: BufReader<File>,
@@ -113,9 +113,35 @@ impl FrameReader {
             })
     }
 
+    /// Goes back to the first record and re-reads the file length from the
+    /// open descriptor.
+    pub(crate) fn rewind(&mut self) -> io::Result<()> {
+        self.reader.seek(SeekFrom::Start(0))?;
+        self.refresh_len()?;
+        self.offset = 0;
+        self.ended = false;
+        Ok(())
+    }
+
+    /// Re-reads the file length from the open descriptor, so a file cut back
+    /// since the last read is never read past its new end from buffered bytes.
+    pub(crate) fn refresh_len(&mut self) -> io::Result<()> {
+        self.len = self.reader.get_ref().metadata()?.len();
+        Ok(())
+    }
+
     /// Where the next record starts.
     pub(crate) fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// The file length this reader is bounded by.
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     fn advance(&mut self) -> Result<Step, WalError> {
@@ -520,6 +546,25 @@ mod tests {
         // Assert
         assert_eq!(first, Some(Outcome::Corrupt(frame_len(&event(0)))));
         assert_eq!(second, first);
+    }
+
+    #[test]
+    fn rewinding_restarts_at_the_first_record_and_sees_a_longer_file() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_segment(&dir, &records(2));
+        let mut reader = FrameReader::open(&path).expect("open").expect("exists");
+        let first = count_frames(&mut reader, false).expect("first pass");
+        fs::write(&path, records(3)).expect("grow segment");
+
+        // Act
+        reader.rewind().expect("rewind");
+        let second = count_frames(&mut reader, false).expect("second pass");
+
+        // Assert
+        assert_eq!(first.records, 2);
+        assert_eq!(second.records, 3);
+        assert_eq!(second.valid_len, reader.len());
     }
 
     #[test]
