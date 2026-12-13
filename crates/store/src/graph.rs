@@ -66,6 +66,7 @@ mod log_open;
 mod logged_plan;
 mod logged_write;
 mod node_events;
+mod probe_candidates;
 mod projection;
 mod rebuild;
 mod reembed;
