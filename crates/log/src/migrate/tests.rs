@@ -314,3 +314,108 @@ async fn a_log_is_said_to_hold_sealed_records_only_once_one_is_sealed() {
     assert!(!before);
     assert!(holds_sealed_records(fixture.dir.path()).unwrap());
 }
+
+/// What one record of a hand-built WAL is, relative to the check under test.
+#[derive(Clone, Copy)]
+enum Record {
+    /// A record the check looks for.
+    Hit,
+    /// A valid record the check does not match.
+    Miss,
+    /// A record whose payload was damaged after its checksum was written.
+    Damaged,
+}
+
+/// How a check ends: `Some(found)` for a normal result, `None` for the
+/// corruption error.
+type Verdict = Option<bool>;
+
+fn sealed_event(index: usize) -> LogEvent {
+    let keys = tempfile::tempdir().unwrap();
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let plain = node_event(index);
+    let hints = NodeKeyHints::default().hints(&plain);
+    Sealer::new(registry).seal(&plain, &hints).unwrap()
+}
+
+fn frame_of(event: &LogEvent, damaged: bool) -> Vec<u8> {
+    let payload = event.encode().unwrap();
+    let mut frame = encode_frame(record_length(payload.len()).unwrap(), &payload);
+    if damaged {
+        *frame.last_mut().unwrap() ^= 0xFF;
+    }
+    frame
+}
+
+fn wal_holding(layout: &[Record], hit: &LogEvent, miss: &LogEvent) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = layout
+        .iter()
+        .flat_map(|record| match record {
+            Record::Hit => frame_of(hit, false),
+            Record::Miss => frame_of(miss, false),
+            Record::Damaged => frame_of(miss, true),
+        })
+        .collect();
+    fs::write(wal_path(dir.path(), 0), bytes).unwrap();
+    dir
+}
+
+fn verdict(result: Result<bool, MigrateError>) -> Verdict {
+    match result {
+        Ok(found) => Some(found),
+        Err(MigrateError::Wal(WalError::Corrupt { .. })) => None,
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+fn early_stop_table() -> Vec<(&'static str, Vec<Record>, Verdict)> {
+    use Record::{Damaged, Hit, Miss};
+    vec![
+        (
+            "a match before a corrupt tail",
+            vec![Hit, Damaged, Miss],
+            Some(true),
+        ),
+        (
+            "no match and a corrupt tail",
+            vec![Miss, Damaged, Miss],
+            None,
+        ),
+        (
+            "damage before the first match",
+            vec![Damaged, Hit, Miss],
+            None,
+        ),
+        ("a match after a miss", vec![Miss, Hit], Some(true)),
+        ("an empty open partition", vec![], Some(false)),
+    ]
+}
+
+#[test]
+fn holds_sealed_records_stops_at_the_first_match_and_never_skips_earlier_damage() {
+    for (name, layout, expected) in early_stop_table() {
+        // Arrange
+        let dir = wal_holding(&layout, &sealed_event(0), &node_event(1));
+
+        // Act
+        let found = verdict(holds_sealed_records(dir.path()));
+
+        // Assert
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
+#[test]
+fn holds_unsealed_records_stops_at_the_first_match_and_never_skips_earlier_damage() {
+    for (name, layout, expected) in early_stop_table() {
+        // Arrange
+        let dir = wal_holding(&layout, &node_event(1), &sealed_event(0));
+
+        // Act
+        let found = verdict(holds_unsealed_records(dir.path()));
+
+        // Assert
+        assert_eq!(found, expected, "{name}");
+    }
+}
