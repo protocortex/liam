@@ -2033,6 +2033,7 @@ dependencies = [
  "leiden-rs",
  "liam-log",
  "libsql",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

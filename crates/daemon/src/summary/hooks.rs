@@ -17,20 +17,48 @@ use liam_daemon::config::SummaryConfig;
 use liam_daemon::consolidation::hooks::{SummaryCtx, SummaryHook, SummaryReport};
 use liam_daemon::lexical::WordVectors;
 use liam_daemon::models::skips_quietly;
+use liam_store::cluster::Edge;
 use liam_store::{
     ChildKind, ContentEmbedder, DefaultGraph, EmbedError, EventRef, InputVectors, Millis,
-    NewSummary, PutOutcome, Summary, SummaryChild, SummaryInput,
+    NewSummary, PutOutcome, Summary, SummaryChild, SummaryInput, TreeState,
 };
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::extractive::{self, Chosen, Member, WordMember, Written};
 use super::tree::{
-    detect_cold, plan_level, should_descend, Features, LevelRequest, Point, PreviousCluster,
-    Regeneration, SummaryBasis, TreeParams,
+    detect_cold, plan_level, should_descend, ChangePlan, Features, LevelRequest, Point,
+    PreviousCluster, Regeneration, SummaryBasis, TreeParams,
 };
 
 const MILLIS_PER_HOUR: i64 = 3_600_000;
+
+/// Plans one level on a blocking thread, since clustering runs long. A panic in
+/// it comes back as an error, like a clustering that failed.
+async fn plan_off_thread(
+    scope: String,
+    level: u8,
+    points: Vec<Point>,
+    previous: Vec<PreviousCluster>,
+    state: Option<TreeState>,
+    params: TreeParams,
+    cluster_fn: fn(usize, &[Edge]) -> Vec<usize>,
+) -> anyhow::Result<ChangePlan> {
+    let planned = tokio::task::spawn_blocking(move || {
+        let request = LevelRequest {
+            scope: &scope,
+            level,
+            points: &points,
+            previous: &previous,
+            state: state.as_ref(),
+            now: Millis::now(),
+        };
+        plan_level(&request, &params, &cluster_fn)
+    })
+    .await
+    .context("the planning task failed")?;
+    Ok(planned?)
+}
 
 pub struct SummaryHooks {
     pub config: SummaryConfig,
@@ -247,18 +275,24 @@ impl<'a> Run<'a> {
         }
         let state = self.store.tree_state(scope, level).await?;
         let points: Vec<Point> = items.iter().map(|item| item.point.clone()).collect();
-        let request = LevelRequest {
-            scope,
+        let plan = match plan_off_thread(
+            scope.to_string(),
             level,
-            points: &points,
-            previous: &previous,
-            state: state.as_ref(),
-            now: Millis::now(),
-        };
-        let plan = match plan_level(&request, &self.params, &detect_cold) {
+            points,
+            previous.clone(),
+            state,
+            self.params.clone(),
+            detect_cold,
+        )
+        .await
+        {
             Ok(plan) => plan,
             Err(error) => {
-                warn!(level, %error, "summary: the level is left as it was");
+                warn!(
+                    level,
+                    error = format!("{error:#}"),
+                    "summary: the level is left as it was"
+                );
                 self.report.unwritten += 1;
                 return Ok(false);
             }
