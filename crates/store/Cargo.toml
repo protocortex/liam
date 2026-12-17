@@ -41,6 +41,8 @@ tokio = { version = "1", features = ["rt", "sync"] }
 # exact semantics. A caret range lets `cargo update` move them silently, which
 # is the failure this crate's own VERSION CHECK comments exist to prevent.
 leiden-rs = "=0.8.1"
+# The pool Leiden runs inside, so its thread count does not follow the host.
+rayon = "1.12"
 
 [features]
 # Constructors for typed text and hits, for tests in other crates that build

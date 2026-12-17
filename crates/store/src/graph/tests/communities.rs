@@ -670,3 +670,167 @@ async fn community_groups_refreshes_before_reading() {
         "a store that has never clustered must still refresh first"
     );
 }
+
+mod one_thread_leiden {
+    use crate::cluster::{config, detect, Edge};
+    use leiden_rs::{GraphData, GraphDataBuilder, Leiden, Partition};
+
+    const EDGES_PER_NODE: usize = 8;
+    const LCG_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
+    const LCG_INCREMENT: u64 = 1_442_695_040_888_963_407;
+    const LCG_SEED: u64 = 7;
+
+    fn random_edges(node_count: usize) -> Vec<Edge> {
+        seeded_edges(node_count, EDGES_PER_NODE, LCG_SEED)
+    }
+
+    fn seeded_edges(node_count: usize, edges_per_node: usize, seed: u64) -> Vec<Edge> {
+        let mut state = seed;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(LCG_MULTIPLIER)
+                .wrapping_add(LCG_INCREMENT);
+            (state >> 33) as usize % node_count
+        };
+        (0..node_count)
+            .flat_map(|node| (0..edges_per_node).map(move |_| node))
+            .map(|node| Edge(node, next()))
+            .collect()
+    }
+
+    fn graph_of(node_count: usize, edges: &[Edge]) -> GraphData {
+        let mut builder = GraphDataBuilder::new(node_count);
+        for Edge(u, v) in edges {
+            let _ = builder.add_edge(*u, *v, 1.0);
+        }
+        builder.build().expect("graph builds")
+    }
+
+    fn in_pool<T: Send>(threads: usize, job: impl FnOnce() -> T + Send) -> T {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("reference pool builds")
+            .install(job)
+    }
+
+    fn cold_in_pool(threads: usize, graph: &GraphData, node_count: usize) -> Vec<usize> {
+        in_pool(threads, || {
+            let result = Leiden::new(config()).run(graph).expect("leiden runs");
+            (0..node_count)
+                .map(|i| result.partition.community_of(i))
+                .collect()
+        })
+    }
+
+    fn warm_in_pool(
+        threads: usize,
+        graph: &GraphData,
+        seed: Vec<usize>,
+        node_count: usize,
+    ) -> Vec<usize> {
+        in_pool(threads, || {
+            let result = Leiden::new(config())
+                .run_with_initial_partition(graph, Partition::from_membership(seed))
+                .expect("leiden runs");
+            (0..node_count)
+                .map(|i| result.partition.community_of(i))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn detect_matches_the_reference_pools_at_every_size() {
+        for node_count in [500, 2_000, 10_000] {
+            // Arrange
+            let edges = random_edges(node_count);
+            let graph = graph_of(node_count, &edges);
+
+            // Act
+            let detected = detect(node_count, &edges, None);
+
+            // Assert
+            assert_eq!(
+                detected,
+                cold_in_pool(8, &graph, node_count),
+                "{node_count} nodes, 8 threads"
+            );
+            assert_eq!(
+                detected,
+                cold_in_pool(2, &graph, node_count),
+                "{node_count} nodes, 2 threads"
+            );
+        }
+    }
+
+    #[test]
+    fn detect_matches_the_reference_pools_where_refinement_branches_on_thread_count() {
+        // The refinement path depends on a threshold scaled by the pool size,
+        // which splits pools of different sizes once there are 5 to 16 communities.
+        for (node_count, edges_per_node, seed) in [
+            (40, 1, 1),
+            (45, 1, 2),
+            (50, 1, 3),
+            (55, 1, 4),
+            (60, 1, 5),
+            (48, 2, 6),
+            (52, 2, 7),
+        ] {
+            // Arrange
+            let edges = seeded_edges(node_count, edges_per_node, seed);
+            let graph = graph_of(node_count, &edges);
+
+            // Act
+            let detected = detect(node_count, &edges, None);
+
+            // Assert
+            let label = format!("{node_count} nodes, {edges_per_node} edges each, seed {seed}");
+            let communities = detected
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            assert!(
+                (5..=16).contains(&communities),
+                "{label}: {communities} communities"
+            );
+            assert_eq!(
+                detected,
+                cold_in_pool(2, &graph, node_count),
+                "{label}, 2 threads"
+            );
+            assert_eq!(
+                detected,
+                cold_in_pool(8, &graph, node_count),
+                "{label}, 8 threads"
+            );
+        }
+    }
+
+    #[test]
+    fn a_warm_detect_matches_the_reference_pools() {
+        // Arrange
+        let node_count = 2_000;
+        let edges = random_edges(node_count);
+        let graph = graph_of(node_count, &edges);
+        let seed: Vec<usize> = (0..node_count).map(|i| i % 50).collect();
+
+        // Act
+        let detected = detect(node_count, &edges, Some(seed.clone()));
+
+        // Assert
+        assert_eq!(detected, warm_in_pool(8, &graph, seed.clone(), node_count));
+        assert_eq!(detected, warm_in_pool(2, &graph, seed, node_count));
+    }
+}
+
+#[tokio::test]
+async fn a_panic_in_the_blocking_run_becomes_a_backend_error() {
+    // Arrange
+    let job = || -> usize { panic!("leiden blew up") };
+
+    // Act
+    let result = run_blocking(job).await;
+
+    // Assert
+    assert!(matches!(result, Err(Error::Backend(_))), "{result:?}");
+}

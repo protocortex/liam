@@ -872,3 +872,57 @@ fn input_vectors_follow_the_basis() {
         assert_eq!(chosen, expected);
     }
 }
+
+fn panicking_cluster(_node_count: usize, _edges: &[Edge]) -> Vec<usize> {
+    panic!("clustering blew up")
+}
+
+#[tokio::test]
+async fn a_panic_while_planning_a_level_comes_back_as_an_error() {
+    // Arrange
+    let points: Vec<Point> = (0..GROUP_SIZE)
+        .map(|index| Point {
+            id: format!("node-{index}"),
+            features: Features::Dense(axis(0)),
+            time: Millis(0),
+        })
+        .collect();
+    let params = TreeParams {
+        knn: GROUP_SIZE,
+        min_similarity: 0.5,
+        time_window: Millis(i64::MAX),
+        min_cluster_size: 2,
+        max_cluster_size: GROUP_SIZE,
+        max_depth: 1,
+        recluster_change_ratio: 0.5,
+        recluster_interval: Millis(i64::MAX),
+        min_attach_similarity: 0.5,
+        max_unattached: 1,
+        basis: SummaryBasis::Vectors,
+        word_min_similarity: 0.5,
+        word_min_attach_similarity: 0.5,
+    };
+
+    // Act
+    let result = plan_off_thread(
+        "scope".to_string(),
+        1,
+        points,
+        Vec::new(),
+        None,
+        params,
+        panicking_cluster,
+    )
+    .await;
+
+    // Assert
+    let error = result.expect_err("a panic is an error");
+    assert!(
+        error.to_string().contains("planning task failed"),
+        "{error}"
+    );
+    assert!(
+        format!("{error:#}").contains("clustering blew up"),
+        "the full chain keeps the panic text: {error:#}"
+    );
+}

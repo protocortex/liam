@@ -16,7 +16,11 @@
 //! assignment together with a matching fingerprint, so singletons written after
 //! a bad seed would look current and be served until the next edge write.
 
-use leiden_rs::{GraphDataBuilder, Leiden, LeidenConfig, Partition};
+use leiden_rs::{GraphData, GraphDataBuilder, Leiden, LeidenConfig, Partition};
+
+/// One thread gives the same partition as many, and allocates one buffer pair
+/// per colour group instead of one per rayon split.
+const LEIDEN_THREADS: usize = 1;
 
 /// An undirected edge between dense node indices. A repeated pair raises weight.
 pub struct Edge(pub usize, pub usize);
@@ -42,9 +46,22 @@ pub fn detect(node_count: usize, edges: &[Edge], seed: Option<Vec<usize>>) -> Ve
     let Ok(graph) = builder.build() else {
         return singletons(node_count);
     };
+    match rayon::ThreadPoolBuilder::new()
+        .num_threads(LEIDEN_THREADS)
+        .build()
+    {
+        Ok(pool) => pool.install(|| run(&graph, node_count, seed)),
+        Err(error) => {
+            tracing::warn!(%error, "leiden pool did not build, running on the caller's thread");
+            run(&graph, node_count, seed)
+        }
+    }
+}
+
+fn run(graph: &GraphData, node_count: usize, seed: Option<Vec<usize>>) -> Vec<usize> {
     if let Some(seed) = seed {
         if let Ok(result) = Leiden::new(config())
-            .run_with_initial_partition(&graph, Partition::from_membership(seed))
+            .run_with_initial_partition(graph, Partition::from_membership(seed))
         {
             return memberships(&result, node_count);
         }
@@ -52,7 +69,7 @@ pub fn detect(node_count: usize, edges: &[Edge], seed: Option<Vec<usize>>) -> Ve
         // returning singletons. See the failure policy in the module doc.
         tracing::warn!(node_count, "warm cluster start failed, retrying cold");
     }
-    let Ok(result) = Leiden::new(config()).run(&graph) else {
+    let Ok(result) = Leiden::new(config()).run(graph) else {
         return singletons(node_count);
     };
     memberships(&result, node_count)
@@ -60,7 +77,7 @@ pub fn detect(node_count: usize, edges: &[Edge], seed: Option<Vec<usize>>) -> Ve
 
 /// One config for both entry points. A warm run that differed here would be
 /// comparing against a differently-parameterised cold run, invisibly.
-fn config() -> LeidenConfig {
+pub(crate) fn config() -> LeidenConfig {
     LeidenConfig {
         seed: Some(42),
         ..Default::default()

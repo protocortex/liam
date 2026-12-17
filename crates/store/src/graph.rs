@@ -723,6 +723,14 @@ pub struct Graph<B: Backend> {
     bloom_counters: liam_log::dedup::BloomCounters,
 }
 
+/// Runs `job` on a blocking thread so a long CPU run does not hold an async
+/// worker. A panic in the job comes back as a backend error.
+async fn run_blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|error| Error::Backend(format!("blocking task failed: {error}")))
+}
+
 impl<B: Backend> Graph<B> {
     pub async fn open(path: &str, config: GraphConfig) -> Result<Self> {
         Self::open_with_clock(path, config, Arc::new(SystemClock)).await
@@ -2342,7 +2350,9 @@ impl<B: Backend> Graph<B> {
         } else {
             Some(build_seed(&labels, &stored))
         };
-        let assignment = detect(labels.len(), &edges, seed);
+        let node_count = labels.len();
+        let edge_count = edges.len();
+        let assignment = run_blocking(move || detect(node_count, &edges, seed)).await?;
 
         let mut statements: Vec<(String, Vec<Value>)> =
             vec![("DELETE FROM node_community".to_string(), Vec::new())];
@@ -2383,8 +2393,8 @@ impl<B: Backend> Graph<B> {
         // ADR-0002 requires both paths to report size and cost, so the ceiling
         // is found from real use rather than guessed at.
         tracing::info!(
-            nodes = labels.len(),
-            edges = edges.len(),
+            nodes = node_count,
+            edges = edge_count,
             communities = count,
             cold,
             elapsed_ms = started.elapsed().as_millis() as u64,
