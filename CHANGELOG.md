@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
