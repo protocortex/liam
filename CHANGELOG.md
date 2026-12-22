@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Strict `recall` looks linked memories up by id. It no longer reads the whole `nodes` table once per seed.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
