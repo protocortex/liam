@@ -19,7 +19,7 @@ Plan for about 1 GB of database per 270,000 writes. A stress test on 2026-11-11,
 
 ## Retention
 
-Retention deletes episode rows older than `gc.episode_retention_days`, which defaults to 30 days. Each sweep is recorded in the log before its rows are deleted, so a rebuild does not bring them back. See [garbage collection](garbage-collection.md).
+Retention deletes episode rows once both their `valid_from` and the time they were written are older than `gc.episode_retention_days`, which defaults to 30 days. Set `gc.expire_episodes = false` to keep every episode. Each sweep is recorded in the log before its rows are deleted, so a rebuild does not bring them back. See [garbage collection](garbage-collection.md).
 
 Every store uses SQLite's incremental auto-vacuum mode. With `gc.reclaim` on, the default, each sweep runs `PRAGMA incremental_vacuum`, which hands the pages the sweep freed back to the file system, so `db` shrinks after a sweep. The store needs no full `VACUUM`, which would rewrite the whole file. Old versions of facts and entities free no pages, because nothing deletes them.
 

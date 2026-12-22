@@ -6,6 +6,15 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `gc.expire_episodes = false` keeps every episode. See [Configuration](docs/reference/configuration.md).
+
+### Changed
+
+- An episode is deleted only once it was also written longer ago than the retention time. A backdated episode now gets the full time.
+- The `remember` schema says that an `episode` expires.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added
