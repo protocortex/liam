@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use liam_log::event::{EdgeRow, FactRowEffect, LogEvent, LogPayload, RowEffect};
+use liam_log::hash::{content_hashes, edge_row_hash};
 
 use super::projection::Step;
 use crate::types::relation;
@@ -51,34 +52,49 @@ impl SeenFactWrite {
     }
 }
 
-/// The nodes a run's write inserted, each with the nodes it superseded.
-pub(super) struct SeenNodeWrite {
+/// The nodes and edges a run's write inserted, each node with the nodes it
+/// superseded.
+pub(super) struct SeenRunWrite {
     pub event_id: String,
     pub source: String,
     pub nodes: Vec<(String, Vec<String>)>,
+    pub edges: Vec<EdgeRow>,
 }
 
-impl SeenNodeWrite {
-    /// `None` unless a run wrote the event, as only its nodes can go missing.
+impl SeenRunWrite {
+    /// `None` unless a run wrote the event, as only its rows can go missing.
     pub(super) fn of(event: &LogEvent) -> Option<Self> {
         if !event.source.starts_with(RUN_SOURCE_PREFIX) {
             return None;
         }
-        let nodes = match &event.payload {
-            LogPayload::NodeWrite(row) => vec![(row.id.clone(), Vec::new())],
-            LogPayload::EpisodeBatch(effects) => effects
-                .iter()
-                .filter_map(|effect| match effect {
-                    RowEffect::Node(row) => Some((row.id.clone(), superseded_by(effects, &row.id))),
-                    RowEffect::Edge(_) => None,
-                })
-                .collect(),
+        let (nodes, edges) = match &event.payload {
+            LogPayload::NodeWrite(row) => (vec![(row.id.clone(), Vec::new())], Vec::new()),
+            LogPayload::EdgeWrite(row) => (Vec::new(), vec![row.clone()]),
+            LogPayload::EpisodeBatch(effects) => (
+                effects
+                    .iter()
+                    .filter_map(|effect| match effect {
+                        RowEffect::Node(row) => {
+                            Some((row.id.clone(), superseded_by(effects, &row.id)))
+                        }
+                        RowEffect::Edge(_) => None,
+                    })
+                    .collect(),
+                effects
+                    .iter()
+                    .filter_map(|effect| match effect {
+                        RowEffect::Edge(edge) => Some(edge.clone()),
+                        RowEffect::Node(_) => None,
+                    })
+                    .collect(),
+            ),
             _ => return None,
         };
         Some(Self {
             event_id: event.event_id.clone(),
             source: event.source.clone(),
             nodes,
+            edges,
         })
     }
 }
@@ -107,26 +123,31 @@ pub(super) struct RolledBack {
     /// Nodes that skipped writes would have inserted, with the nodes each of
     /// them would have superseded.
     missing_nodes: HashMap<String, Vec<String>>,
-    /// Edges rewritten to end at another node than the one they were written to.
+    /// The edges skipped writes would have inserted, by the id of the write.
+    run_edges: HashMap<String, Vec<EdgeRow>>,
+    /// Edges written under other ends or another event than they were logged
+    /// with, which a replay leaves out where the guard refuses them.
     moved_edges: HashSet<String>,
 }
 
 impl RolledBack {
-    /// `voided` holds the cancelled events; a cancelled write or marker counts
-    /// for nothing.
+    /// The writes are those of the whole log, so that a replay resumed part way
+    /// still knows what was skipped before it. `voided` holds the cancelled
+    /// events; a cancelled write or marker counts for nothing.
     pub(super) fn new(
         runs: HashSet<String>,
         fact_writes: &[SeenFactWrite],
-        node_writes: Vec<SeenNodeWrite>,
+        run_writes: Vec<SeenRunWrite>,
         voided: &HashSet<String>,
     ) -> Self {
         let mut rolled_back = Self {
             runs,
             ..Self::default()
         };
-        for write in node_writes {
+        for write in run_writes {
             if !voided.contains(&write.event_id) && rolled_back.owns(&write.source) {
                 rolled_back.missing_nodes.extend(write.nodes);
+                rolled_back.run_edges.insert(write.event_id, write.edges);
             }
         }
         let key_of_version: HashMap<&str, &str> = fact_writes
@@ -159,6 +180,12 @@ impl RolledBack {
                 }
             }
         }
+        // A later version of a lineage a run created is dropped as well.
+        for (id, lineage, _) in fact_writes.iter().flat_map(|write| &write.inserted) {
+            if rolled_back.lineages.contains(lineage) {
+                rolled_back.missing.entry(id.clone()).or_default();
+            }
+        }
         rolled_back
     }
 
@@ -174,10 +201,44 @@ impl RolledBack {
         self.owns(&event.source)
     }
 
-    /// A write that built on a skipped write's rows applies without them: it
-    /// does not close a version that never existed, and closes the versions the
-    /// skipped write would have closed, so one belief stays open for the key.
-    pub(super) fn reconcile(&mut self, payload: LogPayload) -> LogPayload {
+    /// The link a duplicate stood for when the write it repeats is skipped: the
+    /// duplicate's writer asked for it too, so it is written under their event.
+    fn relinked(&self, event: &LogEvent) -> Option<EdgeRow> {
+        let LogPayload::DuplicateOf { first_event_id } = &event.payload else {
+            return None;
+        };
+        let edge = self.run_edges.get(first_event_id)?.iter().find(|edge| {
+            edge.edge_type != relation::SUPERSEDES && edge_row_hash(edge) == event.content_hash
+        })?;
+        Some(EdgeRow {
+            tx_from: event.ingested_at,
+            ..edge.clone()
+        })
+    }
+
+    /// The content hashes to index for the event, each with its row.
+    pub(super) fn carried(&self, event: &LogEvent) -> Vec<([u8; 32], String)> {
+        match self.relinked(event) {
+            Some(edge) => vec![(event.content_hash, edge.id)],
+            None => content_hashes(event),
+        }
+    }
+
+    /// The payload to project for the event. A write that built on a skipped
+    /// write's rows applies without them: it does not close a version that never
+    /// existed, and closes the versions the skipped write would have closed, so
+    /// one belief stays open for the key.
+    pub(super) fn reconcile(&mut self, event: &LogEvent) -> LogPayload {
+        match self.relinked(event) {
+            Some(edge) => {
+                self.moved_edges.insert(edge.id.clone());
+                self.reconcile_payload(LogPayload::EdgeWrite(edge))
+            }
+            None => self.reconcile_payload(event.payload.clone()),
+        }
+    }
+
+    fn reconcile_payload(&mut self, payload: LogPayload) -> LogPayload {
         match payload {
             LogPayload::FactWrite { .. } => self.reconcile_facts(payload),
             LogPayload::EdgeWrite(edge) => {
@@ -292,12 +353,10 @@ impl RolledBack {
             };
         }
         let closed_version_ids = surviving(&self.missing, closed_version_ids);
-        let (dropped, inserted): (Vec<FactRowEffect>, Vec<FactRowEffect>) = inserted
+        let inserted: Vec<FactRowEffect> = inserted
             .into_iter()
-            .partition(|row| self.lineages.contains(&row.lineage_id));
-        for row in dropped {
-            self.missing.insert(row.id, Vec::new());
-        }
+            .filter(|row| !self.lineages.contains(&row.lineage_id))
+            .collect();
         let source_links = source_links
             .into_iter()
             .filter(|(lineage, _)| !self.lineages.contains(lineage))
@@ -326,4 +385,44 @@ fn surviving(missing: &HashMap<String, Vec<String>>, ids: Vec<String>) -> Vec<St
     }
     found.reverse();
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_version_in_a_run_lineage_is_known_missing_before_it_is_reconciled() {
+        // Arrange: a resumed replay starts after the client version "v2".
+        let write = |source: &str, id: &str, closed: &[&str]| SeenFactWrite {
+            event_id: id.to_owned(),
+            source: source.to_owned(),
+            closed: closed.iter().map(|id| (*id).to_owned()).collect(),
+            inserted: vec![(id.to_owned(), "v1".to_owned(), "key".to_owned())],
+        };
+        let writes = [
+            write("consolidation:7", "v1", &[]),
+            write("client", "v2", &["v1"]),
+        ];
+        let runs = HashSet::from(["7".to_owned()]);
+        let mut rolled_back = RolledBack::new(runs, &writes, Vec::new(), &HashSet::new());
+
+        // Act
+        let payload = rolled_back.reconcile_facts(LogPayload::FactWrite {
+            at: 0,
+            closed_version_ids: vec!["v2".to_owned()],
+            inserted: Vec::new(),
+            source_links: Vec::new(),
+            suppressions: Vec::new(),
+        });
+
+        // Assert
+        let LogPayload::FactWrite {
+            closed_version_ids, ..
+        } = payload
+        else {
+            panic!("a fact write stays one");
+        };
+        assert!(closed_version_ids.is_empty(), "{closed_version_ids:?}");
+    }
 }

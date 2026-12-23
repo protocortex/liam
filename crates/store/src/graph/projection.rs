@@ -356,7 +356,7 @@ pub(super) async fn apply_steps(
                     .await?;
             }
             Step::GuardedEdge(row) => insert_guarded_edge(tx, row).await?,
-            Step::MovedEdge(row) => drop(execute_guarded_edge(tx, row).await?),
+            Step::MovedEdge(row) => insert_moved_edge(tx, row).await?,
             Step::Remove(target) => remove_row(tx, target, vector_delete).await?,
             Step::Lineage { node_id } => assign_lineage(tx, node_id).await?,
             Step::Quant { node_id, quantized } => insert_quant(tx, node_id, quantized).await?,
@@ -449,6 +449,37 @@ async fn execute_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<u
     let mut params = edge_row_params(row);
     params.push(FOREVER.into());
     tx.execute(EDGE_INSERT_SQL, &params).await
+}
+
+/// Inserts a moved edge where the guard allows it. A live link with other
+/// attributes that keeps it out is logged, as the caller's attributes are lost.
+async fn insert_moved_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> {
+    if execute_guarded_edge(tx, row).await? == 1 {
+        return Ok(());
+    }
+    let kept = tx
+        .query(
+            "SELECT id FROM edges
+             WHERE src = ?1 AND dst = ?2 AND type = ?3 AND tx_to = ?4 AND attributes <> ?5",
+            &[
+                row.src.as_str().into(),
+                row.dst.as_str().into(),
+                row.edge_type.as_str().into(),
+                FOREVER.into(),
+                row.attributes.as_str().into(),
+            ],
+        )
+        .await?;
+    if let Some(kept) = kept.first() {
+        tracing::warn!(
+            edge = %row.id,
+            kept = %kept.get_string(0)?,
+            src = %row.src,
+            dst = %row.dst,
+            "replay: moved link left out, another link with different attributes holds its ends"
+        );
+    }
+    Ok(())
 }
 
 async fn insert_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> {

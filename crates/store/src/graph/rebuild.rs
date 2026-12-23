@@ -483,9 +483,10 @@ struct LoggedRows {
     /// `None` once the node is closed.
     nodes: HashMap<String, Option<[u8; 32]>>,
     edges: HashMap<String, Option<LoggedEdge>>,
-    /// The ids of the edges touching each node, so a node's tombstone removes
-    /// them without a scan. An edge removed through its other end or on its own
-    /// stays listed, and removing it again changes nothing.
+    /// The ids of the edges touching each node, so a node's tombstone and a
+    /// moved edge's twin check read them without a scan. An edge removed
+    /// through its other end or on its own stays listed, and no longer names a
+    /// row in `edges`.
     edges_of: HashMap<String, Vec<String>>,
     facts: BTreeSet<String>,
 }
@@ -524,9 +525,11 @@ impl LoggedRows {
         let live_end = |end: &str| matches!(self.nodes.get(end), Some(Some(_)));
         let relation = relation_of(&row);
         let related = self
-            .edges
-            .values()
+            .edges_of
+            .get(&row.src)
+            .into_iter()
             .flatten()
+            .filter_map(|id| self.edges.get(id)?.as_ref())
             .any(|edge| edge.relation == relation);
         if live_end(&row.src) && live_end(&row.dst) && !related {
             self.add_edge(row);

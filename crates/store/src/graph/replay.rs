@@ -8,7 +8,6 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use liam_log::envelope::RowKind;
 use liam_log::event::{EdgeRow, LogPayload, RowEffect, TombstoneTable, TombstoneTarget};
-use liam_log::hash::content_hashes;
 use liam_log::reader::{LogReader, LogRecord, LogStream};
 use liam_log::LogOffset;
 use uuid::Uuid;
@@ -19,7 +18,7 @@ use super::logged_plan::Table;
 use super::logged_write::{commit_or_abandon, follow_up, project_logged, HeldLog};
 use super::projection::{origin_steps, state_steps, steps_for, Step};
 use super::reembed::ReembedReport;
-use super::rolled_back::{RolledBack, SeenFactWrite, SeenNodeWrite};
+use super::rolled_back::{RolledBack, SeenFactWrite, SeenRunWrite};
 use super::row_keys::record_row_keys;
 use super::Graph;
 use crate::backend::{Backend, BackendTx};
@@ -137,6 +136,13 @@ impl<B: Backend> Graph<B> {
         // A `Voided` record follows its target, so the targets are all known
         // before the first record is applied.
         let mut ahead = scan_ahead(reader.scan_through(cursor, head)).await?;
+        // A write past the cursor can build on a run's write behind it, so what
+        // was rolled back is read from the whole log.
+        if cursor.is_some() {
+            ahead.rolled_back = scan_ahead(reader.scan_through(None, head))
+                .await?
+                .rolled_back;
+        }
         tracing::debug!(
             voided = ahead.voided.len(),
             "replay: void and tombstone records collected"
@@ -221,8 +227,7 @@ impl<B: Backend> Graph<B> {
             shredded_nodes,
         } = skipped;
         let LogRecord { event, .. } = record;
-        let payload =
-            without_dangling_edges(rolled_back.reconcile(event.payload.clone()), shredded_nodes);
+        let payload = without_dangling_edges(rolled_back.reconcile(event), shredded_nodes);
         let mut steps = rolled_back.relax_moved(steps_for(&payload));
         steps.extend(origin_steps(event, &steps));
         steps.extend(state_steps(event));
@@ -230,7 +235,7 @@ impl<B: Backend> Graph<B> {
             self.pass_record(held.log_id, record).await?;
             return Ok(Outcome::Passed);
         }
-        let carried = content_hashes(event);
+        let carried = rolled_back.carried(event);
         let mut tx = self.backend.begin().await?;
         let vector_delete = self.backend.vector_delete_sql();
         let projected = replay_projection(
@@ -482,7 +487,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
     let mut tombstones = Vec::new();
     let mut markers = Vec::new();
     let mut fact_writes = Vec::new();
-    let mut node_writes = Vec::new();
+    let mut run_writes = Vec::new();
     let mut shredded_nodes = HashSet::new();
     let mut recorded = Vec::new();
     let mut cancelled = HashSet::new();
@@ -497,7 +502,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
         );
         let event = record.event;
         fact_writes.extend(SeenFactWrite::of(&event));
-        node_writes.extend(SeenNodeWrite::of(&event));
+        run_writes.extend(SeenRunWrite::of(&event));
         match event.payload {
             LogPayload::Voided { target_event_id } => {
                 voided.insert(target_event_id);
@@ -547,7 +552,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
         .filter(|(event_id, _)| !voided.contains(event_id))
         .map(|(_, run_id)| run_id)
         .collect();
-    let rolled_back = RolledBack::new(runs, &fact_writes, node_writes, &voided);
+    let rolled_back = RolledBack::new(runs, &fact_writes, run_writes, &voided);
     Ok(Ahead {
         voided,
         quarantined,
@@ -599,10 +604,11 @@ async fn for_each_logged(
         if replayed && ahead.rolled_back.skips(&event) {
             continue;
         }
-        let mut payload = event.payload.clone();
-        if replayed {
-            payload = ahead.rolled_back.reconcile(payload);
-        }
+        let payload = if replayed {
+            ahead.rolled_back.reconcile(&event)
+        } else {
+            event.payload
+        };
         visit(
             without_dangling_edges(payload, &ahead.shredded_nodes),
             ahead.rolled_back.moved_edges(),

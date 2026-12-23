@@ -3,7 +3,7 @@
 //! run whatever its payload, and leaves other runs and client writes alone. Each
 //! test uses a real WAL and database file in its own temp directory.
 
-use super::support::{count, fact, fact_at, Env};
+use super::support::{capture_logs, captured_logs, count, fact, fact_at, Env};
 use super::*;
 use crate::types::relation;
 use crate::DefaultBackend;
@@ -185,7 +185,7 @@ async fn a_repair_stamped_with_a_run_is_cancelled_by_its_marker() {
     assert_eq!(count(&replayed, "edges").await, before);
 }
 
-/// A page of one entity. The run's version differs only in its attributes,
+/// A page of one entity. The run's version differs in producer and attributes,
 /// since a page is replaced by a page whatever the producer.
 fn page(producer: &str) -> NewNode {
     NewNode::entity("person", "Kim")
@@ -394,6 +394,235 @@ async fn a_client_relation_to_a_node_only_the_run_made_is_dropped_without_quaran
     assert_eq!(report.replayed.quarantined, 0);
     assert_eq!(contents(&rebuilt).await, ["client note"]);
     assert_eq!(edges(&rebuilt).await, []);
+}
+
+#[tokio::test]
+async fn a_replay_resumed_after_a_skipped_run_write_still_moves_the_client_write() {
+    // Arrange: the replay dies on the client note, after the run write.
+    let env = Env::new();
+    let (original, note) = {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let original = live.upsert_by(page("client")).await.unwrap();
+        let rewritten = live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate(&note, &rewritten, relation::MENTIONS)
+            .await
+            .unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+        (original, note)
+    };
+    let (resumed, _log) = env.open::<FailingBackend>("resumed.db", clock()).await;
+    resumed.backend.set_fail_on_row(Some(note.as_str()));
+    resumed.catch_up().await.unwrap_err();
+    resumed.backend.set_fail_on_row(None);
+
+    // Act
+    let report = resumed.catch_up().await.unwrap();
+
+    // Assert
+    assert_eq!(report.quarantined, 0);
+    let edge_count = resumed
+        .backend
+        .query(
+            "SELECT 1 FROM edges WHERE src = ?1 AND dst = ?2",
+            &[note.as_str().into(), original.as_str().into()],
+        )
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(edge_count, 1);
+}
+
+#[tokio::test]
+async fn a_client_relation_the_run_had_written_first_survives_the_rollback() {
+    // Arrange
+    let env = Env::new();
+    let (original, note) = {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let original = live.upsert_by(page("client")).await.unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate_from(&note, &original, relation::MENTIONS, RUN_SOURCE)
+            .await
+            .unwrap();
+        live.relate(&note, &original, relation::MENTIONS)
+            .await
+            .unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+        (original, note)
+    };
+
+    // Act
+    let (rebuilt, report) = rebuild_fresh(&env).await;
+    let restored = edges(&rebuilt).await;
+    let again = rebuilt.relate(&note, &original, relation::MENTIONS).await;
+
+    // Assert
+    assert_eq!(report.replayed.quarantined, 0);
+    assert_eq!(restored, [edge(&note, relation::MENTIONS, &original)]);
+    assert!(again.is_ok(), "the restored link is indexed: {again:?}");
+}
+
+#[tokio::test]
+async fn a_client_relation_duplicating_a_run_link_to_a_run_page_moves() {
+    // Arrange
+    let env = Env::new();
+    let (original, note) = {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let original = live.upsert_by(page("client")).await.unwrap();
+        let rewritten = live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate_from(&note, &rewritten, relation::MENTIONS, RUN_SOURCE)
+            .await
+            .unwrap();
+        live.relate(&note, &rewritten, relation::MENTIONS)
+            .await
+            .unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+        (original, note)
+    };
+
+    // Act
+    let (rebuilt, report) = rebuild_fresh(&env).await;
+
+    // Assert
+    assert_eq!(report.replayed.quarantined, 0);
+    assert_eq!(
+        edges(&rebuilt).await,
+        [edge(&note, relation::MENTIONS, &original)]
+    );
+}
+
+#[tokio::test]
+async fn a_moved_link_lost_to_one_with_other_attributes_is_warned_about() {
+    // Arrange
+    capture_logs();
+    let env = Env::new();
+    {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let original = live.upsert_by(page("client")).await.unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate(&note, &original, relation::MENTIONS)
+            .await
+            .unwrap();
+        let rewritten = live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+        live.link(NewEdge {
+            src: note,
+            dst: rewritten,
+            kind: relation::MENTIONS.to_owned(),
+            attributes: serde_json::json!({ "note": "secret" }),
+        })
+        .await
+        .unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+    }
+
+    // Act
+    let (rebuilt, _report) = rebuild_fresh(&env).await;
+
+    // Assert
+    assert_eq!(count(&rebuilt, "edges").await, 1);
+    let logs = captured_logs();
+    assert!(logs.contains("moved link left out"), "{logs}");
+    assert!(!logs.contains("secret"), "{logs}");
+}
+
+#[tokio::test]
+async fn a_client_write_on_a_run_page_that_replaced_several_pages_keeps_them_all() {
+    // Arrange: two open pages for one entity, which the run's page closes.
+    let env = Env::new();
+    let (first, second, note, renewed) = {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let first = live.insert(page("client")).await.unwrap();
+        let second = live.insert(page("other")).await.unwrap();
+        let rewritten = live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate(&note, &rewritten, relation::MENTIONS)
+            .await
+            .unwrap();
+        let renewed = live.upsert_by(page("later")).await.unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+        (first, second, note, renewed)
+    };
+
+    // Act
+    let (rebuilt, report) = rebuild_fresh(&env).await;
+
+    // Assert
+    assert_eq!(report.replayed.quarantined, 0);
+    let mut expected = [
+        version(&first, false),
+        version(&second, false),
+        version(&note, true),
+        version(&renewed, true),
+    ];
+    expected.sort();
+    assert_eq!(versions(&rebuilt).await, expected);
+    let mentions: Vec<_> = edges(&rebuilt)
+        .await
+        .into_iter()
+        .filter(|(_, kind, _)| kind == relation::MENTIONS)
+        .collect();
+    assert_eq!(mentions.len(), 1);
+    assert!(
+        mentions[0].2 == first.as_str() || mentions[0].2 == second.as_str(),
+        "{mentions:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_client_link_starting_at_a_run_page_moves_to_the_version_it_replaced() {
+    // Arrange
+    let env = Env::new();
+    let (original, note) = {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let original = live.upsert_by(page("client")).await.unwrap();
+        let rewritten = live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate(&rewritten, &note, "about").await.unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+        (original, note)
+    };
+
+    // Act
+    let (rebuilt, report) = rebuild_fresh(&env).await;
+
+    // Assert
+    assert_eq!(report.replayed.quarantined, 0);
+    assert_eq!(edges(&rebuilt).await, [edge(&original, "about", &note)]);
+}
+
+#[tokio::test]
+async fn a_client_relation_to_the_last_of_two_chained_run_pages_reaches_the_original() {
+    // Arrange
+    let env = Env::new();
+    let (original, note) = {
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock()).await;
+        let original = live.upsert_by(page("client")).await.unwrap();
+        live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+        let second = live
+            .upsert_by(page(RUN_SOURCE).with_attributes(serde_json::json!({ "pass": 2 })))
+            .await
+            .unwrap();
+        let note = live.insert(fact("Kim likes tea")).await.unwrap();
+        live.relate(&note, &second, relation::MENTIONS)
+            .await
+            .unwrap();
+        live.mark_run_rolled_back(RUN).await.unwrap();
+        (original, note)
+    };
+
+    // Act
+    let (rebuilt, report) = rebuild_fresh(&env).await;
+
+    // Assert
+    assert_eq!(report.replayed.quarantined, 0);
+    let mut expected = [version(&original, true), version(&note, true)];
+    expected.sort();
+    assert_eq!(versions(&rebuilt).await, expected);
+    assert_eq!(
+        edges(&rebuilt).await,
+        [edge(&note, relation::MENTIONS, &original)]
+    );
 }
 
 const BASE_VERSIONS: usize = 500;
