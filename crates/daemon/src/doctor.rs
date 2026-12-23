@@ -21,6 +21,7 @@ use crate::models::{
     arctic_download_in_progress, arctic_files_cached, ensure_local_available, local_cache_dir,
     resolve_config_path, resolve_log_dir, LOCAL_PROVIDER, NONE_PROVIDER,
 };
+use crate::upgrade::unresolved_failure;
 use crate::{event_log, store_open};
 
 /// How long doctor waits for the MCP handshake, long enough for a
@@ -78,6 +79,19 @@ impl Report {
             .iter()
             .map(|warning| format!("warn  {}: {}\n", warning.name, warning.found));
         checks.chain(warnings).collect()
+    }
+
+    /// Adds a failed check when an upgrade under `home` failed and is not resolved.
+    pub fn check_upgrade(&mut self, home: &Path) {
+        if let Some(why) = unresolved_failure(home) {
+            self.checks.insert(
+                0,
+                Check {
+                    name: "upgrade",
+                    result: Err(why),
+                },
+            );
+        }
     }
 
     fn record(&mut self, name: &'static str, result: anyhow::Result<String>) {

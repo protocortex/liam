@@ -8,7 +8,6 @@ mod command;
 #[cfg(test)]
 mod exit_criteria;
 mod files;
-pub(crate) mod job;
 mod memory;
 mod preview;
 mod registry;
@@ -16,7 +15,6 @@ mod scan;
 mod scrub;
 pub(crate) mod send_ledger;
 mod service;
-mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -24,6 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
+use liam_daemon::delete_job::{self as job, target};
 use liam_daemon::{encrypt_log, event_log};
 use liam_log::crypto::KeyRegistry;
 use liam_store::{DefaultGraph, SystemClock};
@@ -50,6 +49,7 @@ pub async fn encrypt_log(config: &Config) -> anyhow::Result<()> {
     let log_dir = resolve_log_dir(config, &database_path)?;
     let _lock = storelock::StoreLock::acquire(&database_path)
         .context("encrypt-log needs the store to itself: stop liamd, then rerun")?;
+    liam_daemon::upgrade::before_store_use()?;
     let report = encrypt_log::encrypt_log(
         config,
         &database_path,
@@ -127,6 +127,7 @@ pub async fn resume_pending(
 mod tests {
     use std::path::Path;
 
+    use liam_daemon::upgrade::{LiveStore, Store};
     use liam_log::event::LogPayload;
     use liam_log::reader::{LogReader, SequentialScanReader};
     use liam_store::{Millis, NewNode, NodeId};
@@ -277,6 +278,103 @@ mod tests {
             pending.to_string().contains("liamd delete --resume"),
             "{pending}"
         );
+    }
+
+    async fn shown(started: &StartedStore, id: &NodeId) -> bool {
+        started
+            .store
+            .get(id, Millis::now())
+            .await
+            .unwrap()
+            .is_some()
+    }
+
+    #[test]
+    fn a_subject_that_an_old_event_log_brings_back_is_deleted_again_by_the_next_start() {
+        assert_deleted_again_after_the_old_log_returns(|_, _| {});
+    }
+
+    #[test]
+    fn a_job_older_than_a_snapshot_without_a_job_copy_deletes_its_subject_again() {
+        assert_deleted_again_after_the_old_log_returns(|snapshot, jobs| {
+            std::fs::remove_file(snapshot.join("delete-jobs")).unwrap();
+            let mut job = jobs.load().unwrap().remove(0);
+            job.requested_at = 0;
+            jobs.save(&job).unwrap();
+        });
+    }
+
+    /// Deletes alice after the snapshot of an upgrade, puts the snapshot back, and
+    /// checks the next start. `change` runs on the snapshot and jobs in between.
+    fn assert_deleted_again_after_the_old_log_returns(change: impl FnOnce(&Path, &JobStore)) {
+        // Arrange
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (config, alice) = runtime.block_on(async {
+            let subjects = test_support::sealed_subjects(dir.path()).await;
+            (subjects.config.clone(), subjects.alice.clone())
+        });
+        let config_path = dir.path().join("liam.toml");
+        let text = format!(
+            "embedding_dims = {}\ndatabase_path = {:?}\n[embedder]\nprovider = \"mock\"\n\
+             [encryption]\nmaster_key = \"file\"\nkey_file = {:?}\n[log]\ndir = {:?}\n",
+            config.embedding_dims,
+            database_in(dir.path()),
+            config.encryption.key_file.as_ref().unwrap(),
+            log_dir_in(dir.path()),
+        );
+        std::fs::write(&config_path, text).unwrap();
+        let live = LiveStore::new(config_path);
+        let snapshot = dir.path().join("snapshot");
+        live.snapshot(&snapshot).unwrap();
+        let target = DeleteTarget::Subject {
+            subject: "alice".to_owned(),
+            scope: None,
+            include_children: false,
+        };
+        let action = DeleteAction::Request { target, yes: true };
+        let mut out = Vec::new();
+        runtime
+            .block_on(delete_command(&config, action, &mut out))
+            .unwrap();
+
+        change(
+            &snapshot,
+            &JobStore::new(job::job_file_path_for(&database_in(dir.path()))),
+        );
+
+        // Act
+        let reopened = live.undone_deletes(&snapshot).unwrap().reopened;
+        live.reopen_deletes(&snapshot).unwrap();
+        live.restore(&snapshot).unwrap();
+        let (before, after) = runtime.block_on(async {
+            let before = {
+                let started = start(&config, dir.path()).await;
+                let before = shown(&started, &alice).await;
+                let lock = storelock::StoreLock::acquire(&database_in(dir.path())).unwrap();
+                resume_pending(
+                    &config,
+                    &database_in(dir.path()),
+                    &log_dir_in(dir.path()),
+                    Arc::new(started.store),
+                    started.keys,
+                    Vec::new(),
+                    &lock,
+                )
+                .await
+                .unwrap();
+                before
+            };
+            let restarted = start(&config, dir.path()).await;
+            (before, shown(&restarted, &alice).await)
+        });
+
+        // Assert
+        let jobs = open_jobs(&database_in(dir.path())).unwrap();
+        assert_eq!(reopened, [jobs[0].id.clone()]);
+        assert!(before, "the old log must bring alice back for this test");
+        assert!(!after, "alice must be deleted again");
+        assert_eq!(jobs[0].state, JobState::Done);
     }
 
     #[tokio::test]
