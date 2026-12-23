@@ -38,7 +38,11 @@ to the old version by itself and keeps the memories that the new daemon wrote:
    That log also brings back data that was deleted since the snapshot, so liam reopens
    those delete jobs, and the old daemon runs them again before it serves. The report and
    `liam doctor` list each job id with its `liamd delete --resume <id>` command. After
-   the start, check them with `liamd delete --status`.
+   the start, check them with `liamd delete --status`. A snapshot taken by 0.2.0 or
+   older does not say how far each job was, so liam runs every older job again. That
+   destroys only what the job had already found.
+   A delete that you cancelled after the snapshot may come back as failed. The old daemon
+   then does not start until you run the `liamd delete --cancel <id>` command in the report.
 
 The command exits with an error that starts with `UPGRADE FAILED`. It says how the
 upgrade ended, the cause, what happened to the newer memories, where the saved copy
@@ -143,6 +147,17 @@ rollback is lost. Install that release, then:
 
 Otherwise, delete the folder once `liam doctor` says that the daemon is ready and your
 memories are there. Deleting a subject does not reach it.
+
+### A cancelled delete after a rollback
+
+If the snapshot was taken by 0.2.0 or older, the report can only say that the cancel of a
+delete job may be undone. If new memories about its subject are refused, cancel it again:
+
+1. Stop the job, as in step 1 of [Go back by hand](#go-back-by-hand).
+2. In `~/.liam/data/liam.db.delete-jobs.json`, find the job by its id and change its
+   `"state"` from `"Cancelled"` to `"Failed"`. Use no other state, since the daemon would
+   then run the delete.
+3. Run `liamd delete --cancel <id>`, then start the job again.
 
 ### Go back by hand
 

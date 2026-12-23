@@ -9,8 +9,9 @@ use anyhow::Context;
 use liam_log::wal::{write_atomically, OsFileOps};
 use serde::{Deserialize, Serialize};
 
-use super::recovery::{MANUAL_RECOVERY, SAVED_COPY_RECOVERY};
+use super::recovery::{CANCELLED_DELETE_RECOVERY, MANUAL_RECOVERY, SAVED_COPY_RECOVERY};
 use crate::config::LIAM_DIR;
+use crate::delete_job::UndoneJobs;
 
 const FAILURE_FILE: &str = "upgrade-failed.toml";
 /// Clears the record, run by the owner.
@@ -51,6 +52,12 @@ pub(super) struct Failure {
     /// The delete jobs whose data the old event log brought back, by id only.
     #[serde(default)]
     pub reopened_deletes: Vec<String>,
+    /// The cancelled delete jobs whose cancel the old event log undid.
+    #[serde(default)]
+    pub cancel_again: Vec<String>,
+    /// The cancelled delete jobs whose cancel the old event log may have undone.
+    #[serde(default)]
+    pub maybe_locked: Vec<String>,
 }
 
 impl Failure {
@@ -65,6 +72,24 @@ impl Failure {
             refused: None,
             earlier_saved: Vec::new(),
             reopened_deletes: Vec::new(),
+            cancel_again: Vec::new(),
+            maybe_locked: Vec::new(),
+        }
+    }
+
+    /// Adds the jobs not named yet. A run killed after it named some keeps those.
+    pub(super) fn add_undone(&mut self, undone: UndoneJobs) {
+        let lists = [
+            (&mut self.reopened_deletes, undone.reopened),
+            (&mut self.cancel_again, undone.cancel_again),
+            (&mut self.maybe_locked, undone.maybe_locked),
+        ];
+        for (named, ids) in lists {
+            for id in ids {
+                if !named.contains(&id) {
+                    named.push(id);
+                }
+            }
         }
     }
 
@@ -175,12 +200,29 @@ impl Failure {
         lines.push(format!("Newer memories: {}", self.newer_memories()));
         if !self.reopened_deletes.is_empty() {
             lines.push(format!(
-                "DELETED DATA: the old event log holds data that these delete jobs removed. The \
+                "DELETED DATA: the old event log may hold data that these delete jobs removed. The \
                  daemon of {} runs them again before it serves. To run one by hand:",
                 self.from
             ));
             let commands = self.reopened_deletes.iter();
             lines.extend(commands.map(|id| format!("  liamd delete --resume {id}")));
+        }
+        if !self.cancel_again.is_empty() {
+            lines.push(
+                "CANCELLED DELETES: the old event log is from before these delete jobs were \
+                 cancelled. The daemon does not start until you stop it and cancel each again:"
+                    .to_owned(),
+            );
+            let commands = self.cancel_again.iter();
+            lines.extend(commands.map(|id| format!("  liamd delete --cancel {id}")));
+        }
+        if !self.maybe_locked.is_empty() {
+            lines.push(format!(
+                "CANCELLED DELETES: the old event log may be from before these delete jobs were \
+                 cancelled, which locks their subjects against new memories: {}. If one is \
+                 locked, see {CANCELLED_DELETE_RECOVERY}.",
+                self.maybe_locked.join(", ")
+            ));
         }
         if let Some(saved) = &self.saved {
             lines.push(format!("Saved copy: {saved}"));

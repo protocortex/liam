@@ -21,6 +21,10 @@ pub(super) const MANUAL_RECOVERY: &str =
 pub(super) const SAVED_COPY_RECOVERY: &str = "\"The saved copy of a failed upgrade\" in \
     https://github.com/protocortex/liam/blob/main/docs/operations/upgrading.md";
 
+/// Where the owner finds how to cancel a delete job a second time.
+pub(super) const CANCELLED_DELETE_RECOVERY: &str = "\"A cancelled delete after a rollback\" in \
+    https://github.com/protocortex/liam/blob/main/docs/operations/upgrading.md";
+
 /// What `recover_interrupted_upgrade` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recovery {

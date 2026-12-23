@@ -164,8 +164,11 @@ impl Store for FakeStore {
         note(&self.events, "restore database");
         Ok(())
     }
-    fn reopen_deletes(&self, _dir: &Path) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
+    fn undone_deletes(&self, _dir: &Path) -> anyhow::Result<UndoneJobs> {
+        Ok(UndoneJobs::default())
+    }
+    fn reopen_deletes(&self, _dir: &Path) -> anyhow::Result<()> {
+        Ok(())
     }
     fn refused_since(&self, _since: i64) -> anyhow::Result<u64> {
         self.refused.context("cannot count")

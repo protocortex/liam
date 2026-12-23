@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Context;
 
 use crate::config::{DEFAULT_CONFIG, LIAM_DIR};
+use crate::delete_job::UndoneJobs;
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::ServiceManager;
 use crate::setup::{Readiness, SetupLock, READY_TIMEOUT, SOCKET_FILE};
@@ -104,10 +105,12 @@ pub trait Store {
     /// Puts back only the database of the snapshot in `dir`. The event log stays, and
     /// the next open replays what the database lacks.
     fn restore_database(&self, dir: &Path) -> anyhow::Result<()>;
-    /// Puts the delete jobs back to where they were at the snapshot in `dir`, since
-    /// its event log brings back what they removed. The next daemon runs them before
-    /// it serves. Returns their ids. Safe to run again.
-    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<Vec<String>>;
+    /// The delete jobs that the event log of the snapshot in `dir` undoes, or may
+    /// undo. Changes nothing.
+    fn undone_deletes(&self, dir: &Path) -> anyhow::Result<UndoneJobs>;
+    /// Puts those jobs back to where they were at the snapshot. The next daemon runs
+    /// the reopened ones before it serves. Safe to run again.
+    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<()>;
     /// How many logged events a replay refused at or after `since`, in Unix
     /// milliseconds.
     fn refused_since(&self, since: i64) -> anyhow::Result<u64>;

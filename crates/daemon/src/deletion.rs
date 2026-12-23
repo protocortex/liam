@@ -291,7 +291,23 @@ mod tests {
 
     #[test]
     fn a_subject_that_an_old_event_log_brings_back_is_deleted_again_by_the_next_start() {
-        // Arrange: alice is deleted after the snapshot of an upgrade.
+        assert_deleted_again_after_the_old_log_returns(|_, _| {});
+    }
+
+    #[test]
+    fn a_job_older_than_a_snapshot_without_a_job_copy_deletes_its_subject_again() {
+        assert_deleted_again_after_the_old_log_returns(|snapshot, jobs| {
+            std::fs::remove_file(snapshot.join("delete-jobs")).unwrap();
+            let mut job = jobs.load().unwrap().remove(0);
+            job.requested_at = 0;
+            jobs.save(&job).unwrap();
+        });
+    }
+
+    /// Deletes alice after the snapshot of an upgrade, puts the snapshot back, and
+    /// checks the next start. `change` runs on the snapshot and jobs in between.
+    fn assert_deleted_again_after_the_old_log_returns(change: impl FnOnce(&Path, &JobStore)) {
+        // Arrange
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (config, alice) = runtime.block_on(async {
@@ -322,8 +338,14 @@ mod tests {
             .block_on(delete_command(&config, action, &mut out))
             .unwrap();
 
+        change(
+            &snapshot,
+            &JobStore::new(job::job_file_path_for(&database_in(dir.path()))),
+        );
+
         // Act
-        let reopened = live.reopen_deletes(&snapshot).unwrap();
+        let reopened = live.undone_deletes(&snapshot).unwrap().reopened;
+        live.reopen_deletes(&snapshot).unwrap();
         live.restore(&snapshot).unwrap();
         let (before, after) = runtime.block_on(async {
             let before = {

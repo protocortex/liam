@@ -310,7 +310,10 @@ impl Store for Effectful<'_> {
     fn restore_database(&self, dir: &Path) -> anyhow::Result<()> {
         self.effects.around(|| self.store.restore_database(dir))
     }
-    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<Vec<String>> {
+    fn undone_deletes(&self, dir: &Path) -> anyhow::Result<UndoneJobs> {
+        self.store.undone_deletes(dir)
+    }
+    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<()> {
         self.effects.around(|| self.store.reopen_deletes(dir))
     }
     fn refused_since(&self, since: i64) -> anyhow::Result<u64> {
@@ -477,6 +480,13 @@ fn survives_a_kill_at(kill_at: usize, old_daemon: OldDaemon) -> bool {
     // Arrange
     let install = Install::new(old_daemon);
     let ended = catch_unwind(AssertUnwindSafe(|| install.run(NEW, kill_at)));
+    let recorded = failure::read(install.home.path()).unwrap();
+    let unrecorded = install.jobs().load().unwrap().into_iter().find(|job| {
+        job.state == JobState::Requested
+            && !recorded
+                .as_ref()
+                .is_some_and(|failure| failure.reopened_deletes.contains(&job.id))
+    });
 
     // Act: the first run reports what happened, the second finds nothing to do.
     let _ = install.run(OLD, NEVER);
@@ -484,6 +494,10 @@ fn survives_a_kill_at(kill_at: usize, old_daemon: OldDaemon) -> bool {
 
     // Assert
     assert!(settled.is_ok(), "killed at {kill_at}: {settled:?}");
+    assert_eq!(
+        unrecorded, None,
+        "killed at {kill_at}: a job was reopened before it was recorded"
+    );
     assert_eq!(install.installed("liam"), OLD, "killed at {kill_at}");
     assert_eq!(install.installed("liamd"), OLD, "killed at {kill_at}");
     assert!(
@@ -543,6 +557,26 @@ fn a_delete_that_the_old_log_undoes_is_reopened_and_reported_without_its_subject
     assert!(!report.contains(JOB_BEFORE), "{report}");
     assert!(!report.contains(DELETED_SUBJECT), "{report}");
     assert_eq!(unresolved_failure(install.home.path()), Some(report));
+}
+
+#[test]
+fn a_cancel_that_the_old_log_undoes_is_reported_with_its_command() {
+    // Arrange: one job was cancelled after the snapshot that holds it as failed, the
+    // other may have been.
+    let mut failure = Failure::new(OLD, NEW, "hangs".to_owned());
+    failure.cancel_again = vec!["job-marked".to_owned()];
+    failure.maybe_locked = vec!["job-unknown".to_owned()];
+
+    // Act
+    let report = failure.report();
+
+    // Assert
+    assert!(
+        report.contains("liamd delete --cancel job-marked"),
+        "{report}"
+    );
+    assert!(report.contains("job-unknown"), "{report}");
+    assert!(!report.contains("--resume"), "{report}");
 }
 
 /// An install whose run was killed right after the old event log went back.

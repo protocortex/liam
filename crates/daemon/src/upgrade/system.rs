@@ -24,7 +24,7 @@ use super::{
     InterruptedUpgrade, Migrator, Outcome, Store, StoreLocker, UpgradeEnv, UpgradeOptions,
 };
 use crate::config::{Config, DEFAULT_CONFIG, LIAM_DIR};
-use crate::delete_job::{job_file_path_for, JobStore};
+use crate::delete_job::{job_file_path_for, JobStore, JobsThen, UndoneJobs};
 use crate::embedder_fingerprint::fingerprint_path_for;
 use crate::receipt::{self, InstallMethod};
 use crate::service::launchd::{Launchd, SystemRunner};
@@ -125,6 +125,10 @@ impl LiveStore {
         Config::load(&self.config_path)
     }
 
+    fn jobs(&self) -> anyhow::Result<JobStore> {
+        Ok(JobStore::new(job_file_path_for(&self.database_path()?)))
+    }
+
     async fn open(&self) -> anyhow::Result<OpenStore> {
         let config = self.config()?;
         let database = models::resolve_config_path("database_path", &config.database_path)?;
@@ -148,6 +152,19 @@ fn open_log(config: &Config, log_dir: &Path) -> anyhow::Result<liam_store::Share
     let writer = event_log::open_writer(log_dir, config.log.wal())?;
     let keys = event_log::open_key_registry(log_dir, &config.encryption)?;
     event_log::shared_log(writer, log_dir, config.log.bloom()?, None, keys)
+}
+
+/// What the snapshot in `dir` says of the delete jobs at the time.
+fn jobs_then(dir: &Path) -> anyhow::Result<JobsThen> {
+    let record = dir.join(DELETE_JOBS_RECORD);
+    if record.exists() {
+        return Ok(JobsThen::Copied(JobStore::new(record).load()?));
+    }
+    // Releases up to 0.2.0 kept no copy.
+    let meta = snapshot_meta(dir)?
+        .with_context(|| format!("there is no store snapshot in {}", dir.display()))?;
+    let taken_at = liam_store::snapshot_meta(&meta)?.created_at.0;
+    Ok(JobsThen::NotCopied { taken_at })
 }
 
 /// The snapshot's metadata file, which `Graph::snapshot` writes last.
@@ -402,21 +419,12 @@ impl Store for LiveStore {
         restore_embedder_record(dir, &database)
     }
 
-    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<Vec<String>> {
-        let jobs = JobStore::new(job_file_path_for(&self.database_path()?));
-        let record = dir.join(DELETE_JOBS_RECORD);
-        let before = if record.exists() {
-            JobStore::new(record).load()?
-        } else {
-            // Releases up to 0.2.0 kept no copy, so the time of the request decides.
-            let meta = snapshot_meta(dir)?
-                .with_context(|| format!("there is no store snapshot in {}", dir.display()))?;
-            let taken_at = liam_store::snapshot_meta(&meta)?.created_at.0;
-            let mut before = jobs.load()?;
-            before.retain(|job| job.requested_at < taken_at);
-            before
-        };
-        jobs.go_back_to(&before)
+    fn undone_deletes(&self, dir: &Path) -> anyhow::Result<UndoneJobs> {
+        self.jobs()?.undone_since(&jobs_then(dir)?)
+    }
+
+    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<()> {
+        self.jobs()?.go_back_to(&jobs_then(dir)?)
     }
 
     fn refused_since(&self, since: i64) -> anyhow::Result<u64> {

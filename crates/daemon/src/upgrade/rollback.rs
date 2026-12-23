@@ -283,18 +283,17 @@ fn restore_old_log(
     let _lock = env.locker.lock(&env.store.database_path()?)?;
     let snapshot = saved_dir(env.home, &saved).join(SNAPSHOT_DIR);
     // Before the log, so no failure in between leaves deleted data back unnoticed.
-    let reopened = env
+    let undone = env
         .store
+        .undone_deletes(&snapshot)
+        .context("could not find the delete jobs that the old event log undoes")?;
+    tracing::info!(?undone, "delete jobs undone by the old event log");
+    // Named before they move, since a job that moved may not be found again.
+    failure.add_undone(undone);
+    failure::write(env.home, failure)?;
+    env.store
         .reopen_deletes(&snapshot)
         .context("could not reopen the delete jobs that the old event log undoes")?;
-    tracing::info!(jobs = ?reopened, "delete jobs reopened");
-    // A run killed after this step began may have named jobs that no longer move.
-    for id in reopened {
-        if !failure.reopened_deletes.contains(&id) {
-            failure.reopened_deletes.push(id);
-        }
-    }
-    failure::write(env.home, failure)?;
     env.store.restore(&snapshot)?;
     advance(env, RollbackStep::TryingOldLog(saved))
 }
