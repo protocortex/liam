@@ -4,17 +4,22 @@
 
 use std::path::Path;
 
-use super::journal::{self, Entry, HeldReason};
+use super::journal::{self, Entry, HeldReason, RollbackStep};
+use super::rollback;
 use super::swap::{self, Leftovers};
 use super::{
-    discard_snapshot, partial_snapshot_dir, remove_dir_if_present, roll_back, say, snapshot_dir,
-    start_and_wait, UpgradeEnv,
+    discard_snapshot, partial_snapshot_dir, remove_dir_if_present, roll_back, say, settle_failure,
+    snapshot_dir, start_and_wait, UpgradeEnv,
 };
 use crate::receipt::{self, InstallMethod, Receipt};
 
 /// Where the owner finds the steps to go back by hand.
 pub(super) const MANUAL_RECOVERY: &str =
     "\"Go back by hand\" in https://github.com/protocortex/liam/blob/main/docs/operations/upgrading.md";
+
+/// Where the owner finds how to use the copy that a rollback saved.
+pub(super) const SAVED_COPY_RECOVERY: &str = "\"The saved copy of a failed upgrade\" in \
+    https://github.com/protocortex/liam/blob/main/docs/operations/upgrading.md";
 
 /// What `recover_interrupted_upgrade` found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +35,18 @@ pub enum Recovery {
     Kept,
 }
 
-/// Finds what a killed or failed upgrade left behind. Restores the snapshot only
-/// while no daemon can have written since it was taken. The caller holds the
-/// setup lock.
+/// Finds what a killed or failed upgrade left behind. Restores the snapshot with
+/// its event log only while no daemon can have written since it was taken. The
+/// caller holds the setup lock.
+///
+/// # Errors
+///
+/// Also fails, with [`super::UpgradeFailed`], when it finished a rollback or when
+/// the new daemon is not ready.
 pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recovery> {
     // Only ever a copy that was not finished or is no longer needed.
     remove_dir_if_present(&partial_snapshot_dir(env.home))?;
+    rollback::remove_partial_copy(env.home)?;
     let receipt = receipt::read(env.home)?
         .receipt
         .filter(|receipt| receipt.method == InstallMethod::Script);
@@ -43,22 +54,43 @@ pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recov
         Some(receipt) if receipt.bin_dir.is_dir() => swap::leftovers(&receipt.bin_dir)?,
         _ => Leftovers::default(),
     };
-    let recovery = match (journal::read(env.home)?, &receipt) {
+    let recovery = recover(env, receipt.as_ref(), &found);
+    // Only ever downloads that no later run uses, however the recovery went.
+    let removed = swap::remove_staging(&found.staging);
+    let recovery = recovery?;
+    removed?;
+    Ok(recovery)
+}
+
+fn recover(
+    env: &UpgradeEnv<'_>,
+    receipt: Option<&Receipt>,
+    found: &Leftovers,
+) -> anyhow::Result<Recovery> {
+    Ok(match (current_entry(env.home)?, receipt) {
+        (Some(Entry::RollingBack(step)), _) => {
+            tracing::warn!(
+                ?step,
+                "recovery: the rollback did not finish, continuing it"
+            );
+            say(env, "a previous rollback did not finish, continuing it");
+            return Err(rollback::resume(env, receipt, step));
+        }
         (Some(Entry::Swapping | Entry::Restoring), _) => {
             tracing::warn!("recovery: the upgrade did not finish, rolling back");
             say(
                 env,
                 "a previous upgrade did not finish, restoring the old version",
             );
-            roll_back(env, receipt.as_ref().map(|receipt| &*receipt.bin_dir))?;
+            roll_back(env, receipt.map(|receipt| &*receipt.bin_dir))?;
             Recovery::RolledBack
         }
         (Some(Entry::Serving(version)), _) => {
-            finish_upgrade(env, receipt.as_ref(), version)?;
+            finish_upgrade(env, receipt, version)?;
             Recovery::Finished
         }
         (Some(Entry::Held(reason)), _) => {
-            keep_held_snapshot(env, receipt.as_ref(), reason)?;
+            keep_held_snapshot(env, receipt, reason)?;
             Recovery::Kept
         }
         // The receipt is written last, so another version there means the
@@ -74,14 +106,27 @@ pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recov
             discard_snapshot(env)?;
             Recovery::CleanedUp
         }
-        (None, _) => return Ok(Recovery::Nothing),
-    };
-    swap::remove_staging(&found.staging)?;
-    Ok(recovery)
+        (None, _) => Recovery::Nothing,
+    })
+}
+
+/// The journal entry, without one of a rollback that an old release moved past.
+fn current_entry(home: &Path) -> anyhow::Result<Option<Entry>> {
+    match journal::read(home)? {
+        Some(Entry::RollingBack(step)) if rollback::is_outdated(home, &step) => {
+            tracing::warn!(
+                ?step,
+                "an upgrade ran since this rollback, so it is dropped"
+            );
+            journal::clear(home)?;
+            Ok(None)
+        }
+        entry => Ok(entry),
+    }
 }
 
 /// Completes an upgrade whose daemon may already have taken writes. The store is
-/// never put back, and nothing is removed until the daemon is ready.
+/// put back only when the daemon fails its readiness check, with its writes kept.
 fn finish_upgrade(
     env: &UpgradeEnv<'_>,
     receipt: Option<&Receipt>,
@@ -107,7 +152,11 @@ fn finish_upgrade(
         tracing::warn!("recovery: only one binary was swapped, putting the old one back");
         swap::restore_prev(&receipt.bin_dir)?;
     }
-    start_and_wait(env).map_err(|error| error.context(not_ready_message(env)))?;
+    if let Err(error) = start_and_wait(env) {
+        return Err(rollback::after_failed_readiness(
+            env, receipt, &version, &error,
+        ));
+    }
     if let Some(receipt) = receipt {
         tracing::info!("recovery: update the receipt");
         receipt::write(
@@ -123,20 +172,8 @@ fn finish_upgrade(
         swap::remove_prev(&receipt.bin_dir)?;
     }
     say_snapshot_held(env, HeldReason::NewerWrites);
+    settle_failure(env);
     Ok(())
-}
-
-/// What the owner can do about a daemon that did not get ready after the job was
-/// started, when nothing may be undone.
-pub(super) fn not_ready_message(env: &UpgradeEnv<'_>) -> String {
-    format!(
-        "the daemon is not ready after the upgrade. It may have taken writes, so nothing was put \
-         back: the old binaries stay as .prev files and the store snapshot is in {}. Run `liam \
-         doctor` to see why, fix it, then rerun `liam upgrade` to finish. If the release itself \
-         cannot start, rerun install.sh (with the same --prefix, if you gave one) to install a \
-         newer one. To go back instead, see {MANUAL_RECOVERY}",
-        snapshot_dir(env.home).display()
-    )
 }
 
 /// Leaves the snapshot alone and says why it is there. The entry goes once the
@@ -206,17 +243,20 @@ pub fn before_store_use() -> anyhow::Result<()> {
     }
 }
 
-fn settle_pending_entry(home: &Path) -> anyhow::Result<()> {
-    match journal::read(home)? {
+pub(super) fn settle_pending_entry(home: &Path) -> anyhow::Result<()> {
+    match current_entry(home)? {
         Some(Entry::Swapping) => {
             tracing::warn!("an upgrade did not finish; its snapshot will not be put back");
             let version = env!("CARGO_PKG_VERSION").to_owned();
             journal::write(home, &Entry::Serving(version))
         }
-        Some(Entry::Restoring) => anyhow::bail!(
+        Some(
+            Entry::Restoring
+            | Entry::RollingBack(RollbackStep::RestoringDatabase(_) | RollbackStep::RestoringLog(_)),
+        ) => anyhow::bail!(
             "an upgrade stopped while it was putting the store back, so the store may be \
              incomplete; run `liam upgrade` to finish that first"
         ),
-        Some(Entry::Serving(_) | Entry::Held(_)) | None => Ok(()),
+        Some(Entry::Serving(_) | Entry::Held(_) | Entry::RollingBack(_)) | None => Ok(()),
     }
 }

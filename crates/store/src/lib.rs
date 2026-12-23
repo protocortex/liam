@@ -21,7 +21,7 @@ pub mod types;
 pub mod value;
 
 pub use backend::Backend;
-pub use backends::DefaultBackend;
+pub use backends::{count_quarantined_since, DefaultBackend};
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use error::{Error, MismatchSource, Result};
 pub use graph::{

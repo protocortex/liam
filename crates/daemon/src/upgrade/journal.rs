@@ -19,6 +19,11 @@ const HELD_NEWER_WRITES: &str = "held newer-writes";
 const HELD_RESTORED: &str = "held restored";
 const HELD_RESTORE_FAILED: &str = "held restore-failed";
 const HELD_UNKNOWN: &str = "held";
+const ROLLBACK_PREFIX: &str = "rollback ";
+const RESTORING_DATABASE: &str = "restoring-database";
+const TRYING_NEWER_LOG: &str = "trying-newer-log";
+const RESTORING_LOG: &str = "restoring-log";
+const TRYING_OLD_LOG: &str = "trying-old-log";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Entry {
@@ -30,8 +35,52 @@ pub(super) enum Entry {
     /// A restore began and has not finished. No daemon starts on the store
     /// meanwhile, so it is safe to run again.
     Restoring,
+    /// The new daemon failed its readiness check and the old version is going back.
+    RollingBack(RollbackStep),
     /// The snapshot is kept for the owner and is never restored or deleted here.
     Held(HeldReason),
+}
+
+/// The step of a rollback to run next. Each can run again after a kill, and holds
+/// the name of the folder under `~/.liam` that has the saved copy of the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RollbackStep {
+    /// The copy is saved. The database goes back, and the event log stays.
+    RestoringDatabase(String),
+    /// The database fits the old binaries, which go back and start.
+    TryingNewerLog(String),
+    /// The old daemon did not start on the newer log, so the old log goes back.
+    RestoringLog(String),
+    TryingOldLog(String),
+}
+
+impl RollbackStep {
+    pub(super) fn saved(&self) -> &str {
+        self.parts().1
+    }
+
+    fn parts(&self) -> (&'static str, &str) {
+        match self {
+            Self::RestoringDatabase(saved) => (RESTORING_DATABASE, saved),
+            Self::TryingNewerLog(saved) => (TRYING_NEWER_LOG, saved),
+            Self::RestoringLog(saved) => (RESTORING_LOG, saved),
+            Self::TryingOldLog(saved) => (TRYING_OLD_LOG, saved),
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let (step, saved) = text.split_once(' ')?;
+        // It is joined to a path, so only a plain name will do.
+        let plain = !saved.is_empty() && !saved.contains(['/', '.']);
+        let saved = plain.then(|| saved.to_owned())?;
+        match step {
+            RESTORING_DATABASE => Some(Self::RestoringDatabase(saved)),
+            TRYING_NEWER_LOG => Some(Self::TryingNewerLog(saved)),
+            RESTORING_LOG => Some(Self::RestoringLog(saved)),
+            TRYING_OLD_LOG => Some(Self::TryingOldLog(saved)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +111,12 @@ pub(super) fn read(home: &Path) -> anyhow::Result<Option<Entry>> {
     if let Some(version) = text.strip_prefix(SERVING_PREFIX) {
         return Ok(Some(Entry::Serving(version.to_owned())));
     }
+    if let Some(step) = text
+        .strip_prefix(ROLLBACK_PREFIX)
+        .and_then(RollbackStep::parse)
+    {
+        return Ok(Some(Entry::RollingBack(step)));
+    }
     Ok(Some(match text.as_str() {
         SWAPPING => Entry::Swapping,
         RESTORING => Entry::Restoring,
@@ -78,6 +133,10 @@ pub(super) fn write(home: &Path, entry: &Entry) -> anyhow::Result<()> {
     let path = path(home);
     let text = match entry {
         Entry::Serving(version) => format!("{SERVING_PREFIX}{version}"),
+        Entry::RollingBack(step) => {
+            let (name, saved) = step.parts();
+            format!("{ROLLBACK_PREFIX}{name} {saved}")
+        }
         Entry::Swapping => SWAPPING.to_owned(),
         Entry::Restoring => RESTORING.to_owned(),
         Entry::Held(HeldReason::NewerWrites) => HELD_NEWER_WRITES.to_owned(),
@@ -141,11 +200,36 @@ mod tests {
     }
 
     #[test]
+    fn a_rollback_entry_whose_folder_is_not_a_plain_name_keeps_the_snapshot() {
+        for text in [
+            "rollback trying-old-log ../elsewhere",
+            "rollback trying-old-log ",
+            "rollback trying-old-log",
+            "rollback something-newer saved-1",
+        ] {
+            // Arrange
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir(home.path().join(LIAM_DIR)).unwrap();
+            std::fs::write(path(home.path()), text).unwrap();
+
+            // Act
+            let entry = read(home.path()).unwrap();
+
+            // Assert
+            assert_eq!(entry, Some(Entry::Held(HeldReason::Unknown)), "{text}");
+        }
+    }
+
+    #[test]
     fn every_entry_reads_back_as_it_was_written() {
         for entry in [
             Entry::Swapping,
             Entry::Serving("0.3.0".to_owned()),
             Entry::Restoring,
+            Entry::RollingBack(RollbackStep::RestoringDatabase("saved-1".to_owned())),
+            Entry::RollingBack(RollbackStep::TryingNewerLog("saved-1".to_owned())),
+            Entry::RollingBack(RollbackStep::RestoringLog("saved-1".to_owned())),
+            Entry::RollingBack(RollbackStep::TryingOldLog("saved-1".to_owned())),
             Entry::Held(HeldReason::NewerWrites),
             Entry::Held(HeldReason::Restored),
             Entry::Held(HeldReason::RestoreFailed),

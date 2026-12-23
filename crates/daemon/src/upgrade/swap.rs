@@ -70,11 +70,24 @@ fn same_file(one: &Path, other: &Path) -> anyhow::Result<bool> {
     Ok(identity(one)? == identity(other)?)
 }
 
+/// Whether every binary has a `.prev` that differs from the live one, so the old
+/// version can come back whole.
+pub fn holds_whole_prev(bin_dir: &Path) -> anyhow::Result<bool> {
+    for name in BINARIES {
+        let (live, prev) = (bin_dir.join(name), prev_path(bin_dir, name));
+        if !prev.exists() || same_file(&prev, &live)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Puts every `.prev` binary back over the live one. Returns whether any was
-/// there.
+/// there. `liam` goes last, so that after a kill it is still the version that can
+/// finish the job.
 pub fn restore_prev(bin_dir: &Path) -> anyhow::Result<bool> {
     let mut restored = false;
-    for name in BINARIES {
+    for name in BINARIES.into_iter().rev() {
         let prev = prev_path(bin_dir, name);
         if prev.exists() {
             let live = bin_dir.join(name);

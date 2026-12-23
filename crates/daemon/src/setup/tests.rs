@@ -117,6 +117,8 @@ struct FakeRecovery {
     /// Whether the setup lock was already held when recovery ran.
     lock_was_held: AtomicBool,
     fail: bool,
+    /// Fails as a recovery does that went back to the old version.
+    rolled_back: bool,
 }
 
 impl InterruptedUpgrade for FakeRecovery {
@@ -125,6 +127,9 @@ impl InterruptedUpgrade for FakeRecovery {
         let held = SetupLock::acquire(home, Duration::ZERO).is_err();
         self.lock_was_held.store(held, Ordering::SeqCst);
         anyhow::ensure!(!self.fail, "the snapshot could not be restored");
+        if self.rolled_back {
+            return Err(UpgradeFailed::for_test(true).into());
+        }
         Ok(())
     }
 }
@@ -1171,6 +1176,27 @@ fn a_failed_recovery_is_reported_and_setup_carries_on() {
     let printed = text(&fakes.out);
     assert!(printed.contains("interrupted upgrade"), "{printed}");
     assert!(printed.contains("could not be restored"), "{printed}");
+}
+
+#[test]
+fn a_recovery_that_went_back_to_the_old_version_stops_setup() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        recovery: FakeRecovery {
+            rolled_back: true,
+            ..FakeRecovery::default()
+        },
+        ..Fakes::default()
+    };
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Folder);
+    assert!(error.source.is::<UpgradeFailed>());
+    assert!(!receipt::receipt_path(home.path()).exists());
 }
 
 #[test]

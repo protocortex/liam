@@ -10,8 +10,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use liam_log::private_fs::create_private_dir_all;
 use liam_log::wal::{sync_dir_for, write_atomically, FileOps, OsFileOps};
-use liam_store::{restore_snapshot_with_its_log, DefaultGraph};
+use liam_store::{
+    count_quarantined_since, restore_snapshot_with_its_log, verify_snapshot, DefaultGraph, Millis,
+};
 use sysinfo::Disks;
 
 use super::config_pin::pin_local_provider;
@@ -21,6 +24,7 @@ use super::{
     InterruptedUpgrade, Migrator, Outcome, Store, StoreLocker, UpgradeEnv, UpgradeOptions,
 };
 use crate::config::{Config, DEFAULT_CONFIG, LIAM_DIR};
+use crate::embedder_fingerprint::fingerprint_path_for;
 use crate::receipt::{self, InstallMethod};
 use crate::service::launchd::{Launchd, SystemRunner};
 use crate::setup::{self, ProbeReadiness, LOCK_WAIT as SETUP_LOCK_WAIT};
@@ -41,6 +45,11 @@ const LOG_STAGING_SUFFIX: &str = ".restore";
 const LOG_ASIDE_SUFFIX: &str = ".pre-restore";
 /// The file inside a snapshot that names the database it was taken of.
 const DATABASE_RECORD: &str = "database-path";
+/// The copy, inside a snapshot, of the record of the embedder the vectors came
+/// from. Not a `.json` file, which would read as the snapshot's metadata.
+const EMBEDDER_RECORD: &str = "embedder-record";
+/// Ends the name of the file with the commits that the database does not hold yet.
+const WAL_SUFFIX: &str = "-wal";
 
 /// The store lock, retried while a daemon that was just stopped finishes
 /// exiting.
@@ -180,6 +189,31 @@ fn copy_dir(ops: &mut dyn FileOps, from: &Path, to: &Path) -> anyhow::Result<()>
     ops.sync_dir(to).with_context(context)
 }
 
+/// Copies `from` to `to` and syncs it. A missing file is skipped.
+fn copy_file_if_present(from: &Path, to: &Path) -> anyhow::Result<()> {
+    match std::fs::copy(from, to) {
+        Ok(_) => File::open(to)
+            .and_then(|file| file.sync_all())
+            .with_context(|| format!("could not sync {}", to.display())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error)
+            .with_context(|| format!("could not copy {} to {}", from.display(), to.display())),
+    }
+}
+
+/// Puts the embedder record in `snapshot` back beside `database`. A newer release
+/// may have written one that the old daemon refuses.
+fn restore_embedder_record(snapshot: &Path, database: &Path) -> anyhow::Result<()> {
+    let bytes = match std::fs::read(snapshot.join(EMBEDDER_RECORD)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("could not read the saved embedder record"),
+    };
+    let record = fingerprint_path_for(database);
+    write_atomically(&record, &bytes, &mut OsFileOps)
+        .with_context(|| format!("could not write {}", record.display()))
+}
+
 /// Copies the log into the snapshot in `dir`.
 fn copy_log(ops: &mut dyn FileOps, log_dir: &Path, dir: &Path) -> anyhow::Result<()> {
     copy_dir(ops, log_dir, &dir.join(LOG_COPY_DIR))?;
@@ -283,6 +317,7 @@ impl Store for LiveStore {
         let record = dir.join(DATABASE_RECORD);
         write_atomically(&record, database.as_os_str().as_bytes(), ops)
             .with_context(|| format!("could not write {}", record.display()))?;
+        copy_file_if_present(&fingerprint_path_for(&database), &dir.join(EMBEDDER_RECORD))?;
         copy_log(ops, &log_dir, dir)
     }
 
@@ -308,7 +343,65 @@ impl Store for LiveStore {
         );
         restore_snapshot_with_its_log(&database, &meta)
             .context("could not restore the store snapshot")?;
+        restore_embedder_record(dir, &database)?;
         restore_log(&mut OsFileOps, dir, &log_dir)
+    }
+
+    fn check_rollback(&self, dir: &Path) -> anyhow::Result<()> {
+        self.check_restorable(dir)?;
+        let meta = snapshot_meta(dir)?
+            .with_context(|| format!("there is no store snapshot in {}", dir.display()))?;
+        anyhow::ensure!(
+            dir.join(LOG_COPY_DIR).is_dir(),
+            "the snapshot in {} has no copy of the event log",
+            dir.display()
+        );
+        verify_snapshot(&meta)
+            .map(drop)
+            .context("the store snapshot cannot be used")
+    }
+
+    fn save_current(&self, dir: &Path) -> anyhow::Result<()> {
+        let config = self.config()?;
+        let database = models::resolve_config_path("database_path", &config.database_path)?;
+        let log_dir = models::resolve_log_dir(&config, &database)?;
+        create_private_dir_all(dir)
+            .with_context(|| format!("could not create {}", dir.display()))?;
+        for file in [
+            database.clone(),
+            beside(&database, WAL_SUFFIX),
+            fingerprint_path_for(&database),
+        ] {
+            let name = file.file_name().context("the database path has no name")?;
+            copy_file_if_present(&file, &dir.join(name))?;
+        }
+        let record = dir.join(DATABASE_RECORD);
+        write_atomically(&record, database.as_os_str().as_bytes(), &mut OsFileOps)
+            .with_context(|| format!("could not write {}", record.display()))?;
+        // A restore of the log that was killed can have left none in place.
+        if log_dir.is_dir() {
+            copy_log(&mut OsFileOps, &log_dir, dir)?;
+        }
+        Ok(())
+    }
+
+    fn restore_database(&self, dir: &Path) -> anyhow::Result<()> {
+        self.check_rollback(dir)?;
+        let database = self.database_path()?;
+        let meta = snapshot_meta(dir)?
+            .with_context(|| format!("there is no store snapshot in {}", dir.display()))?;
+        // The log only grew since the snapshot, so its cursor is still in there. A log
+        // that was replaced stops the old daemon, which then gets the old log back.
+        restore_snapshot_with_its_log(&database, &meta)
+            .context("could not restore the database")?;
+        restore_embedder_record(dir, &database)
+    }
+
+    fn refused_since(&self, since: i64) -> anyhow::Result<u64> {
+        let database = self.database_path()?;
+        runtime()?
+            .block_on(count_quarantined_since(&database, Millis(since)))
+            .context("could not read which events were refused")
     }
 }
 
@@ -406,6 +499,15 @@ impl InterruptedUpgrade for SystemRecovery {
             recover_interrupted_upgrade(env).map(|_| ())
         })
     }
+}
+
+/// The store of `config_path`, opened and caught up with its log as `liamd` does.
+#[cfg(test)]
+pub(super) async fn open_for_test(config_path: &Path) -> anyhow::Result<DefaultGraph> {
+    Ok(LiveStore::new(config_path.to_path_buf())
+        .open()
+        .await?
+        .store)
 }
 
 #[cfg(test)]

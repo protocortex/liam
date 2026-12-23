@@ -117,6 +117,11 @@ struct UpgradeArgs {
     #[arg(long)]
     yes: bool,
 
+    /// Forget a failed upgrade that you have resolved, so `liam doctor` stops
+    /// reporting it. Upgrades nothing and deletes no saved copy.
+    #[arg(long, conflicts_with = "yes")]
+    clear_failure: bool,
+
     /// Only open the store so it applies this release's schema changes. Run by
     /// `liam upgrade` on the new binary.
     #[arg(long, hide = true)]
@@ -394,6 +399,10 @@ fn upgrade(args: &UpgradeArgs, config_path: &Path) -> anyhow::Result<()> {
         return upgrade::migrate_store(config_path);
     }
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    if args.clear_failure {
+        println!("{}", upgrade::clear_failure(&home)?);
+        return Ok(());
+    }
     upgrade::run_upgrade(&home, config_path, UpgradeOptions { yes: args.yes }).map(|_| ())
 }
 
@@ -506,11 +515,14 @@ fn setup_summary(report: &SetupReport) -> String {
 /// Runs `liam doctor`. Exits non zero when a check fails.
 fn doctor(config_path: &Path) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
-    let report = runtime.block_on(doctor::run(
+    let mut report = runtime.block_on(doctor::run(
         config_path,
         &event_log::system_keychain(),
         DaemonCheck::Probe,
     ));
+    if let Some(home) = std::env::var_os("HOME") {
+        report.check_upgrade(Path::new(&home));
+    }
     print!("{}", report.render());
     if !report.passed() {
         std::process::exit(1);

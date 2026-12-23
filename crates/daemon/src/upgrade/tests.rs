@@ -107,6 +107,8 @@ struct FakeStore {
     /// Writes the snapshot as a file, which a later folder removal cannot delete.
     snapshot_as_file: bool,
     fail_snapshot: bool,
+    fail_save: bool,
+    refused: Option<u64>,
     /// Panics inside the restore, as a run killed there would end.
     die_in_restore: bool,
     /// Created during the restore, so that no later journal entry can be written.
@@ -145,6 +147,25 @@ impl Store for FakeStore {
             std::fs::create_dir_all(path)?;
         }
         Ok(())
+    }
+    fn check_rollback(&self, dir: &Path) -> anyhow::Result<()> {
+        self.check_restorable(dir)?;
+        anyhow::ensure!(dir.join("meta.json").is_file(), "no snapshot to restore");
+        Ok(())
+    }
+    fn save_current(&self, dir: &Path) -> anyhow::Result<()> {
+        note(&self.events, "save");
+        std::fs::create_dir_all(dir)?;
+        anyhow::ensure!(!self.fail_save, "save boom");
+        Ok(())
+    }
+    fn restore_database(&self, dir: &Path) -> anyhow::Result<()> {
+        self.check_rollback(dir)?;
+        note(&self.events, "restore database");
+        Ok(())
+    }
+    fn refused_since(&self, _since: i64) -> anyhow::Result<u64> {
+        self.refused.context("cannot count")
     }
 }
 
@@ -244,6 +265,8 @@ struct World {
     fail_ready: bool,
     fail_ready_always: bool,
     fail_snapshot: bool,
+    fail_save: bool,
+    refused: Option<u64>,
     die_in_restore: bool,
     die_after_ready: bool,
     block_receipt: bool,
@@ -274,6 +297,8 @@ impl World {
             fail_ready: false,
             fail_ready_always: false,
             fail_snapshot: false,
+            fail_save: false,
+            refused: Some(0),
             die_in_restore: false,
             die_after_ready: false,
             block_receipt: false,
@@ -376,6 +401,8 @@ impl World {
             other_database: self.other_database,
             snapshot_as_file: self.snapshot_as_file,
             fail_snapshot: self.fail_snapshot,
+            fail_save: self.fail_save,
+            refused: self.refused,
             die_in_restore: self.die_in_restore,
             block_journal: self.block_journal.then(|| self.journal_temp()),
         };
@@ -603,24 +630,30 @@ fn a_migration_failure_restores_the_binaries_and_the_store_and_restarts() {
     assert_old_install_restored(&world, &world.events());
 }
 
-fn assert_new_install_kept_for_the_owner(world: &World, error: &anyhow::Error) {
-    let text = format!("{error:#}");
-    assert!(text.contains("liam doctor"), "{text}");
+fn assert_rolled_back_with_the_log_kept(world: &World, error: &anyhow::Error) {
+    let text = error.to_string();
     assert!(
-        text.contains(&world.snapshot_dir().display().to_string()),
+        text.starts_with(
+            "UPGRADE FAILED: the new daemon did not become ready. Rolled back to 0.1.0.\n"
+        ),
         "{text}"
     );
-    assert!(!world.events().contains(&"restore".to_owned()));
-    assert_eq!(world.bin_bytes("liamd"), "new liamd");
-    assert_eq!(world.bin_bytes("liam.prev"), "old liam");
-    assert_eq!(world.bin_bytes("liamd.prev"), "old liamd");
-    assert!(world.snapshot_dir().join("meta.json").is_file());
-    assert_eq!(world.journal().as_deref(), Some("serving 0.2.0"));
+    let events = world.events();
+    assert!(position(&events, "save") < position(&events, "restore database"));
+    assert!(!events.contains(&"restore".to_owned()), "{events:?}");
+    assert_eq!(world.bin_bytes("liam"), "old liam");
+    assert_eq!(world.bin_bytes("liamd"), "old liamd");
     assert_eq!(world.receipt_version(), "0.1.0");
+    assert_eq!(world.journal(), None);
+    assert!(leftovers(world.bin.path()).unwrap().is_empty());
+}
+
+fn unresolved(world: &World) -> Option<String> {
+    unresolved_failure(world.home.path())
 }
 
 #[test]
-fn a_start_that_fails_restores_nothing_and_tells_the_owner_what_to_do() {
+fn a_new_job_that_does_not_start_is_rolled_back() {
     // Arrange
     let mut world = World::new();
     world.fail_start = true;
@@ -629,52 +662,126 @@ fn a_start_that_fails_restores_nothing_and_tells_the_owner_what_to_do() {
     let error = world.run(true).unwrap_err();
 
     // Assert
-    assert!(
-        format!("{error:#}").contains("refused to start"),
-        "{error:#}"
-    );
-    assert_new_install_kept_for_the_owner(&world, &error);
+    assert!(error.to_string().contains("refused to start"), "{error}");
+    assert_rolled_back_with_the_log_kept(&world, &error);
 }
 
 #[test]
-fn a_daemon_that_never_gets_ready_restores_nothing_and_tells_the_owner_what_to_do() {
+fn a_new_daemon_that_never_gets_ready_is_rolled_back_and_stays_reported() {
     // Arrange
     let mut world = World::new();
     world.fail_ready = true;
+    crate::test_logs::capture();
 
     // Act
     let error = world.run(true).unwrap_err();
 
     // Assert
-    assert!(format!("{error:#}").contains("ready boom"), "{error:#}");
-    assert_new_install_kept_for_the_owner(&world, &error);
+    assert_rolled_back_with_the_log_kept(&world, &error);
+    let logged = crate::test_logs::captured();
+    assert!(
+        logged.contains("ERROR") && logged.contains("UPGRADE FAILED"),
+        "{logged}"
+    );
+    assert_eq!(unresolved(&world), Some(error.to_string()));
 }
 
 #[test]
-fn a_later_run_keeps_everything_while_the_daemon_is_still_not_ready() {
+fn a_killed_upgrade_whose_daemon_is_not_ready_on_the_next_run_is_rolled_back() {
     // Arrange
     let mut world = World::new();
-    world.fail_ready = true;
-    world.run(true).unwrap_err();
+    world.die_after_ready = true;
+    world.run_killed();
+    world.die_after_ready = false;
     world.version = "0.2.0";
+    world.fail_ready = true;
+    world.events.lock().unwrap().clear();
 
     // Act
     let error = world.run(true).unwrap_err();
 
     // Assert
-    assert_new_install_kept_for_the_owner(&world, &error);
+    assert_rolled_back_with_the_log_kept(&world, &error);
+}
+
+/// The new version stays, unharmed, with what a later run or the owner needs.
+fn assert_new_version_kept(world: &World, error: &anyhow::Error, why: &str) {
+    let text = error.to_string();
     assert!(
-        !world.printed().contains("up to date"),
-        "{}",
-        world.printed()
+        text.starts_with(
+            "UPGRADE FAILED: the new daemon did not become ready. liam 0.2.0 is still installed.\n"
+        ),
+        "{text}"
     );
+    assert!(text.contains(why), "{text}");
+    let events = world.events();
+    assert!(
+        !events.iter().any(|e| e.starts_with("restore")),
+        "{events:?}"
+    );
+    assert_eq!(world.bin_bytes("liamd"), "new liamd");
+    assert_eq!(world.journal().as_deref(), Some("serving 0.2.0"));
+    assert!(unresolved(world).is_some());
 }
 
 #[test]
-fn a_later_run_finishes_the_upgrade_once_the_daemon_is_ready() {
+fn a_store_that_cannot_be_saved_is_not_rolled_back_and_the_job_comes_back() {
     // Arrange
     let mut world = World::new();
     world.fail_ready = true;
+    world.fail_save = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert_new_version_kept(&world, &error, "save boom");
+    assert_eq!(world.events().last().map(String::as_str), Some("start"));
+    assert!(!world.liam_dir().join("upgrade-failed.partial").exists());
+}
+
+#[test]
+fn an_upgrade_without_both_old_binaries_is_not_rolled_back() {
+    // Arrange
+    let mut world = World::new();
+    world.version = "0.2.0";
+    leave_a_killed_swap(&world);
+    world.write_journal("serving 0.2.0");
+    for name in ["liam.prev", "liamd.prev"] {
+        std::fs::remove_file(world.bin.path().join(name)).unwrap();
+    }
+    world.fail_ready = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert_new_version_kept(&world, &error, "old binaries are no longer both in");
+}
+
+#[test]
+fn an_upgrade_that_had_finished_is_not_rolled_back_for_a_later_failure() {
+    // Arrange: killed after the receipt, before the clean up.
+    let mut world = World::new();
+    world.version = "0.2.0";
+    world.write_receipt(InstallMethod::Script, "0.2.0");
+    leave_a_killed_swap(&world);
+    world.write_journal("serving 0.2.0");
+    world.fail_ready = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert_new_version_kept(&world, &error, "was ready once");
+}
+
+#[test]
+fn a_later_run_that_finishes_the_upgrade_resolves_its_failure() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_ready = true;
+    world.fail_save = true;
     world.run(true).unwrap_err();
     world.version = "0.2.0";
     world.fail_ready = false;
@@ -684,6 +791,201 @@ fn a_later_run_finishes_the_upgrade_once_the_daemon_is_ready() {
 
     // Assert
     assert_finished_without_a_restore(&world);
+    assert_eq!(unresolved(&world), None);
+}
+
+#[test]
+fn an_install_that_liam_does_not_own_keeps_its_binaries_and_snapshot() {
+    for homebrew in [true, false] {
+        // Arrange
+        let mut world = World::new();
+        if homebrew {
+            world.write_receipt(InstallMethod::Homebrew, "0.1.0");
+        } else {
+            std::fs::remove_file(receipt::receipt_path(world.home.path())).unwrap();
+        }
+        world.fail_ready = true;
+
+        // Act
+        let error = world.run(true).unwrap_err();
+
+        // Assert
+        let text = error.to_string();
+        assert!(
+            text.starts_with("UPGRADE FAILED: the new daemon did not become ready. liam 0.1.0 is"),
+            "{text}"
+        );
+        assert!(text.contains("cannot replace them"), "{text}");
+        assert!(!world.events().iter().any(|e| e.starts_with("restore")));
+        assert_eq!(world.bin_bytes("liam"), "old liam");
+        assert!(world.snapshot_dir().join("meta.json").is_file());
+        assert_eq!(world.journal().as_deref(), Some("held newer-writes"));
+        assert!(unresolved(&world).is_some());
+    }
+}
+
+#[test]
+fn events_the_old_daemon_refused_are_reported_and_outlive_a_later_upgrade() {
+    for (refused, said) in [
+        (Some(3), "could not apply 3 of the events"),
+        (None, "could not check"),
+    ] {
+        // Arrange
+        let mut world = World::new();
+        world.fail_ready = true;
+        world.refused = refused;
+
+        // Act
+        let error = world.run(true).unwrap_err();
+        world.fail_ready = false;
+        world.run(true).unwrap();
+
+        // Assert
+        assert!(error.to_string().contains(said), "{error}");
+        assert_eq!(unresolved(&world), Some(error.to_string()));
+        assert!(world.printed().contains("is not resolved"));
+    }
+}
+
+#[test]
+fn a_second_failure_still_names_the_copy_of_the_first() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_ready = true;
+    world.refused = Some(1);
+    world.run(true).unwrap_err();
+    let saved = |world: &World| {
+        failure::read(world.home.path())
+            .unwrap()
+            .unwrap()
+            .saved
+            .unwrap()
+    };
+    let first = saved(&world);
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert_ne!(saved(&world), first);
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("Saved copy of an earlier failure: {first}")),
+        "{error}"
+    );
+}
+
+#[test]
+fn clearing_a_failure_keeps_the_saved_copy_and_says_where_it_is() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_ready = true;
+    world.run(true).unwrap_err();
+    let saved = failure::read(world.home.path())
+        .unwrap()
+        .unwrap()
+        .saved
+        .unwrap();
+
+    // Act
+    let said = clear_failure(world.home.path()).unwrap();
+    let again = clear_failure(world.home.path()).unwrap();
+
+    // Assert
+    assert!(said.contains(&saved), "{said}");
+    assert!(Path::new(&saved).is_dir());
+    assert_eq!(unresolved(&world), None);
+    assert!(again.contains("no failed upgrade"), "{again}");
+}
+
+#[test]
+fn a_failure_is_not_cleared_while_its_rollback_is_unfinished() {
+    // Arrange
+    let world = World::new();
+    world.write_journal("rollback restoring-database upgrade-failed-1");
+
+    // Act
+    let error = clear_failure(world.home.path()).unwrap_err();
+
+    // Assert
+    assert!(error.to_string().contains("not finished"), "{error}");
+    assert!(world.journal().is_some());
+}
+
+#[test]
+fn a_failure_record_that_cannot_be_read_is_reported_until_it_is_cleared() {
+    // Arrange
+    let world = World::new();
+    std::fs::write(world.liam_dir().join("upgrade-failed.toml"), "not = [valid").unwrap();
+
+    // Act
+    let reported = unresolved(&world);
+    clear_failure(world.home.path()).unwrap();
+
+    // Assert
+    assert!(reported.is_some_and(|text| text.contains("--clear-failure")));
+    assert_eq!(unresolved(&world), None);
+}
+
+#[test]
+fn the_daemon_logs_an_error_while_a_failure_is_unresolved() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_ready = true;
+    world.run(true).unwrap_err();
+
+    // Act
+    crate::test_logs::capture();
+    log_unresolved_failure(world.home.path());
+    let unresolved = crate::test_logs::captured();
+    clear_failure(world.home.path()).unwrap();
+    crate::test_logs::capture();
+    log_unresolved_failure(world.home.path());
+
+    // Assert
+    assert!(unresolved.contains("ERROR"), "{unresolved}");
+    assert!(unresolved.contains("Rolled back to 0.1.0"), "{unresolved}");
+    assert_eq!(crate::test_logs::captured(), "");
+}
+
+#[test]
+fn the_store_opens_only_at_the_rollback_steps_that_leave_it_whole() {
+    for (step, opens) in [
+        ("restoring-database", false),
+        ("trying-newer-log", true),
+        ("restoring-log", false),
+        ("trying-old-log", true),
+    ] {
+        // Arrange
+        let world = World::new();
+        let entry = format!("rollback {step} upgrade-failed-1");
+        world.write_journal(&entry);
+
+        // Act
+        let settled = recovery::settle_pending_entry(world.home.path());
+
+        // Assert
+        assert_eq!(settled.is_ok(), opens, "{step}");
+        assert_eq!(world.journal(), Some(entry));
+    }
+}
+
+#[test]
+fn a_rollback_that_a_release_without_a_journal_moved_past_is_dropped() {
+    // Arrange: that release put its own snapshot beside the one of the rollback.
+    let mut world = World::new();
+    world.latest = "0.1.0";
+    world.write_journal("rollback restoring-log upgrade-failed-1");
+    std::fs::create_dir_all(world.liam_dir().join("upgrade-failed-1/upgrade-snapshot")).unwrap();
+    std::fs::create_dir_all(world.snapshot_dir()).unwrap();
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert!(!world.events().iter().any(|e| e.starts_with("restore")));
+    assert_eq!(world.journal(), None);
 }
 
 #[test]

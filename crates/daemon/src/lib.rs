@@ -56,5 +56,7 @@ pub mod system_ram;
 pub mod telemetry;
 #[cfg(test)]
 mod test_events;
+#[cfg(test)]
+mod test_logs;
 pub mod uninstall;
 pub mod upgrade;
