@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the store snapshot is still needed for, kept beside it so that a run
-//! that is killed leaves the answer behind. No entry means the snapshot is a
-//! disposable leftover.
+//! that is killed leaves the answer behind.
 
 use std::fs::File;
 use std::io::{ErrorKind, Write};
@@ -14,17 +13,37 @@ use crate::config::LIAM_DIR;
 const JOURNAL_FILE: &str = "upgrade-state";
 const JOURNAL_TEMP_FILE: &str = "upgrade-state.tmp";
 const SERVING_PREFIX: &str = "serving ";
+const SWAPPING: &str = "swapping";
 const RESTORING: &str = "restoring";
-const HELD: &str = "held";
+const HELD_NEWER_WRITES: &str = "held newer-writes";
+const HELD_RESTORED: &str = "held restored";
+const HELD_RESTORE_FAILED: &str = "held restore-failed";
+const HELD_UNKNOWN: &str = "held";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Entry {
-    /// The new daemon of this version may have served, so the store must not go back.
+    /// The binaries are being swapped and the store migrated. No daemon has run
+    /// since the snapshot, so it can go back.
+    Swapping,
+    /// A daemon of this version may have served, so the store must not go back.
     Serving(String),
-    /// A restore began and has not finished, so it is safe to run again.
+    /// A restore began and has not finished. No daemon starts on the store
+    /// meanwhile, so it is safe to run again.
     Restoring,
     /// The snapshot is kept for the owner and is never restored or deleted here.
-    Held,
+    Held(HeldReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldReason {
+    /// The store may hold writes that the snapshot does not.
+    NewerWrites,
+    /// The snapshot went back, and the old daemon has not answered since.
+    Restored,
+    /// Putting the old version back failed.
+    RestoreFailed,
+    /// The entry was not understood.
+    Unknown,
 }
 
 fn path(home: &Path) -> PathBuf {
@@ -40,11 +59,17 @@ pub(super) fn read(home: &Path) -> anyhow::Result<Option<Entry>> {
             return Err(error).with_context(|| format!("could not read {}", path.display()))
         }
     };
-    Ok(Some(match text.strip_prefix(SERVING_PREFIX) {
-        Some(version) => Entry::Serving(version.to_owned()),
-        None if text == RESTORING => Entry::Restoring,
+    if let Some(version) = text.strip_prefix(SERVING_PREFIX) {
+        return Ok(Some(Entry::Serving(version.to_owned())));
+    }
+    Ok(Some(match text.as_str() {
+        SWAPPING => Entry::Swapping,
+        RESTORING => Entry::Restoring,
+        HELD_NEWER_WRITES => Entry::Held(HeldReason::NewerWrites),
+        HELD_RESTORED => Entry::Held(HeldReason::Restored),
+        HELD_RESTORE_FAILED => Entry::Held(HeldReason::RestoreFailed),
         // Text that is not understood keeps the snapshot.
-        None => Entry::Held,
+        _ => Entry::Held(HeldReason::Unknown),
     }))
 }
 
@@ -53,8 +78,12 @@ pub(super) fn write(home: &Path, entry: &Entry) -> anyhow::Result<()> {
     let path = path(home);
     let text = match entry {
         Entry::Serving(version) => format!("{SERVING_PREFIX}{version}"),
+        Entry::Swapping => SWAPPING.to_owned(),
         Entry::Restoring => RESTORING.to_owned(),
-        Entry::Held => HELD.to_owned(),
+        Entry::Held(HeldReason::NewerWrites) => HELD_NEWER_WRITES.to_owned(),
+        Entry::Held(HeldReason::Restored) => HELD_RESTORED.to_owned(),
+        Entry::Held(HeldReason::RestoreFailed) => HELD_RESTORE_FAILED.to_owned(),
+        Entry::Held(HeldReason::Unknown) => HELD_UNKNOWN.to_owned(),
     };
     let dir = home.join(LIAM_DIR);
     let temp = dir.join(JOURNAL_TEMP_FILE);
@@ -94,6 +123,28 @@ mod tests {
         let entry = read(home.path()).unwrap();
 
         // Assert
-        assert_eq!(entry, Some(Entry::Held));
+        assert_eq!(entry, Some(Entry::Held(HeldReason::Unknown)));
+    }
+
+    #[test]
+    fn every_entry_reads_back_as_it_was_written() {
+        for entry in [
+            Entry::Swapping,
+            Entry::Serving("0.3.0".to_owned()),
+            Entry::Restoring,
+            Entry::Held(HeldReason::NewerWrites),
+            Entry::Held(HeldReason::Restored),
+            Entry::Held(HeldReason::RestoreFailed),
+            Entry::Held(HeldReason::Unknown),
+        ] {
+            // Arrange
+            let home = tempfile::tempdir().unwrap();
+
+            // Act
+            write(home.path(), &entry).unwrap();
+
+            // Assert
+            assert_eq!(read(home.path()).unwrap(), Some(entry));
+        }
     }
 }

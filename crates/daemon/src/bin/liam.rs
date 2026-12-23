@@ -837,6 +837,7 @@ async fn try_rebuild(
     );
     let _lock = StoreLock::acquire(&database)
         .context("liam rebuild needs the store to itself: stop liamd, then rerun")?;
+    liam_daemon::upgrade::before_store_use()?;
     tracing::debug!("rebuild: store lock taken");
     rebuild_locked(
         args,

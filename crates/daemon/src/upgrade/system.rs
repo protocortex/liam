@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The real lock and disk probe `liam upgrade` uses.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{BufRead, ErrorKind, IsTerminal, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use liam_log::wal::{sync_dir_for, write_atomically, FileOps, OsFileOps};
 use liam_store::{restore_snapshot_with_its_log, DefaultGraph};
 use sysinfo::Disks;
 
@@ -33,6 +37,10 @@ const LOCK_POLL: Duration = Duration::from_millis(250);
 const LOG_COPY_DIR: &str = "event-log";
 /// Ends the name of the folder a log copy is staged in before it replaces the log.
 const LOG_STAGING_SUFFIX: &str = ".restore";
+/// Ends the name the live log is moved to while the copy takes its place.
+const LOG_ASIDE_SUFFIX: &str = ".pre-restore";
+/// The file inside a snapshot that names the database it was taken of.
+const DATABASE_RECORD: &str = "database-path";
 
 /// The store lock, retried while a daemon that was just stopped finishes
 /// exiting.
@@ -147,9 +155,9 @@ fn snapshot_meta(dir: &Path) -> anyhow::Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Copies every file under `from` into `to`. Files are cloned where the volume
-/// allows it, so a large log costs little.
-fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
+/// Copies every file under `from` into `to`, synced to disk before it returns.
+/// Files are cloned where the volume allows it, so a large log costs little.
+fn copy_dir(ops: &mut dyn FileOps, from: &Path, to: &Path) -> anyhow::Result<()> {
     let context = || format!("could not copy {} to {}", from.display(), to.display());
     std::fs::create_dir_all(to).with_context(context)?;
     std::fs::set_permissions(
@@ -161,32 +169,86 @@ fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
         let entry = entry.with_context(context)?;
         let target = to.join(entry.file_name());
         if entry.file_type().with_context(context)?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
+            copy_dir(ops, &entry.path(), &target)?;
         } else {
             std::fs::copy(entry.path(), &target).with_context(context)?;
+            File::open(&target)
+                .and_then(|file| ops.sync_file(&file))
+                .with_context(context)?;
         }
     }
-    Ok(())
+    ops.sync_dir(to).with_context(context)
+}
+
+/// Copies the log into the snapshot in `dir`.
+fn copy_log(ops: &mut dyn FileOps, log_dir: &Path, dir: &Path) -> anyhow::Result<()> {
+    copy_dir(ops, log_dir, &dir.join(LOG_COPY_DIR))?;
+    ops.sync_dir(dir)
+        .with_context(|| format!("could not sync {}", dir.display()))
 }
 
 /// Puts the log copy in `snapshot` in place of the live log folder. This runs
 /// before the store reopens, so nothing replays a record written after the
-/// snapshot. The copy is staged beside the log, which is only removed once the
-/// copy is whole.
-fn restore_log(snapshot: &Path, log_dir: &Path) -> anyhow::Result<()> {
+/// snapshot. The live log is only removed once the copy is in place on disk.
+fn restore_log(ops: &mut dyn FileOps, snapshot: &Path, log_dir: &Path) -> anyhow::Result<()> {
     let copy = snapshot.join(LOG_COPY_DIR);
     if !copy.is_dir() {
         return Ok(());
     }
-    let mut staged = log_dir.as_os_str().to_owned();
-    staged.push(LOG_STAGING_SUFFIX);
-    let staged = PathBuf::from(staged);
+    let staged = beside(log_dir, LOG_STAGING_SUFFIX);
+    let aside = beside(log_dir, LOG_ASIDE_SUFFIX);
+    let parent = sync_dir_for(log_dir);
     remove_dir_if_present(&staged)?;
-    copy_dir(&copy, &staged)?;
-    remove_dir_if_present(log_dir)
-        .with_context(|| format!("could not remove the log {}", log_dir.display()))?;
-    std::fs::rename(&staged, log_dir)
-        .with_context(|| format!("could not move the log copy to {}", log_dir.display()))
+    copy_dir(ops, &copy, &staged)?;
+    ops.sync_dir(parent)
+        .with_context(|| format!("could not sync {}", parent.display()))?;
+    remove_dir_if_present(&aside)?;
+    if log_dir.exists() {
+        ops.rename(log_dir, &aside)
+            .with_context(|| format!("could not move the log {} aside", log_dir.display()))?;
+    }
+    if let Err(error) = ops.rename(&staged, log_dir) {
+        let put_back = ops.rename(&aside, log_dir);
+        tracing::warn!(
+            ?put_back,
+            "the log copy did not land, putting the live log back"
+        );
+        return Err(error)
+            .with_context(|| format!("could not move the log copy to {}", log_dir.display()));
+    }
+    ops.sync_dir(parent)
+        .with_context(|| format!("could not sync {}", parent.display()))?;
+    remove_dir_if_present(&aside)
+        .with_context(|| format!("could not remove the log {}", aside.display()))
+}
+
+/// `path` with `suffix` added to its name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Refuses a snapshot of another database, which a config other than the one the
+/// upgrade ran with would replace.
+fn check_same_database(snapshot: &Path, database: &Path) -> anyhow::Result<()> {
+    let record = snapshot.join(DATABASE_RECORD);
+    let taken_of = match std::fs::read(&record) {
+        Ok(bytes) => PathBuf::from(OsString::from_vec(bytes)),
+        // Releases up to 0.2.0 recorded no path.
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", record.display()))
+        }
+    };
+    anyhow::ensure!(
+        taken_of == database,
+        "the snapshot in {} was taken of {}, not of {}",
+        snapshot.display(),
+        taken_of.display(),
+        database.display()
+    );
+    Ok(())
 }
 
 fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
@@ -200,7 +262,8 @@ impl Store for LiveStore {
 
     fn snapshot(&self, dir: &Path) -> anyhow::Result<()> {
         // A store that was never started has nothing to keep.
-        if !self.database_path()?.exists() {
+        let database = self.database_path()?;
+        if !database.exists() {
             return std::fs::create_dir_all(dir).context("could not create the snapshot folder");
         }
         let log_dir = runtime()?.block_on(async {
@@ -214,11 +277,16 @@ impl Store for LiveStore {
         // The log is copied with the store closed, so the copy is whole. A
         // rollback needs both: a log with newer records than the snapshot
         // would replay them into the restored store.
-        copy_dir(&log_dir, &dir.join(LOG_COPY_DIR))
+        let ops = &mut OsFileOps;
+        let record = dir.join(DATABASE_RECORD);
+        write_atomically(&record, database.as_os_str().as_bytes(), ops)
+            .with_context(|| format!("could not write {}", record.display()))?;
+        copy_log(ops, &log_dir, dir)
     }
 
-    /// Opens nothing of the store being replaced, which may be what failed. The
-    /// log goes back with the database, so the live log is not consulted.
+    /// Opens neither the store being replaced, which may be what failed, nor the
+    /// one put back: this process may carry a newer schema than the binaries that
+    /// come back with it. The daemon catches the store up with its log at start.
     fn restore(&self, dir: &Path) -> anyhow::Result<()> {
         let Some(meta) = snapshot_meta(dir)? else {
             return Ok(());
@@ -226,29 +294,15 @@ impl Store for LiveStore {
         let config = self.config()?;
         let database = models::resolve_config_path("database_path", &config.database_path)?;
         let log_dir = models::resolve_log_dir(&config, &database)?;
+        check_same_database(dir, &database)?;
         anyhow::ensure!(
             dir.join(LOG_COPY_DIR).is_dir(),
             "the snapshot in {} has no copy of the event log",
             dir.display()
         );
-        runtime()?.block_on(async {
-            restore_snapshot_with_its_log(&database, &meta)
-                .context("could not restore the store snapshot")?;
-            restore_log(dir, &log_dir)?;
-            let embedder = models::build_embedder(&config)?;
-            let log = open_log(&config, &log_dir)?;
-            let store = open_database(&config, &database).await?;
-            open_store_on_log(
-                store,
-                &database,
-                &log_dir,
-                log,
-                models::store_embedder(&config, embedder),
-            )
-            .await
-            .context("the restored store could not catch up with its log")?;
-            Ok(())
-        })
+        restore_snapshot_with_its_log(&database, &meta)
+            .context("could not restore the store snapshot")?;
+        restore_log(&mut OsFileOps, dir, &log_dir)
     }
 }
 
@@ -350,6 +404,8 @@ impl InterruptedUpgrade for SystemRecovery {
 
 #[cfg(test)]
 mod tests {
+    use liam_store::NewNode;
+
     use super::*;
 
     #[test]
@@ -435,7 +491,7 @@ mod tests {
         let to = dir.path().join("to");
 
         // Act
-        copy_dir(&from, &to).unwrap();
+        copy_dir(&mut OsFileOps, &from, &to).unwrap();
 
         // Assert
         assert_eq!(std::fs::read(to.join("top")).unwrap(), b"top");
@@ -448,7 +504,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         // Act
-        let error = copy_dir(&dir.path().join("absent"), &dir.path().join("to")).unwrap_err();
+        let error = copy_dir(
+            &mut OsFileOps,
+            &dir.path().join("absent"),
+            &dir.path().join("to"),
+        )
+        .unwrap_err();
 
         // Assert
         assert!(format!("{error:#}").contains("could not copy"), "{error:#}");
@@ -465,7 +526,7 @@ mod tests {
         std::fs::write(log_dir.join("segment"), b"live").unwrap();
 
         // Act
-        restore_log(&snapshot, &log_dir).unwrap();
+        restore_log(&mut OsFileOps, &snapshot, &log_dir).unwrap();
 
         // Assert
         assert_eq!(std::fs::read(log_dir.join("segment")).unwrap(), b"live");
@@ -484,7 +545,7 @@ mod tests {
         std::fs::write(log_dir.join("newer"), b"after the snapshot").unwrap();
 
         // Act
-        restore_log(&snapshot, &log_dir).unwrap();
+        restore_log(&mut OsFileOps, &snapshot, &log_dir).unwrap();
 
         // Assert
         assert_eq!(std::fs::read(log_dir.join("segment")).unwrap(), b"copy");
@@ -501,7 +562,7 @@ mod tests {
         std::fs::write(&log_dir, b"a file where the folder belongs").unwrap();
 
         // Act
-        let error = restore_log(&snapshot, &log_dir).unwrap_err();
+        let error = restore_log(&mut OsFileOps, &snapshot, &log_dir).unwrap_err();
 
         // Assert
         assert!(
@@ -531,19 +592,176 @@ mod tests {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
         let (live, database) = live_store(dir.path());
-        runtime()
-            .unwrap()
-            .block_on(async { live.open().await.map(|_| ()) })
-            .unwrap();
+        let fact = block_on(async {
+            let store = live.open().await.unwrap().store;
+            store
+                .insert(NewNode::now("fact", "label", "written before the snapshot"))
+                .await
+                .unwrap()
+        });
         let snapshot = dir.path().join("snapshot");
         live.snapshot(&snapshot).unwrap();
         std::fs::write(&database, b"not a database ".repeat(512)).unwrap();
 
         // Act
-        let restored = live.restore(&snapshot);
+        live.restore(&snapshot).unwrap();
 
         // Assert
-        assert!(restored.is_ok(), "{restored:?}");
+        let read_back = block_on(async {
+            let store = live.open().await.unwrap().store;
+            store.get(&fact, store.now()).await.unwrap()
+        });
+        assert!(read_back.is_some());
+    }
+
+    fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+        runtime().unwrap().block_on(future)
+    }
+
+    #[test]
+    fn a_restore_opens_nothing_so_the_restored_file_is_the_snapshot_itself() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (live, database) = live_store(dir.path());
+        drop(block_on(live.open()).unwrap());
+        let snapshot = dir.path().join("snapshot");
+        live.snapshot(&snapshot).unwrap();
+        let taken = snapshot_meta(&snapshot).unwrap().unwrap();
+
+        // Act
+        live.restore(&snapshot).unwrap();
+
+        // Assert
+        assert_eq!(
+            std::fs::read(&database).unwrap(),
+            std::fs::read(taken.with_extension("db")).unwrap()
+        );
+        assert!(!beside(&database, "-wal").exists());
+    }
+
+    #[test]
+    fn a_snapshot_of_another_database_is_refused() {
+        // Arrange
+        let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (first, _) = live_store(one.path());
+        drop(block_on(first.open()).unwrap());
+        let snapshot = one.path().join("snapshot");
+        first.snapshot(&snapshot).unwrap();
+        let (second, database) = live_store(other.path());
+        std::fs::write(&database, b"newer writes").unwrap();
+
+        // Act
+        let error = second.restore(&snapshot).unwrap_err();
+
+        // Assert
+        assert!(format!("{error:#}").contains("was taken of"), "{error:#}");
+        assert_eq!(std::fs::read(&database).unwrap(), b"newer writes");
+    }
+
+    /// Does the real work and records the order of it.
+    #[derive(Default)]
+    struct RecordingOps {
+        calls: Vec<String>,
+        fail_rename_to: Option<PathBuf>,
+    }
+
+    fn name(path: &Path) -> String {
+        path.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    impl FileOps for RecordingOps {
+        fn write_all(&mut self, file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+            OsFileOps.write_all(file, bytes)
+        }
+        fn sync_file(&mut self, file: &File) -> std::io::Result<()> {
+            self.calls.push("sync file".to_owned());
+            OsFileOps.sync_file(file)
+        }
+        fn truncate(&mut self, file: &File, len: u64) -> std::io::Result<()> {
+            OsFileOps.truncate(file, len)
+        }
+        fn sync_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+            self.calls.push(format!("sync {}", name(dir)));
+            OsFileOps.sync_dir(dir)
+        }
+        fn rename(&mut self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.calls.push(format!("rename to {}", name(to)));
+            if self.fail_rename_to.take_if(|path| path == to).is_some() {
+                return Err(std::io::Error::other("rename boom"));
+            }
+            OsFileOps.rename(from, to)
+        }
+    }
+
+    /// A folder `home` with a one-file live log and a snapshot that holds a copy
+    /// of another one.
+    fn log_and_copy(root: &Path) -> (PathBuf, PathBuf) {
+        let home = root.join("home");
+        let snapshot = home.join("snapshot");
+        std::fs::create_dir_all(snapshot.join(LOG_COPY_DIR)).unwrap();
+        std::fs::write(snapshot.join(LOG_COPY_DIR).join("segment"), b"copy").unwrap();
+        let log_dir = home.join("log");
+        std::fs::create_dir(&log_dir).unwrap();
+        std::fs::write(log_dir.join("segment"), b"live").unwrap();
+        (snapshot, log_dir)
+    }
+
+    #[test]
+    fn a_restored_log_is_on_disk_before_the_live_log_goes() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (snapshot, log_dir) = log_and_copy(dir.path());
+        let mut ops = RecordingOps::default();
+
+        // Act
+        restore_log(&mut ops, &snapshot, &log_dir).unwrap();
+
+        // Assert
+        assert_eq!(
+            ops.calls,
+            [
+                "sync file",
+                "sync log.restore",
+                "sync home",
+                "rename to log.pre-restore",
+                "rename to log",
+                "sync home"
+            ]
+        );
+        assert!(!beside(&log_dir, LOG_ASIDE_SUFFIX).exists());
+    }
+
+    #[test]
+    fn a_log_copy_in_a_snapshot_is_synced_with_its_folders() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (_, log_dir) = log_and_copy(dir.path());
+        let taken = dir.path().join("taken");
+        let mut ops = RecordingOps::default();
+
+        // Act
+        copy_log(&mut ops, &log_dir, &taken).unwrap();
+
+        // Assert
+        assert_eq!(ops.calls, ["sync file", "sync event-log", "sync taken"]);
+    }
+
+    #[test]
+    fn a_log_copy_that_does_not_land_puts_the_live_log_back() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (snapshot, log_dir) = log_and_copy(dir.path());
+        let mut ops = RecordingOps {
+            fail_rename_to: Some(log_dir.clone()),
+            ..RecordingOps::default()
+        };
+
+        // Act
+        let restored = restore_log(&mut ops, &snapshot, &log_dir);
+
+        // Assert
+        assert!(restored.is_err());
+        assert_eq!(std::fs::read(log_dir.join("segment")).unwrap(), b"live");
     }
 
     #[test]
@@ -562,7 +780,7 @@ mod tests {
         std::fs::write(log_dir.join("segment"), b"live").unwrap();
 
         // Act
-        let restored = restore_log(&snapshot, &log_dir);
+        let restored = restore_log(&mut OsFileOps, &snapshot, &log_dir);
 
         // Assert
         assert!(restored.is_err());

@@ -107,6 +107,8 @@ struct FakeStore {
     fail_snapshot: bool,
     /// Panics inside the restore, as a run killed there would end.
     die_in_restore: bool,
+    /// Created during the restore, so that no later journal entry can be written.
+    block_journal: Option<PathBuf>,
 }
 
 impl Store for FakeStore {
@@ -115,7 +117,10 @@ impl Store for FakeStore {
     }
     fn snapshot(&self, dir: &Path) -> anyhow::Result<()> {
         note(&self.events, "snapshot");
-        anyhow::ensure!(!self.fail_snapshot, "snapshot boom");
+        if self.fail_snapshot {
+            std::fs::create_dir_all(dir)?;
+            anyhow::bail!("snapshot boom");
+        }
         if self.snapshot_as_file {
             std::fs::write(dir, b"not a folder")?;
             return Ok(());
@@ -129,6 +134,9 @@ impl Store for FakeStore {
         anyhow::ensure!(dir.join("meta.json").is_file(), "no snapshot to restore");
         note(&self.events, "restore");
         assert!(!self.die_in_restore, "killed during the restore");
+        if let Some(path) = &self.block_journal {
+            std::fs::create_dir_all(path)?;
+        }
         Ok(())
     }
 }
@@ -136,11 +144,14 @@ impl Store for FakeStore {
 struct FakeMigrator {
     events: Events,
     fail: bool,
+    /// Panics inside the migration, as a run killed there would end.
+    die: bool,
 }
 
 impl Migrator for FakeMigrator {
     fn migrate(&self) -> anyhow::Result<()> {
         note(&self.events, "migrate");
+        assert!(!self.die, "killed during the migration");
         anyhow::ensure!(!self.fail, "migrate boom");
         Ok(())
     }
@@ -180,12 +191,19 @@ impl Drop for Guard {
     }
 }
 
-struct FakeLocker(Events);
+struct FakeLocker {
+    events: Events,
+    /// Where a daemon that runs just before the lock is taken records it.
+    served_journal: Option<PathBuf>,
+}
 
 impl StoreLocker for FakeLocker {
     fn lock(&self, _database: &Path) -> anyhow::Result<Box<dyn Send>> {
-        note(&self.0, "lock");
-        Ok(Box::new(Guard(self.0.clone())))
+        if let Some(journal) = &self.served_journal {
+            std::fs::write(journal, "serving 0.2.0")?;
+        }
+        note(&self.events, "lock");
+        Ok(Box::new(Guard(self.events.clone())))
     }
 }
 
@@ -208,9 +226,11 @@ struct World {
     terminal: bool,
     free_bytes: u64,
     fail_migrate: bool,
+    die_in_migrate: bool,
     fail_start: bool,
     fail_stop: bool,
     fail_restore: bool,
+    block_journal: bool,
     staging_is_file: bool,
     snapshot_as_file: bool,
     fail_ready: bool,
@@ -219,6 +239,7 @@ struct World {
     die_in_restore: bool,
     die_after_ready: bool,
     block_receipt: bool,
+    serve_before_lock: bool,
     out: Mutex<Vec<u8>>,
 }
 
@@ -234,9 +255,11 @@ impl World {
             terminal: true,
             free_bytes: u64::MAX,
             fail_migrate: false,
+            die_in_migrate: false,
             fail_start: false,
             fail_stop: false,
             fail_restore: false,
+            block_journal: false,
             staging_is_file: false,
             snapshot_as_file: false,
             fail_ready: false,
@@ -245,6 +268,7 @@ impl World {
             die_in_restore: false,
             die_after_ready: false,
             block_receipt: false,
+            serve_before_lock: false,
             out: Mutex::new(Vec::new()),
         };
         std::fs::write(world.bin.path().join("liam"), b"old liam").unwrap();
@@ -274,6 +298,27 @@ impl World {
 
     fn receipt_temp(&self) -> PathBuf {
         receipt::receipt_path(self.home.path()).with_file_name(receipt::RECEIPT_TEMP_FILE)
+    }
+
+    fn liam_dir(&self) -> PathBuf {
+        self.home.path().join(".liam")
+    }
+
+    fn journal_temp(&self) -> PathBuf {
+        self.liam_dir().join("upgrade-state.tmp")
+    }
+
+    /// The journal's text, or `None` when there is no entry.
+    fn journal(&self) -> Option<String> {
+        std::fs::read_to_string(self.liam_dir().join("upgrade-state")).ok()
+    }
+
+    fn write_journal(&self, text: &str) {
+        std::fs::write(self.liam_dir().join("upgrade-state"), text).unwrap();
+    }
+
+    fn partial_dir(&self) -> PathBuf {
+        self.liam_dir().join("upgrade-snapshot.partial")
     }
 
     /// Runs an upgrade that a fake kills with a panic.
@@ -322,10 +367,12 @@ impl World {
             snapshot_as_file: self.snapshot_as_file,
             fail_snapshot: self.fail_snapshot,
             die_in_restore: self.die_in_restore,
+            block_journal: self.block_journal.then(|| self.journal_temp()),
         };
         let migrator = FakeMigrator {
             events: self.events.clone(),
             fail: self.fail_migrate,
+            die: self.die_in_migrate,
         };
         let readiness = FakeReadiness {
             events: self.events.clone(),
@@ -335,7 +382,12 @@ impl World {
             die_after_ready: self.die_after_ready,
             block_receipt: self.block_receipt.then(|| self.receipt_temp()),
         };
-        let locker = FakeLocker(self.events.clone());
+        let locker = FakeLocker {
+            events: self.events.clone(),
+            served_journal: self
+                .serve_before_lock
+                .then(|| self.liam_dir().join("upgrade-state")),
+        };
         let disk = FakeDisk(self.free_bytes);
         let exe = self.exe();
         let out: &Mutex<dyn Write + Send> = &self.out;
@@ -541,8 +593,24 @@ fn a_migration_failure_restores_the_binaries_and_the_store_and_restarts() {
     assert_old_install_restored(&world, &world.events());
 }
 
+fn assert_new_install_kept_for_the_owner(world: &World, error: &anyhow::Error) {
+    let text = format!("{error:#}");
+    assert!(text.contains("liam doctor"), "{text}");
+    assert!(
+        text.contains(&world.snapshot_dir().display().to_string()),
+        "{text}"
+    );
+    assert!(!world.events().contains(&"restore".to_owned()));
+    assert_eq!(world.bin_bytes("liamd"), "new liamd");
+    assert_eq!(world.bin_bytes("liam.prev"), "old liam");
+    assert_eq!(world.bin_bytes("liamd.prev"), "old liamd");
+    assert!(world.snapshot_dir().join("meta.json").is_file());
+    assert_eq!(world.journal().as_deref(), Some("serving 0.2.0"));
+    assert_eq!(world.receipt_version(), "0.1.0");
+}
+
 #[test]
-fn a_start_failure_restores_the_binaries_and_the_store_and_restarts() {
+fn a_start_that_fails_restores_nothing_and_tells_the_owner_what_to_do() {
     // Arrange
     let mut world = World::new();
     world.fail_start = true;
@@ -555,11 +623,11 @@ fn a_start_failure_restores_the_binaries_and_the_store_and_restarts() {
         format!("{error:#}").contains("refused to start"),
         "{error:#}"
     );
-    assert_old_install_restored(&world, &world.events());
+    assert_new_install_kept_for_the_owner(&world, &error);
 }
 
 #[test]
-fn a_daemon_that_never_gets_ready_restores_the_binaries_and_the_store_and_restarts() {
+fn a_daemon_that_never_gets_ready_restores_nothing_and_tells_the_owner_what_to_do() {
     // Arrange
     let mut world = World::new();
     world.fail_ready = true;
@@ -568,15 +636,51 @@ fn a_daemon_that_never_gets_ready_restores_the_binaries_and_the_store_and_restar
     let error = world.run(true).unwrap_err();
 
     // Assert
-    let text = format!("{error:#}");
-    assert!(text.contains("ready boom"), "{text}");
-    assert_old_install_restored(&world, &world.events());
+    assert!(format!("{error:#}").contains("ready boom"), "{error:#}");
+    assert_new_install_kept_for_the_owner(&world, &error);
+}
+
+#[test]
+fn a_later_run_keeps_everything_while_the_daemon_is_still_not_ready() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_ready = true;
+    world.run(true).unwrap_err();
+    world.version = "0.2.0";
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert_new_install_kept_for_the_owner(&world, &error);
+    assert!(
+        !world.printed().contains("up to date"),
+        "{}",
+        world.printed()
+    );
+}
+
+#[test]
+fn a_later_run_finishes_the_upgrade_once_the_daemon_is_ready() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_ready = true;
+    world.run(true).unwrap_err();
+    world.version = "0.2.0";
+    world.fail_ready = false;
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert_finished_without_a_restore(&world);
 }
 
 #[test]
 fn a_rollback_whose_daemon_never_gets_ready_says_so_and_keeps_the_snapshot() {
     // Arrange
     let mut world = World::new();
+    world.fail_migrate = true;
     world.fail_ready = true;
     world.fail_ready_always = true;
 
@@ -673,11 +777,12 @@ fn leave_a_killed_swap(world: &World) {
 }
 
 #[test]
-fn leftovers_from_a_run_that_never_reached_ready_are_rolled_back() {
+fn leftovers_from_a_run_killed_before_the_start_are_rolled_back() {
     // Arrange: the new binaries run, and the receipt still names the old version.
     let mut world = World::new();
     world.version = "0.2.0";
     leave_a_killed_swap(&world);
+    world.write_journal("swapping");
 
     // Act
     let outcome = world.run(true).unwrap();
@@ -793,10 +898,11 @@ fn a_job_that_will_not_stop_is_started_again_and_nothing_is_swapped() {
 
 #[test]
 fn a_rollback_with_no_snapshot_restores_only_the_binaries() {
-    // Arrange: the run was killed after the swap and before any snapshot landed.
+    // Arrange: the owner removed the snapshot of a run killed after the swap.
     let mut world = World::new();
     world.version = "0.2.0";
     leave_a_killed_swap(&world);
+    world.write_journal("swapping");
     std::fs::remove_dir_all(world.snapshot_dir()).unwrap();
 
     // Act
@@ -827,7 +933,7 @@ fn a_migration_failure_whose_restore_also_fails_keeps_the_snapshot_and_says_wher
 
     // Assert
     let text = format!("{error:#}");
-    assert!(text.contains("restoring the store also failed"), "{text}");
+    assert!(text.contains("going back also failed"), "{text}");
     assert!(text.contains("restore boom"), "{text}");
     assert!(
         text.contains(&world.snapshot_dir().display().to_string()),
@@ -1059,4 +1165,225 @@ fn a_rollback_killed_during_the_store_restore_is_retried_by_the_next_run() {
     assert!(events.contains(&"restore".to_owned()), "{events:?}");
     assert_eq!(world.bin_bytes("liam"), "old liam");
     assert!(!world.snapshot_dir().exists());
+}
+
+#[test]
+fn a_run_killed_during_the_migration_is_rolled_back_by_the_next_run() {
+    // Arrange
+    let mut world = World::new();
+    world.die_in_migrate = true;
+    world.run_killed();
+    assert_eq!(world.journal().as_deref(), Some("swapping"));
+    world.die_in_migrate = false;
+    world.latest = "0.1.0";
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    let events = world.events();
+    assert_old_install_restored(&world, &events[..events.len() - 1]);
+}
+
+#[test]
+fn a_run_killed_between_the_two_renames_is_rolled_back_by_the_next_run() {
+    // Arrange: only `liam` was swapped.
+    let mut world = World::new();
+    world.version = "0.2.0";
+    leave_a_half_done_swap(&world);
+    world.write_journal("swapping");
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    let events = world.events();
+    assert_old_install_restored(&world, &events[..events.len() - 1]);
+}
+
+/// What a run killed between the two renames leaves: `liam` is new, `liamd` old.
+fn leave_a_half_done_swap(world: &World) {
+    leave_a_killed_swap(world);
+    std::fs::remove_file(world.bin.path().join("liamd.prev")).unwrap();
+    std::fs::write(world.bin.path().join("liamd"), b"old liamd").unwrap();
+}
+
+#[test]
+fn prev_files_without_an_entry_are_finished_and_the_snapshot_is_held() {
+    // Arrange: a release that kept no entry was killed after its daemon served.
+    let mut world = World::new();
+    world.version = "0.2.0";
+    leave_a_killed_swap(&world);
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert_finished_without_a_restore(&world);
+    assert_eq!(world.journal().as_deref(), Some("held newer-writes"));
+}
+
+#[test]
+fn a_half_done_swap_whose_old_daemon_may_have_served_goes_back_without_the_store() {
+    for entry in [None, Some("serving 0.1.0")] {
+        // Arrange
+        let mut world = World::new();
+        world.version = "0.2.0";
+        leave_a_half_done_swap(&world);
+        if let Some(entry) = entry {
+            world.write_journal(entry);
+        }
+
+        // Act
+        world.run(true).unwrap();
+
+        // Assert
+        assert!(!world.events().contains(&"restore".to_owned()), "{entry:?}");
+        assert_eq!(world.bin_bytes("liam"), "old liam", "{entry:?}");
+        assert_eq!(world.bin_bytes("liamd"), "old liamd", "{entry:?}");
+        assert_eq!(world.receipt_version(), "0.1.0", "{entry:?}");
+        assert!(
+            world.snapshot_dir().join("meta.json").is_file(),
+            "{entry:?}"
+        );
+    }
+}
+
+#[test]
+fn a_restore_whose_end_cannot_be_recorded_does_not_start_the_job() {
+    for method in [InstallMethod::Script, InstallMethod::Homebrew] {
+        // Arrange
+        let mut world = World::new();
+        world.write_receipt(method, "0.1.0");
+        world.fail_migrate = true;
+        world.block_journal = true;
+
+        // Act
+        let error = world.run(true).unwrap_err();
+
+        // Assert
+        assert!(
+            format!("{error:#}").contains("was not started"),
+            "{method:?}: {error:#}"
+        );
+        let events = world.events();
+        assert!(!events.contains(&"start".to_owned()), "{events:?}");
+        assert_eq!(world.journal().as_deref(), Some("restoring"), "{method:?}");
+    }
+}
+
+#[test]
+fn a_killed_restore_is_retried_for_an_install_that_liam_does_not_own() {
+    for homebrew in [true, false] {
+        // Arrange
+        let mut world = World::new();
+        if homebrew {
+            world.write_receipt(InstallMethod::Homebrew, "0.1.0");
+        } else {
+            std::fs::remove_file(receipt::receipt_path(world.home.path())).unwrap();
+        }
+        world.fail_migrate = true;
+        world.die_in_restore = true;
+        world.run_killed();
+        world.fail_migrate = false;
+        world.die_in_restore = false;
+        world.events.lock().unwrap().clear();
+
+        // Act
+        world.run(true).unwrap();
+
+        // Assert
+        let events = world.events();
+        assert!(
+            position(&events, "restore") < position(&events, "start"),
+            "{events:?}"
+        );
+        assert!(
+            position(&events, "restore") < position(&events, "snapshot"),
+            "{events:?}"
+        );
+        assert!(!world.snapshot_dir().exists());
+        assert_eq!(world.journal(), None);
+    }
+}
+
+#[test]
+fn a_store_that_a_daemon_used_before_the_lock_is_not_restored() {
+    // Arrange
+    let mut world = World::new();
+    world.version = "0.2.0";
+    leave_a_killed_swap(&world);
+    world.write_journal("swapping");
+    world.serve_before_lock = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert!(
+        format!("{error:#}").contains("used the store meanwhile"),
+        "{error:#}"
+    );
+    assert!(!world.events().contains(&"restore".to_owned()));
+    assert_eq!(world.bin_bytes("liam"), "new liam");
+}
+
+#[test]
+fn a_restore_that_failed_is_reported_as_failed_on_every_later_run() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_migrate = true;
+    world.fail_restore = true;
+    world.run(true).unwrap_err();
+    assert_eq!(world.journal().as_deref(), Some("held restore-failed"));
+    world.latest = "0.1.0";
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    let printed = world.printed();
+    assert!(printed.contains("could not be put back"), "{printed}");
+    assert!(printed.contains("do not delete"), "{printed}");
+}
+
+#[test]
+fn an_entry_whose_snapshot_the_owner_deleted_is_cleared() {
+    // Arrange
+    let mut world = World::new();
+    world.latest = "0.1.0";
+    world.write_journal("held newer-writes");
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert_eq!(world.journal(), None);
+}
+
+#[test]
+fn a_snapshot_that_fails_leaves_no_partial_copy() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_snapshot = true;
+
+    // Act
+    world.run(true).unwrap_err();
+
+    // Assert
+    assert!(!world.partial_dir().exists());
+}
+
+#[test]
+fn a_partial_snapshot_of_a_killed_run_is_removed_by_the_next_run() {
+    // Arrange
+    let mut world = World::new();
+    world.latest = "0.1.0";
+    std::fs::create_dir_all(world.partial_dir()).unwrap();
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert!(!world.partial_dir().exists());
 }

@@ -1277,6 +1277,29 @@ fn the_probe_gives_up_with_the_socket_named_when_nothing_listens() {
 }
 
 #[test]
+fn a_daemon_with_every_session_slot_taken_counts_as_ready() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("liamd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let _ = writeln!(
+                stream.unwrap(),
+                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"at capacity"}}}}"#,
+                crate::health::OVER_CAP_ERROR_CODE
+            );
+        }
+    });
+
+    // Act
+    let ready = ProbeReadiness.wait_ready(&socket, PROBE_INTERVAL);
+
+    // Assert
+    assert!(ready.is_ok(), "{ready:?}");
+}
+
+#[test]
 fn a_log_with_no_key_anywhere_is_refused_and_no_new_key_is_made() {
     // Arrange
     let home = tempfile::tempdir().unwrap();

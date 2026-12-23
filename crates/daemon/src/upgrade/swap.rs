@@ -2,6 +2,7 @@
 //! The binary files an upgrade swaps: new ones in, old ones kept beside them
 //! as `.prev` until the upgrade is known good.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -31,11 +32,12 @@ impl Leftovers {
 /// renames the staged one over it in a single step, so a kill never leaves a
 /// binary missing. A failure part-way leaves what `restore_prev` can put back.
 pub fn swap_in(bin_dir: &Path, staged: &Staged) -> anyhow::Result<()> {
+    // One left from an earlier swap would make a half-done swap look complete.
+    remove_prev(bin_dir)?;
     for (name, new) in [("liam", &staged.liam), ("liamd", &staged.liamd)] {
         let live = bin_dir.join(name);
         let prev = prev_path(bin_dir, name);
         if live.exists() {
-            remove_if_present(&prev, |path| std::fs::remove_file(path))?;
             std::fs::hard_link(&live, &prev).with_context(|| {
                 format!("could not keep {} as {}", live.display(), prev.display())
             })?;
@@ -44,6 +46,28 @@ pub fn swap_in(bin_dir: &Path, staged: &Staged) -> anyhow::Result<()> {
             .with_context(|| format!("could not move {} into place", new.display()))?;
     }
     Ok(())
+}
+
+/// Whether the last swap replaced some of the binaries and not the others.
+pub fn is_half_done(bin_dir: &Path) -> anyhow::Result<bool> {
+    let mut swapped = 0;
+    for name in BINARIES {
+        let (live, prev) = (bin_dir.join(name), prev_path(bin_dir, name));
+        // A twin of the live binary was kept, and the new one never landed.
+        if prev.exists() && !same_file(&prev, &live)? {
+            swapped += 1;
+        }
+    }
+    Ok(swapped != 0 && swapped != BINARIES.len())
+}
+
+fn same_file(one: &Path, other: &Path) -> anyhow::Result<bool> {
+    let identity = |path: &Path| match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some((meta.dev(), meta.ino()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
+    };
+    Ok(identity(one)? == identity(other)?)
 }
 
 /// Puts every `.prev` binary back over the live one. Returns whether any was
@@ -181,6 +205,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_prev_file_of_the_second_binary_does_not_outlive_the_start_of_a_swap() {
+        // Arrange
+        let f = fixture();
+        std::fs::write(f.bin.path().join("liamd.prev"), b"stale").unwrap();
+        std::fs::remove_file(&f.staged.liam).unwrap();
+
+        // Act
+        swap_in(f.bin.path(), &f.staged).unwrap_err();
+
+        // Assert
+        assert!(!f.bin.path().join("liamd.prev").exists());
+    }
+
+    #[test]
     fn the_live_binary_is_in_place_when_the_new_one_cannot_be_moved() {
         // Arrange
         let f = fixture();
@@ -226,6 +264,24 @@ mod tests {
         assert!(restored);
         assert_eq!(read(f.bin.path(), "liam"), "old liam");
         assert_eq!(read(f.bin.path(), "liamd"), "old liamd");
+    }
+
+    #[test]
+    fn a_swap_is_half_done_only_while_one_binary_is_new() {
+        // Arrange
+        let untouched = fixture();
+        let complete = fixture();
+        swap_in(complete.bin.path(), &complete.staged).unwrap();
+        // The second binary was kept as `.prev` and its rename failed.
+        let half = fixture();
+        std::fs::remove_file(&half.staged.liamd).unwrap();
+        swap_in(half.bin.path(), &half.staged).unwrap_err();
+
+        // Act
+        let found = [&untouched, &complete, &half].map(|f| is_half_done(f.bin.path()).unwrap());
+
+        // Assert
+        assert_eq!(found, [false, false, true]);
     }
 
     #[test]

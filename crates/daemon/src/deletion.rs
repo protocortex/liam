@@ -50,6 +50,7 @@ pub async fn encrypt_log(config: &Config) -> anyhow::Result<()> {
     let log_dir = resolve_log_dir(config, &database_path)?;
     let _lock = storelock::StoreLock::acquire(&database_path)
         .context("encrypt-log needs the store to itself: stop liamd, then rerun")?;
+    liam_daemon::upgrade::before_store_use()?;
     let report = encrypt_log::encrypt_log(
         config,
         &database_path,

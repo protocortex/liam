@@ -99,7 +99,9 @@ impl Readiness for ProbeReadiness {
                     runtime.block_on(async {
                         let deadline = tokio::time::Instant::now() + timeout;
                         loop {
-                            if let Ok(Health::Ready) = probe_health(socket, PROBE_WAIT).await {
+                            if let Ok(Health::Ready | Health::AtCapacity) =
+                                probe_health(socket, PROBE_WAIT).await
+                            {
                                 return Ok(());
                             }
                             anyhow::ensure!(
