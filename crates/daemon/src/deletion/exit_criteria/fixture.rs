@@ -161,6 +161,7 @@ impl Fixture {
         let reader = event_log::log_reader(&self.log_dir(), Some(&self.subjects.keys)).unwrap();
         let states: Vec<Arc<dyn NodeState>> = vec![self.usage.clone()];
         let parts = StoreParts {
+            state_dir: None,
             store: Arc::clone(&self.subjects.store),
             keys: Arc::clone(&self.subjects.keys),
             reader,

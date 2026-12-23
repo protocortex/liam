@@ -73,6 +73,12 @@ pub struct SealedRecord {
     pub rows: Vec<SealedRow>,
 }
 
+impl SealedRecord {
+    pub(crate) fn has_page_text(&self) -> bool {
+        self.rows.iter().any(|row| row.kind == RowKind::PageText)
+    }
+}
+
 /// What a sealed row decrypts to.
 #[derive(Serialize, Deserialize)]
 enum RowBody {
@@ -176,7 +182,7 @@ pub struct OpenedRecord {
 
 /// The header fields every row binds as associated data, with the shape, the
 /// row's place, and the row itself. The schema version is left out: a decoded
-/// event is stamped with the newest version, which a later build would change.
+/// event is stamped with the version it would be written as today.
 #[derive(Serialize)]
 struct Aad<'a> {
     event_id: &'a str,
@@ -370,6 +376,7 @@ impl Sealer {
             shape,
             rows: sealed_rows,
         });
+        sealed.schema_version = sealed.payload.schema_version();
         Ok(sealed)
     }
 
@@ -411,6 +418,7 @@ impl Sealer {
             shape: record.shape.clone(),
             rows: seal_rows(&sealed, &record.shape, readable, &mut keys)?,
         });
+        sealed.schema_version = sealed.payload.schema_version();
         Ok(Some(sealed))
     }
 
@@ -579,7 +587,8 @@ fn whole_row(kind: RowKind, row_id: String, key_id: KeyId, payload: &LogPayload)
 }
 
 /// Nodes go under their subject's group, or the event's key when they have
-/// none, and the text of a page under a key of its own. An edge goes under its source's group, wherever that node is.
+/// none, and the text of a page under a key of its own. An edge goes under its
+/// source's group, wherever that node is.
 fn effect_rows(
     effects: &[RowEffect],
     hints: &KeyHints,
@@ -807,6 +816,7 @@ pub fn open_record(registry: &KeyRegistry, event: &LogEvent) -> Result<OpenedRec
     })?;
     Ok(OpenedRecord {
         event: LogEvent {
+            schema_version: payload.schema_version(),
             payload,
             ..event.clone()
         },

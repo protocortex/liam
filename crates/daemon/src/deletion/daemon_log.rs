@@ -9,21 +9,20 @@ use std::path::{Path, PathBuf};
 
 const NEWLINE: u8 = b'\n';
 
-/// Drops every line that names `subject` from the log at `log_file` and from
-/// its rotated files, and returns how many went. Each file is rewritten in
-/// place, because this process may be appending to it.
+/// Drops every line with a field that holds the name `subject` from the log at
+/// `log_file` and from its rotated files, and returns how many went. Each file
+/// is rewritten in place, because this process may be appending to it.
 pub fn forget_subject(log_file: &Path, subject: &str) -> io::Result<usize> {
-    let names = spellings(subject);
-    if names.is_empty() {
+    let Some(name) = NameFields::of(subject) else {
         return Ok(0);
-    }
+    };
     let mut dropped = 0;
     for file in log_files(log_file)? {
         let bytes = fs::read(&file)?;
         let mut kept = Vec::with_capacity(bytes.len());
         let mut removed = 0;
         for line in bytes.split_inclusive(|byte| *byte == NEWLINE) {
-            if names_subject(&String::from_utf8_lossy(line), &names) {
+            if name.are_in(&String::from_utf8_lossy(line)) {
                 removed += 1;
             } else {
                 kept.extend_from_slice(line);
@@ -44,33 +43,31 @@ pub fn forget_subject(log_file: &Path, subject: &str) -> io::Result<usize> {
     Ok(dropped)
 }
 
-/// The subject as a log line can hold it: as it is, and with the escapes of a
-/// quoted field.
-fn spellings(subject: &str) -> Vec<String> {
-    let plain = subject.trim().to_lowercase();
-    if plain.is_empty() {
-        return Vec::new();
-    }
-    let quoted = format!("{plain:?}");
-    let escaped = quoted[1..quoted.len() - 1].to_owned();
-    let mut names = vec![plain];
-    if escaped != names[0] {
-        names.push(escaped);
-    }
-    names
+/// The fields that held the name of a subject, as each was written: `subject`
+/// quoted and escaped, `entity` as it is, with `mentions` or nothing after it.
+struct NameFields {
+    quoted: String,
+    plain: String,
 }
 
-/// Whether `line` holds one of `names` as a whole word, so deleting "al" does
-/// not drop every line about "also".
-fn names_subject(line: &str, names: &[String]) -> bool {
-    let line = line.to_lowercase();
-    names.iter().any(|name| {
-        line.match_indices(name.as_str()).any(|(at, found)| {
-            let before = line[..at].chars().next_back();
-            let after = line[at + found.len()..].chars().next();
-            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+impl NameFields {
+    /// `None` for a blank subject, which names nothing.
+    fn of(subject: &str) -> Option<Self> {
+        let name = subject.trim().to_lowercase();
+        (!name.is_empty()).then(|| Self {
+            quoted: format!(" subject={name:?}"),
+            plain: format!(" entity={name}"),
         })
-    })
+    }
+
+    fn are_in(&self, line: &str) -> bool {
+        let line = line.trim_end_matches(['\r', '\n']).to_lowercase();
+        line.contains(&self.quoted)
+            || line.match_indices(&self.plain).any(|(at, found)| {
+                let rest = &line[at + found.len()..];
+                rest.is_empty() || rest.starts_with(" mentions=")
+            })
+    }
 }
 
 /// The live log and its rotated files, `liamd.log.1` and on.
@@ -110,22 +107,72 @@ mod tests {
     }
 
     #[test]
-    fn only_the_lines_that_name_the_subject_as_a_word_go() {
+    fn only_the_lines_whose_name_field_is_the_subject_go() {
         // Arrange
-        let (_dir, file) = log_with("a subject=\"Al\"\nalso kept\nb al: failed\nlast");
+        let named = "WARN liamd: entity resynthesis failed subject=\"Al\" error=down\n\
+                     DEBUG liamd::mcp: building the entity page entity=AL mentions=2\n\
+                     DEBUG liamd::mcp: the entity has no mention, so it gets no page entity=al\n";
+        let kept = "INFO liamd: al started\n\
+                    INFO liamd: entity resynthesized subject=\"Al Smith\"\n\
+                    DEBUG liamd::mcp: building the entity page entity=Al Smith mentions=2\n\
+                    INFO liamd: store purged store=\"al\"";
+        let (_dir, file) = log_with(&format!("{named}{kept}"));
 
         // Act
         let dropped = forget_subject(&file, " AL ").unwrap();
 
         // Assert
-        assert_eq!(dropped, 2);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "also kept\nlast");
+        assert_eq!(dropped, 3);
+        assert_eq!(fs::read_to_string(&file).unwrap(), kept);
+    }
+
+    #[test]
+    fn a_name_is_found_in_the_lines_the_daemons_log_format_writes() {
+        // Arrange: the three shapes earlier versions logged a name in.
+        let (_dir, file) = log_with("");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::sync::Mutex::new(fs::File::create(&file).unwrap()))
+            .with_ansi(false)
+            .compact()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let (subject, error) = ("Al \"Ace\"", "down");
+            tracing::warn!(subject, %error, "entity resynthesis failed");
+            tracing::debug!(entity = %subject, mentions = 2, "building the entity page");
+            tracing::debug!(entity = %subject, "the entity has no mention, so it gets no page");
+        });
+        let written = fs::read_to_string(&file).unwrap();
+
+        // Act
+        let dropped = forget_subject(&file, "al \"ace\"").unwrap();
+
+        // Assert
+        assert_eq!(dropped, 3, "{written}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    }
+
+    #[test]
+    fn a_subject_named_like_a_level_or_a_field_keeps_every_line_about_others() {
+        // Arrange
+        let lines = "INFO liamd: entity resynthesized subject=\"Bob\"\n";
+        let (_dir, file) = log_with(lines);
+
+        // Act
+        let dropped: usize = ["info", "liamd", "subject", "entity"]
+            .into_iter()
+            .map(|subject| forget_subject(&file, subject).unwrap())
+            .sum();
+
+        // Assert
+        assert_eq!(dropped, 0);
+        assert_eq!(fs::read_to_string(&file).unwrap(), lines);
     }
 
     #[test]
     fn a_name_with_a_quote_is_found_as_a_field_escapes_it() {
         // Arrange
-        let (_dir, file) = log_with("subject=\"the \\\"boss\\\"\"\nkept\n");
+        let (_dir, file) = log_with("INFO liamd: failed subject=\"the \\\"boss\\\"\"\nkept\n");
 
         // Act
         let dropped = forget_subject(&file, "the \"boss\"").unwrap();

@@ -331,6 +331,7 @@ fn registry_of(fixture: &Fixture) -> LineageRegistry {
     LineageRegistry::for_database(
         &fixture.database(),
         &fixture.snapshot_dir(),
+        None,
         std::sync::Arc::clone(&fixture.subjects.store),
         states,
         std::sync::Arc::new(super::batch_lineage::NoProviderDelete),

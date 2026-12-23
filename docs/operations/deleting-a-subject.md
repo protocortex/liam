@@ -16,8 +16,9 @@ left at its next maintenance run. A memory that someone recorded about another
 subject is not a page. It stays, even if it names the deleted subject.
 
 The subject's name goes too. The job file holds it only until the log has been
-scanned, and the job then drops each line that names the subject from the daemon
-log and its rotated files.
+scanned. The job then drops each line of the daemon log, and of its rotated files,
+whose `subject` or `entity` field is that name. Earlier versions wrote names only
+in those two fields.
 
 Only `liamd delete` destroys data, and it needs the daemon stopped. The `delete`
 tool is a dry run: it counts what a delete would destroy, store by store, and
@@ -45,9 +46,10 @@ deleted rows:
   starts fresh. If a rollback was interrupted, the delete refuses, because the
   rollback needs its snapshot. Start `liamd` once: it finishes the rollback, then
   runs the open delete job.
-- **Upgrade snapshots.** The `upgrade-snapshot*` folders beside the database go
-  too, so you cannot go back to the older version by hand after a delete. If your
-  `database_path` is outside `~/.liam`, delete `~/.liam/upgrade-snapshot*` yourself.
+- **Upgrade copies.** The `upgrade-snapshot*` and `upgrade-failed*` folders in
+  `~/.liam` go too, wherever your `database_path` is. After a delete you cannot go
+  back to the older version by hand. If `HOME` is not set, `liamd` cannot find
+  these folders and logs a warning. Delete them yourself then.
 
 What to know before you rely on it:
 
@@ -60,6 +62,10 @@ What to know before you rely on it:
   `liamd delete --yes` gives each of those pages a key of its own, in the log and in
   the archive. A copy of the log made before that still opens the old pages with the
   entity's key.
+- A delete does not recognise a page that was logged before event log schema
+  version 3, because those records do not say that a row is a page. If such a page
+  quotes the subject, its text stays. Delete the page's own entity to
+  destroy it.
 - A subject deleted with 0.2.0 or earlier can still be quoted in other entities'
   pages. Its keys are gone, so a second delete of that subject finds nothing.
 - A client name is a claim, not an authenticated identity. `[admin].producers`

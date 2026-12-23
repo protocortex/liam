@@ -76,20 +76,28 @@ pub(crate) fn open_jobs(database_path: &Path) -> anyhow::Result<Vec<DeleteJob>> 
     JobStore::new(job_file_path_for(database_path)).load()
 }
 
+/// Where a store and what belongs to it lie.
+#[derive(Debug, Clone, Copy)]
+pub struct StorePaths<'a> {
+    pub database: &'a Path,
+    pub log_dir: &'a Path,
+    /// `~/.liam`, `None` when the home directory is not known.
+    pub state_dir: Option<&'a Path>,
+}
+
 /// Finishes the delete jobs a stopped daemon left, before it serves anyone. A
 /// job that cannot finish (a failure, or a scrub a reader still holds) refuses
 /// the start with [`DeleteJobPending`], because rows of a half-deleted subject
 /// would otherwise be served. The caller holds the store lock.
 pub async fn resume_pending(
     config: &Config,
-    database_path: &Path,
-    log_dir: &Path,
+    paths: StorePaths<'_>,
     store: Arc<DefaultGraph>,
     keys: Option<Arc<KeyRegistry>>,
     states: Vec<Arc<dyn NodeState>>,
     lock: &storelock::StoreLock,
 ) -> anyhow::Result<()> {
-    let jobs = JobStore::new(job_file_path_for(database_path));
+    let jobs = JobStore::new(job_file_path_for(paths.database));
     let open = jobs
         .load()?
         .iter()
@@ -108,12 +116,13 @@ pub async fn resume_pending(
     let keys =
         keys.context("a delete job is open, but the log has no key registry to resume it")?;
     let parts = StoreParts {
+        state_dir: paths.state_dir.map(Path::to_path_buf),
         store,
-        reader: event_log::log_reader(log_dir, Some(&keys))?,
+        reader: event_log::log_reader(paths.log_dir, Some(&keys))?,
         keys,
         clock: Arc::new(SystemClock),
     };
-    let service = DeleteService::open(config, database_path, parts, states, lock)?;
+    let service = DeleteService::open(config, paths.database, parts, states, lock)?;
     tracing::info!(open, "resuming delete jobs");
     let report = service.resume_all(false).await?;
     for (job_id, alert) in service.alerts()? {
@@ -277,7 +286,8 @@ mod tests {
             .unwrap();
 
         // Act
-        let result = crate::serve_until(crate::cli::Mode::Stdio, config, Shutdown::default()).await;
+        let result =
+            crate::serve_until(crate::cli::Mode::Stdio, config, Shutdown::default(), None).await;
 
         // Assert
         let error = result.expect_err("the start must be refused");

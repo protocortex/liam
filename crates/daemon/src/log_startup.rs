@@ -1290,6 +1290,7 @@ mod tests {
                 Mode::Serve,
                 config.clone(),
                 shutdown.clone(),
+                None,
             ));
             let socket = std::path::PathBuf::from(&config.socket_path);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1432,7 +1433,7 @@ mod tests {
         // Act
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
-            crate::serve_with_store(Mode::Serve, config),
+            crate::serve_with_store(Mode::Serve, config, None),
         )
         .await
         .expect("serve_with_store must fail on the lock instead of serving");
@@ -1459,7 +1460,7 @@ mod tests {
         // Act
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
-            crate::serve_with_store(Mode::Serve, second),
+            crate::serve_with_store(Mode::Serve, second, None),
         )
         .await
         .expect("the second daemon must fail instead of serving");
@@ -1489,7 +1490,7 @@ mod tests {
         // Act: a daemon that went on to serve would never return
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
-            crate::serve_with_store(Mode::Serve, config),
+            crate::serve_with_store(Mode::Serve, config, None),
         )
         .await
         .expect("serve_with_store must fail at startup instead of serving");

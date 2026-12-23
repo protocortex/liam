@@ -179,12 +179,27 @@ async fn run(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
     }
 
     if let cli::Mode::Delete(action) = mode {
-        let result = deletion::delete_command(&config, action, &mut std::io::stdout()).await;
+        let result = deletion::delete_command(
+            &config,
+            action,
+            liam_dir().as_deref(),
+            &mut std::io::stdout(),
+        )
+        .await;
         secure_state_files_after_command(&config).await;
         return result;
     }
 
-    serve_with_store(mode, config).await
+    serve_with_store(mode, config, liam_dir()).await
+}
+
+/// `~/.liam`, where upgrades leave copies of the store that a delete removes.
+fn liam_dir() -> Option<std::path::PathBuf> {
+    let dir = state_dir::state_root_from_home(std::env::var_os("HOME"));
+    if dir.is_none() {
+        tracing::warn!("HOME is not set, so a delete leaves the store copies an upgrade kept");
+    }
+    dir
 }
 
 /// The log goes to `log_file`, which is `~/.liam/logs/liamd.log` by default. When
@@ -257,13 +272,23 @@ fn secure_existing_state_dirs(
 
 /// Everything that needs the store and the models: the stdio server and the
 /// socket daemon. Both take the per-process store lock.
-async fn serve_with_store(mode: cli::Mode, config: Config) -> anyhow::Result<()> {
-    serve_until(mode, config, Shutdown::default()).await
+async fn serve_with_store(
+    mode: cli::Mode,
+    config: Config,
+    liam_dir: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
+    serve_until(mode, config, Shutdown::default(), liam_dir).await
 }
 
 /// `serve_with_store` that stops when `shutdown`'s token is cancelled, which a
-/// signal or a poisoned event log does.
-async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> anyhow::Result<()> {
+/// signal or a poisoned event log does. `liam_dir` is passed in so that no test
+/// can delete from the real one.
+async fn serve_until(
+    mode: cli::Mode,
+    config: Config,
+    shutdown: Shutdown,
+    liam_dir: Option<std::path::PathBuf>,
+) -> anyhow::Result<()> {
     // Before the first directory, lock or log is created.
     liam_daemon::models::ensure_provider_available(&config)?;
     // Exclusive per-process lock, taken once, before the first store open.
@@ -437,6 +462,7 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         Some(keys) => server.with_delete_preview(Arc::new(deletion::DeletePreview::new(
             &config,
             &database_path,
+            liam_dir.clone(),
             liam_daemon::event_log::log_reader(&log_dir, Some(keys))?,
             Arc::clone(keys),
             node_states.clone(),
@@ -452,8 +478,11 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
     let resumed = slot.as_ref().cloned().context("the store is unavailable")?;
     deletion::resume_pending(
         &config,
-        &database_path,
-        &log_dir,
+        deletion::StorePaths {
+            database: &database_path,
+            log_dir: &log_dir,
+            state_dir: liam_dir.as_deref(),
+        },
         resumed,
         keys,
         node_states,
@@ -1104,7 +1133,7 @@ mod tests {
             .unwrap();
 
             // Act
-            let result = serve_until(cli::Mode::Stdio, config, Shutdown::default()).await;
+            let result = serve_until(cli::Mode::Stdio, config, Shutdown::default(), None).await;
 
             // Assert
             let error = result.expect_err("startup must fail").to_string();
@@ -1130,7 +1159,7 @@ mod tests {
         config.log.dir = Some(not_a_log.to_string_lossy().into_owned());
 
         // Act
-        let result = serve_until(cli::Mode::Stdio, config, Shutdown::default()).await;
+        let result = serve_until(cli::Mode::Stdio, config, Shutdown::default(), None).await;
 
         // Assert
         assert!(result.is_err());

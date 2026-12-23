@@ -422,6 +422,9 @@ fn holds_unsealed_records_stops_at_the_first_match_and_never_skips_earlier_damag
 }
 
 const ZSTD_LEVEL: i32 = 3;
+/// What a build without page text rows reads up to.
+const ORDINARY_VERSION: u32 = 7;
+const PAGE_TEXT_VERSION: u32 = 8;
 
 /// A log holding a note and a page sealed before pages had keys of their own,
 /// closed as Parquet.
@@ -512,4 +515,129 @@ async fn an_old_page_in_the_archive_gets_a_text_key_too() {
     assert!(!moved.archived.is_empty());
     assert_eq!((first, second), (1, 0));
     assert_eq!(payloads(&opened(&fixture).await), payloads(&before));
+}
+
+/// The version each record of the log is stored under, by its raw bytes, in log
+/// order: the WAL files, then the Parquet files at `parquet`.
+fn stored_versions(dir: &Path, parquet: &[PathBuf]) -> Vec<u32> {
+    let mut versions = Vec::new();
+    for (_, wal) in segment_paths(dir).unwrap() {
+        let bytes = fs::read(wal).unwrap();
+        let mut at = 0;
+        while at < bytes.len() {
+            let length = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            versions.push(u32::from(bytes[at + crate::wal::HEADER_BYTES]));
+            at += crate::wal::HEADER_BYTES + length;
+        }
+    }
+    for path in parquet {
+        let (file, rows) = crate::compactor::tests::stamped_versions(path);
+        assert_eq!(
+            Some(&file),
+            rows.iter().max(),
+            "the file is as new as its rows"
+        );
+        versions.extend(rows);
+    }
+    versions
+}
+
+#[tokio::test]
+async fn only_a_record_with_a_page_text_row_is_stored_under_the_newer_version() {
+    // Arrange: a note, a page and a plain record, one partition each.
+    let dir = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let archive = tempfile::tempdir().unwrap();
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let sealer = Sealer::new(registry);
+    let seal = |event: &LogEvent| sealer.seal(event, &KeyHints::default()).unwrap();
+    let events = [
+        seal(&node_event(1)),
+        seal(&page("page")),
+        crate::fixtures::event(2),
+    ];
+    let config = WalConfig {
+        segment_max_bytes: 1,
+        rotate_interval_secs: u64::MAX,
+    };
+    let mut writer = WalWriter::open_with_system_clock(dir.path(), config).unwrap();
+    for event in &events {
+        writer.append(event).unwrap();
+    }
+    drop(writer);
+    let expected = [ORDINARY_VERSION, PAGE_TEXT_VERSION, ORDINARY_VERSION];
+
+    // Act
+    let appended = stored_versions(dir.path(), &[]);
+    compact_segments(dir.path(), &[0, 1, 2]).await;
+    let closed: Vec<PathBuf> = (0..3).map(|at| parquet_path(dir.path(), at)).collect();
+    let compacted = stored_versions(dir.path(), &closed);
+    let policy = crate::archive::ArchivePolicy {
+        after_days: 0,
+        zstd_level: ZSTD_LEVEL,
+    };
+    crate::archive::archive_partitions(
+        dir.path(),
+        archive.path(),
+        policy,
+        i64::MAX,
+        &crate::archive::NoFault,
+    )
+    .unwrap();
+    let moved: Vec<PathBuf> = read_manifest(dir.path())
+        .unwrap()
+        .into_iter()
+        .map(|partition| partition.path)
+        .collect();
+    let archived = stored_versions(dir.path(), &moved);
+
+    // Assert
+    assert_eq!(appended, expected);
+    assert_eq!(compacted, expected);
+    assert_eq!(archived, expected);
+}
+
+#[tokio::test]
+async fn splitting_a_page_off_raises_the_version_of_that_record_alone() {
+    // Arrange
+    let fixture = log_with_an_old_page().await;
+    let closed: Vec<PathBuf> = (0..2)
+        .map(|at| parquet_path(fixture.dir.path(), at))
+        .collect();
+    let before = stored_versions(fixture.dir.path(), &closed);
+
+    // Act
+    split(&fixture);
+
+    // Assert
+    let after = stored_versions(fixture.dir.path(), &closed);
+    assert_eq!(before, [ORDINARY_VERSION, ORDINARY_VERSION]);
+    assert_eq!(after, [ORDINARY_VERSION, PAGE_TEXT_VERSION]);
+}
+
+#[tokio::test]
+async fn sealed_records_that_are_all_archived_are_still_found() {
+    // Arrange
+    let fixture = log_with_an_old_page().await;
+    let archive = tempfile::tempdir().unwrap();
+    let policy = crate::archive::ArchivePolicy {
+        after_days: 0,
+        zstd_level: ZSTD_LEVEL,
+    };
+    crate::archive::archive_partitions(
+        fixture.dir.path(),
+        archive.path(),
+        policy,
+        i64::MAX,
+        &crate::archive::NoFault,
+    )
+    .unwrap();
+    let left = numbered_files(fixture.dir.path(), PARQUET_EXTENSION).unwrap();
+
+    // Act
+    let found = holds_sealed_records(fixture.dir.path()).unwrap();
+
+    // Assert
+    assert!(left.is_empty(), "{left:?}");
+    assert!(found);
 }

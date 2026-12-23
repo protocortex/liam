@@ -255,14 +255,23 @@ fn with_split_pages(
     Ok((count > 0).then_some((rewritten, count)))
 }
 
-/// Whether any record of the log in `dir` is sealed. It reads the files as
-/// they are, so it needs no key.
+/// Whether any record of the log in `dir` is sealed, archived partitions
+/// included. It reads the files as they are, so it needs no key. An archived
+/// file that cannot be reached is passed over, since only a reader of the whole
+/// log can say what its absence means.
 pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
+    let is_sealed = |event: &LogEvent| matches!(event.payload, crate::event::LogPayload::Sealed(_));
     for partition in partitions(dir)? {
-        let sealed = any_event(&partition, |event| {
-            matches!(event.payload, crate::event::LogPayload::Sealed(_))
-        })?;
-        if sealed {
+        if any_event(&partition, is_sealed)? {
+            return Ok(true);
+        }
+    }
+    for archived in read_manifest(dir)? {
+        if archived.path.exists()
+            && decode_parquet(File::open(&archived.path)?, archived.sequence)?
+                .iter()
+                .any(is_sealed)
+        {
             return Ok(true);
         }
     }
@@ -463,8 +472,9 @@ fn install(
 }
 
 /// Finishes a rewrite a crash cut short. Sealed copies that never verified are
-/// discarded, since their plaintext is still whole.
-fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
+/// discarded, since their plaintext is still whole. A caller that reads the log
+/// before it rewrites it runs this first: until then a file can be all zeros.
+pub fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
     let state = dir.join(STATE_FILE);
     let verified = match fs::read_to_string(&state) {
         Ok(text) => Some(

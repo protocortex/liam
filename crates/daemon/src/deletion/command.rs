@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use liam_daemon::event_log;
 use liam_log::envelope::Sealer;
-use liam_log::migrate::{holds_sealed_records, split_page_texts};
+use liam_log::migrate::{finish_interrupted, holds_sealed_records, split_page_texts};
 use liam_store::{validate_scope, Clock, SystemClock};
 
 use super::job::{job_file_path_for, DeadlineAlert, DeleteJob, JobStore};
@@ -55,10 +55,12 @@ impl fmt::Display for StoreHeld {
 
 impl std::error::Error for StoreHeld {}
 
-/// Runs `action`, writing what an operator needs to read to `out`.
+/// Runs `action`, writing what an operator needs to read to `out`. `state_dir`
+/// is where upgrades leave copies of the store.
 pub async fn run(
     config: &Config,
     action: DeleteAction,
+    state_dir: Option<&Path>,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let database_path = resolve_config_path("database_path", &config.database_path)?;
@@ -69,6 +71,10 @@ pub async fn run(
     let log_dir = resolve_log_dir(config, &database_path)?;
     let lock = StoreLock::acquire(&database_path)
         .map_err(|source| anyhow::Error::new(StoreHeld).context(format!("{source:#}")))?;
+    if log_dir.is_dir() {
+        finish_interrupted(&log_dir)
+            .context("an interrupted rewrite of the log is not finished")?;
+    }
     if matches!(
         action,
         DeleteAction::Request { yes: true, .. } | DeleteAction::Resume(_)
@@ -81,6 +87,7 @@ pub async fn run(
          encrypt it first with `liamd encrypt-log`",
     )?;
     let parts = StoreParts {
+        state_dir: state_dir.map(Path::to_path_buf),
         reader: event_log::log_reader(&log_dir, Some(&keys))?,
         store: Arc::new(store),
         keys,
@@ -234,8 +241,8 @@ mod tests {
 
     use super::*;
     use crate::deletion::job::{Failure, JobState};
-    use crate::deletion::test_support::sealed_subjects;
-    use crate::log_startup::test_support::database_in;
+    use crate::deletion::test_support::{plant_upgrade_copies, sealed_subjects, upgrade_copies_in};
+    use crate::log_startup::test_support::{database_in, log_dir_in};
 
     const SUBJECT: &str = "alice";
 
@@ -265,7 +272,7 @@ mod tests {
 
     async fn output(config: &Config, action: DeleteAction) -> (anyhow::Result<()>, String) {
         let mut out = Vec::new();
-        let result = run(config, action, &mut out).await;
+        let result = run(config, action, None, &mut out).await;
         (result, String::from_utf8(out).unwrap())
     }
 
@@ -383,6 +390,54 @@ mod tests {
         assert!(text.contains("job-cancel cancelled"), "{text}");
         resumed.expect("nothing left to resume");
         assert_eq!(jobs(&dir)[0].state, JobState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_delete_in_the_default_layout_removes_the_store_copies_of_upgrades() {
+        // Arrange: the database in ~/.liam/data, the copies in ~/.liam.
+        let home = TempDir::new().unwrap();
+        let liam_dir = crate::state_dir::default_state_dir(home.path());
+        let data = liam_dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let config = sealed_subjects(&data).await.config.clone();
+        plant_upgrade_copies(&liam_dir);
+        std::fs::write(liam_dir.join("upgrade-failed.toml"), "from = 1").unwrap();
+        let mut out = Vec::new();
+
+        // Act
+        let result = run(&config, alice(true), Some(&liam_dir), &mut out).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(upgrade_copies_in(&liam_dir), ["upgrade-failed.toml"]);
+        assert!(database_in(&data).exists());
+    }
+
+    #[tokio::test]
+    async fn a_delete_finishes_a_rewrite_of_the_log_that_a_crash_cut_short() {
+        // Arrange: the old file is zeroed and its checked copy not yet in place.
+        let (dir, config) = sealed().await;
+        let log_dir = log_dir_in(dir.path());
+        let segment = std::fs::read_dir(&log_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|kind| kind == "wal"))
+            .expect("a segment");
+        let bytes = std::fs::read(&segment).unwrap();
+        let mut copy = segment.clone().into_os_string();
+        copy.push(".migrating");
+        std::fs::write(&copy, &bytes).unwrap();
+        std::fs::write(&segment, vec![0; bytes.len()]).unwrap();
+        let sequence = segment.file_stem().unwrap().to_str().unwrap();
+        std::fs::write(log_dir.join(liam_log::migrate::STATE_FILE), sequence).unwrap();
+
+        // Act
+        let (result, _) = output(&config, alice(true)).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(jobs(&dir)[0].state, JobState::Done);
+        assert!(!std::path::Path::new(&copy).exists());
     }
 
     fn alice_target() -> DeleteTarget {

@@ -165,8 +165,10 @@ pub struct DeleteDeps {
     pub deadline_days: u32,
 }
 
-/// The open store and the log around it.
+/// The open store, the log around it and where upgrades leave copies of both.
 pub struct StoreParts {
+    /// `~/.liam`, `None` when the home directory is not known.
+    pub state_dir: Option<PathBuf>,
     pub store: Arc<DefaultGraph>,
     pub keys: Arc<KeyRegistry>,
     /// A reader that opens sealed records.
@@ -230,6 +232,7 @@ impl DeleteService {
         let registry = LineageRegistry::for_database(
             database_path,
             &snapshot_dir,
+            parts.state_dir.as_deref(),
             Arc::clone(&parts.store),
             states,
             canceller,

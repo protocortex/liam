@@ -151,9 +151,9 @@ impl<B: Backend> LineageStore for BloomLineage<B> {
 }
 
 /// What the name of every folder `liam upgrade` keeps a store copy in starts
-/// with. Each holds a database copy, a log copy and the key registry of that
+/// with: before an upgrade, and after one that failed. Each holds a database copy, a log copy and the key registry of that
 /// moment, whose keys would open rows a delete shredded.
-const UPGRADE_SNAPSHOT_PREFIX: &str = "upgrade-snapshot";
+const UPGRADE_COPY_PREFIXES: [&str; 2] = ["upgrade-snapshot", "upgrade-failed"];
 
 /// Snapshots of the database: the consolidation runs' and the ones an upgrade
 /// kept. Every one predates a delete, which runs with the daemon stopped, so a
@@ -186,9 +186,11 @@ impl SnapshotLineage {
         for entry in fs::read_dir(state_dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            if entry.file_type()?.is_dir()
-                && name.to_string_lossy().starts_with(UPGRADE_SNAPSHOT_PREFIX)
-            {
+            let name = name.to_string_lossy();
+            let is_copy = UPGRADE_COPY_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            if is_copy && entry.file_type()?.is_dir() {
                 dirs.push(entry.path());
             }
         }

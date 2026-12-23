@@ -9,7 +9,7 @@ All notable changes to LIAM are recorded here. The format follows
 ### Changed
 
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
-- The event log is now schema version 8: the text of an entity page is sealed under a key of its own. An older build refuses a log that holds a version 8 record. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
 
 ### Fixed
 
@@ -17,7 +17,8 @@ All notable changes to LIAM are recorded here. The format follows
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
-- `liamd delete` removes the store copies that `liam upgrade` keeps in `upgrade-snapshot*` folders beside the database.
+- `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`.
+- `liamd delete` first finishes a rewrite of the event log that a crash cut short.
 
 ## [0.2.0] - 2026-12-12
 
