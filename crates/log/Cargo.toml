@@ -12,7 +12,7 @@ license.workspace = true
 test-support = []
 
 [dependencies]
-aes-gcm = "0.11.1"
+aes-gcm = { version = "0.11.1", features = ["zeroize"] }
 arrow-array = { version = "60.0.0", default-features = false }
 arrow-schema = { version = "60.0.0", default-features = false }
 async-trait.workspace = true

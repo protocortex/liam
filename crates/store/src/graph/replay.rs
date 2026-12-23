@@ -8,7 +8,6 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use liam_log::envelope::RowKind;
 use liam_log::event::{EdgeRow, LogPayload, RowEffect, TombstoneTable, TombstoneTarget};
-use liam_log::hash::content_hashes;
 use liam_log::reader::{LogReader, LogRecord, LogStream};
 use liam_log::LogOffset;
 use uuid::Uuid;
@@ -19,7 +18,7 @@ use super::logged_plan::Table;
 use super::logged_write::{commit_or_abandon, follow_up, project_logged, HeldLog};
 use super::projection::{origin_steps, state_steps, steps_for, Step};
 use super::reembed::ReembedReport;
-use super::rolled_back::{RolledBack, SeenFactWrite};
+use super::rolled_back::{RolledBack, SeenFactWrite, SeenRunWrite};
 use super::row_keys::record_row_keys;
 use super::Graph;
 use crate::backend::{Backend, BackendTx};
@@ -137,6 +136,15 @@ impl<B: Backend> Graph<B> {
         // A `Voided` record follows its target, so the targets are all known
         // before the first record is applied.
         let mut ahead = scan_ahead(reader.scan_through(cursor, head)).await?;
+        // A write past the cursor can build on a run's write behind it, so what
+        // was rolled back is read from the whole log. The marker can be behind
+        // the cursor too, so its absence past it does not make the scan needless.
+        if cursor.is_some() {
+            ahead.rolled_back = scan_ahead(reader.scan_through(None, head))
+                .await?
+                .rolled_back;
+            self.forget_held_rows(&mut ahead.rolled_back).await?;
+        }
         tracing::debug!(
             voided = ahead.voided.len(),
             "replay: void and tombstone records collected"
@@ -208,6 +216,42 @@ impl<B: Backend> Graph<B> {
         Ok(report)
     }
 
+    /// Keeps as missing only the run rows the store does not hold. A process
+    /// that died between the marker and the restore left the run's rows in
+    /// place, and the client writes that follow apply to them as logged.
+    async fn forget_held_rows(&self, rolled_back: &mut RolledBack) -> Result<()> {
+        let mut nodes = Vec::new();
+        for id in rolled_back.missing_nodes() {
+            if self.holds(&WrittenRow::Node(id)).await? {
+                nodes.push(id.to_owned());
+            }
+        }
+        let mut facts = Vec::new();
+        for id in rolled_back.missing_facts() {
+            if self.holds(&WrittenRow::Fact(id)).await? {
+                facts.push(id.to_owned());
+            }
+        }
+        if !nodes.is_empty() || !facts.is_empty() {
+            tracing::info!(
+                nodes = nodes.len(),
+                facts = facts.len(),
+                "replay: the store still holds rows of a rolled-back run"
+            );
+        }
+        rolled_back.forget_held(&nodes, &facts);
+        Ok(())
+    }
+
+    async fn holds(&self, row: &WrittenRow<'_>) -> Result<bool> {
+        let (sql, id) = row.exists_query_and_id();
+        Ok(!self
+            .backend
+            .query(sql, &[Value::from(id)])
+            .await?
+            .is_empty())
+    }
+
     async fn replay_event(
         &self,
         held: &mut HeldLog,
@@ -221,16 +265,15 @@ impl<B: Backend> Graph<B> {
             shredded_nodes,
         } = skipped;
         let LogRecord { event, .. } = record;
-        let payload =
-            without_dangling_edges(rolled_back.reconcile(event.payload.clone()), shredded_nodes);
-        let mut steps = steps_for(&payload);
+        let payload = without_dangling_edges(rolled_back.reconcile(event), shredded_nodes);
+        let mut steps = rolled_back.relax_moved(steps_for(&payload));
         steps.extend(origin_steps(event, &steps));
         steps.extend(state_steps(event));
         if steps.is_empty() {
             self.pass_record(held.log_id, record).await?;
             return Ok(Outcome::Passed);
         }
-        let carried = content_hashes(event);
+        let carried = rolled_back.carried(event);
         let mut tx = self.backend.begin().await?;
         let vector_delete = self.backend.vector_delete_sql();
         let projected = replay_projection(
@@ -482,6 +525,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
     let mut tombstones = Vec::new();
     let mut markers = Vec::new();
     let mut fact_writes = Vec::new();
+    let mut run_writes = Vec::new();
     let mut shredded_nodes = HashSet::new();
     let mut recorded = Vec::new();
     let mut cancelled = HashSet::new();
@@ -496,6 +540,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
         );
         let event = record.event;
         fact_writes.extend(SeenFactWrite::of(&event));
+        run_writes.extend(SeenRunWrite::of(&event));
         match event.payload {
             LogPayload::Voided { target_event_id } => {
                 voided.insert(target_event_id);
@@ -545,7 +590,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
         .filter(|(event_id, _)| !voided.contains(event_id))
         .map(|(_, run_id)| run_id)
         .collect();
-    let rolled_back = RolledBack::new(runs, &fact_writes, &voided);
+    let rolled_back = RolledBack::new(runs, &fact_writes, run_writes, &voided);
     Ok(Ahead {
         voided,
         quarantined,
@@ -562,17 +607,18 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
 pub(super) async fn for_each_unvoided(
     reader: Arc<dyn LogReader>,
     head: Option<LogOffset>,
-    visit: impl FnMut(LogPayload),
+    mut visit: impl FnMut(LogPayload),
 ) -> Result<()> {
-    for_each_logged(reader, head, false, visit).await
+    for_each_logged(reader, head, false, |payload, _| visit(payload)).await
 }
 
 /// Like `for_each_unvoided`, but hands over what a replay applies: writes of
-/// rolled-back runs are left out and later fact writes are reconciled with that.
+/// rolled-back runs are left out and later writes are reconciled with that.
+/// `visit` also gets the ids of the edges reconciliation has moved.
 pub(super) async fn for_each_replayed(
     reader: Arc<dyn LogReader>,
     head: Option<LogOffset>,
-    visit: impl FnMut(LogPayload),
+    visit: impl FnMut(LogPayload, &HashSet<String>),
 ) -> Result<()> {
     for_each_logged(reader, head, true, visit).await
 }
@@ -581,7 +627,7 @@ async fn for_each_logged(
     reader: Arc<dyn LogReader>,
     head: Option<LogOffset>,
     replayed: bool,
-    mut visit: impl FnMut(LogPayload),
+    mut visit: impl FnMut(LogPayload, &HashSet<String>),
 ) -> Result<()> {
     let Some(head) = head else {
         return Ok(());
@@ -593,12 +639,18 @@ async fn for_each_logged(
         if ahead.voided.contains(&event.event_id) {
             continue;
         }
-        let payload = without_dangling_edges(event.payload.clone(), &ahead.shredded_nodes);
-        if !replayed {
-            visit(payload);
-        } else if !ahead.rolled_back.skips(&event) {
-            visit(ahead.rolled_back.reconcile(payload));
+        if replayed && ahead.rolled_back.skips(&event) {
+            continue;
         }
+        let payload = if replayed {
+            ahead.rolled_back.reconcile(&event)
+        } else {
+            event.payload
+        };
+        visit(
+            without_dangling_edges(payload, &ahead.shredded_nodes),
+            ahead.rolled_back.moved_edges(),
+        );
     }
     Ok(())
 }
@@ -675,6 +727,8 @@ fn written_rows(steps: &[Step]) -> Vec<WrittenRow<'_>> {
             | Step::Feedback(_)
             | Step::Tier { .. }
             | Step::Fact(_)
+            // It may be left out, so it says nothing about whether the event landed.
+            | Step::MovedEdge(_)
             | Step::SummaryClose { .. }
             | Step::Purge(_)
             | Step::SummaryEmbedding { .. } => None,
