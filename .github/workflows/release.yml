@@ -222,6 +222,7 @@ jobs:
       - name: Upload to release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          prerelease: ${{ needs.plan.outputs.stable != 'true' }}
           files: |
             dist/*.tar.gz
             dist/*.sha256
