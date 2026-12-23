@@ -12,6 +12,12 @@ The log lives in `log.dir`. The default config sets it to `~/.liam/data/log`,
 beside the database at `~/.liam/data/liam.db`. With `log.dir` unset, the log is
 `<database stem>.log` beside the database. Back it up with the database: it is the source of truth that `liam rebuild` reads.
 
+Old partitions move out of `log.dir` into `archive.dir`, and the log is not
+complete without them, so back that directory up too. The default, `archive`,
+sits beside the database. When the archive is inside the directory that holds
+`log.dir`, you can move or restore that directory as a whole. When it is
+elsewhere, restore it to the same path.
+
 `liamd` compacts each closed WAL segment into a Parquet file in the background
 and finishes the ones a crash left behind at startup. A segment is closed by the
 first write after it reaches `log.wal_segment_max_bytes` or

@@ -61,6 +61,7 @@ pub enum ArchiveError {
 pub struct ArchivedPartition {
     pub sequence: u64,
     pub events: u64,
+    /// Stored relative to the log directory's parent when it lies under it.
     pub path: PathBuf,
 }
 
@@ -92,6 +93,23 @@ fn manifest_path(dir: &Path) -> PathBuf {
     dir.join(MANIFEST_FILE)
 }
 
+/// The directory that moves or is restored as one with the log.
+fn data_dir(dir: &Path) -> io::Result<PathBuf> {
+    let log = std::path::absolute(dir)?;
+    Ok(log.parent().map(Path::to_path_buf).unwrap_or(log))
+}
+
+/// An archive inside the data directory moves with it, so its path is kept
+/// relative. One outside stays where it is when the data moves, so it is kept
+/// absolute.
+fn stored_path(data_dir: &Path, path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    Ok(path
+        .strip_prefix(data_dir)
+        .map(Path::to_path_buf)
+        .unwrap_or(path))
+}
+
 /// The partitions listed by the manifest of the log in `dir`, by sequence. A
 /// log without a manifest has archived nothing.
 ///
@@ -117,13 +135,24 @@ pub fn read_manifest(dir: &Path) -> Result<Vec<ArchivedPartition>, ArchiveError>
             file.version
         )));
     }
-    Ok(file.partitions)
+    let data_dir = data_dir(dir)?;
+    let mut partitions = file.partitions;
+    for partition in &mut partitions {
+        // An absolute path, as older manifests hold, is left as it is by `join`.
+        partition.path = data_dir.join(&partition.path);
+    }
+    Ok(partitions)
 }
 
 fn write_manifest(dir: &Path, partitions: &[ArchivedPartition]) -> Result<(), ArchiveError> {
+    let data_dir = data_dir(dir)?;
+    let mut stored = partitions.to_vec();
+    for partition in &mut stored {
+        partition.path = stored_path(&data_dir, &partition.path)?;
+    }
     let bytes = postcard::to_stdvec(&ManifestFile {
         version: MANIFEST_VERSION,
-        partitions: partitions.to_vec(),
+        partitions: stored,
     })
     .map_err(|error| ArchiveError::ManifestUnreadable {
         path: manifest_path(dir),
