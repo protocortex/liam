@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+
 ### Fixed
 
 - Rolling back a consolidation run no longer drops a later client write that built on what the run wrote. The write now applies to the version the run had replaced, and a link to a node that only the run made is left out.
