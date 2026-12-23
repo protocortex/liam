@@ -55,6 +55,7 @@ pub async fn run_offline(
     );
     let _lock = StoreLock::acquire(database)
         .context("liam consolidate needs the store to itself: stop liamd, then rerun")?;
+    crate::upgrade::before_store_use()?;
     let fingerprint = embedder_fingerprint::verify_configured(database, config)?;
 
     let writer = event_log::open_writer(&log_dir, config.log.wal())?;

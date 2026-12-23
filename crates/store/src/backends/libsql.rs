@@ -13,11 +13,12 @@
 //! append and its commit.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use libsql::{Builder, Connection, Database};
+use libsql::{Builder, Connection, Database, OpenFlags};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, MutexGuard, OwnedSemaphorePermit, Semaphore};
 
@@ -59,6 +60,39 @@ const VECTOR_CLEAR_SQL: &str = "DELETE FROM node_vectors";
 /// libSQL fixes the `F32_BLOB` width when the table is created and accepts a
 /// vector of any width on insert, so a changed width means a new table.
 const VECTOR_DROP_SQL: &str = "DROP TABLE IF EXISTS node_vectors";
+
+/// How many logged events a replay into the database at `path` refused at or after
+/// `since`. It opens the file read only and changes no schema, so it is safe on the
+/// database of another release, and beside its daemon.
+///
+/// # Errors
+///
+/// Fails when the file cannot be opened or holds no quarantine table.
+pub async fn count_quarantined_since(path: &Path, since: Millis) -> Result<u64> {
+    let connection = Builder::new_local(path)
+        .flags(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .build()
+        .await
+        .map_err(err)?
+        .connect()
+        .map_err(err)?;
+    connection
+        .query(&format!("PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}"), ())
+        .await
+        .map_err(err)?;
+    let mut rows = connection
+        .query(
+            "SELECT COUNT(*) FROM log_quarantine WHERE at >= ?1",
+            [since.0],
+        )
+        .await
+        .map_err(err)?;
+    let count: i64 = match rows.next().await.map_err(err)? {
+        Some(row) => row.get(0).map_err(err)?,
+        None => 0,
+    };
+    Ok(count.unsigned_abs())
+}
 
 /// Whether `path` can safely back a multi-connection read pool: true only
 /// for a plain filesystem path, one that does not start with `file:` and
@@ -1008,6 +1042,48 @@ mod tests {
                 "code {code}: {mapped:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn only_refusals_from_the_given_moment_on_are_counted_and_nothing_is_changed() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refusals.db");
+        let connection = Builder::new_local(&path)
+            .build()
+            .await
+            .unwrap()
+            .connect()
+            .unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE log_quarantine (event_id TEXT, at INTEGER);
+                 INSERT INTO log_quarantine VALUES ('before', 9), ('at', 10), ('after', 11);",
+            )
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        // Act
+        let counted = count_quarantined_since(&path, Millis(10)).await.unwrap();
+
+        // Assert
+        assert_eq!(counted, 2);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn counting_refusals_in_a_missing_database_fails_and_creates_none() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("absent.db");
+
+        // Act
+        let counted = count_quarantined_since(&path, Millis(0)).await;
+
+        // Assert
+        assert!(counted.is_err());
+        assert!(!path.exists());
     }
 
     #[tokio::test]

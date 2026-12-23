@@ -66,6 +66,7 @@ pub async fn run(
     let log_dir = resolve_log_dir(config, &database_path)?;
     let lock = StoreLock::acquire(&database_path)
         .map_err(|source| anyhow::Error::new(StoreHeld).context(format!("{source:#}")))?;
+    liam_daemon::upgrade::before_store_use()?;
     let (store, keys) = open_store_for_delete(config, &database_path, &log_dir).await?;
     let keys = keys.context(
         "the log is plaintext, so nothing in it can be deleted by key; \

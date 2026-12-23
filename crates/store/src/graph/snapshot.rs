@@ -322,6 +322,27 @@ fn sidecars(database_path: &Path) -> Vec<(PathBuf, PathBuf)> {
         .collect()
 }
 
+/// Puts the snapshot described by `meta_path` in place of the database file
+/// without opening that file or its log, for a caller that also puts back the
+/// log copy taken with the snapshot. It must hold the daemon's `StoreLock` and
+/// have no store open on the file.
+///
+/// # Errors
+///
+/// Fails when the snapshot does not match its metadata or the swap does not
+/// complete.
+pub fn restore_snapshot_with_its_log(
+    database_path: &Path,
+    meta_path: &Path,
+) -> Result<SnapshotMeta> {
+    // The log that comes back is the one the snapshot was taken against.
+    let position = read_meta(meta_path)?.log.map(|log| LogPosition {
+        log_id: log.log_id,
+        head: log.head,
+    });
+    restore_files(&mut OsOps, database_path, meta_path, position.as_ref())
+}
+
 /// Checks the snapshot described by `meta_path` against its recorded size and
 /// checksum, touching nothing. A restore does the same while it stages the
 /// copy; this lets a caller learn the snapshot is unusable before it commits to
