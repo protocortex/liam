@@ -490,8 +490,21 @@ fn multiset_difference(left: &[[u8; 32]], right: &[[u8; 32]]) -> (usize, usize) 
 /// of the projection, so it can catch a replay that dropped or invented one.
 async fn log_expected_state(held: &HeldLog) -> Result<LoggedState> {
     let mut rows = LoggedRows::default();
-    for_each_replayed(held.reader()?, held.head()?, |payload| rows.apply(payload)).await?;
+    for_each_replayed(held.reader()?, held.head()?, |payload, moved| {
+        rows.apply(payload, moved)
+    })
+    .await?;
     Ok(rows.into_state())
+}
+
+/// A live edge's hash, and the ends and type that make another edge its twin.
+struct LoggedEdge {
+    hash: [u8; 32],
+    relation: (String, String, String),
+}
+
+fn relation_of(row: &EdgeRow) -> (String, String, String) {
+    (row.src.clone(), row.dst.clone(), row.edge_type.clone())
 }
 
 /// The rows the log has produced so far, kept as little as the verdict needs:
@@ -500,16 +513,17 @@ async fn log_expected_state(held: &HeldLog) -> Result<LoggedState> {
 struct LoggedRows {
     /// `None` once the node is closed.
     nodes: HashMap<String, Option<[u8; 32]>>,
-    edges: HashMap<String, Option<[u8; 32]>>,
-    /// The ids of the edges touching each node, so a node's tombstone removes
-    /// them without a scan. An edge removed through its other end or on its own
-    /// stays listed, and removing it again changes nothing.
+    edges: HashMap<String, Option<LoggedEdge>>,
+    /// The ids of the edges touching each node, so a node's tombstone and a
+    /// moved edge's twin check read them without a scan. An edge removed
+    /// through its other end or on its own stays listed, and no longer names a
+    /// row in `edges`.
     edges_of: HashMap<String, Vec<String>>,
     facts: BTreeSet<String>,
 }
 
 impl LoggedRows {
-    fn apply(&mut self, payload: LogPayload) {
+    fn apply(&mut self, payload: LogPayload, moved: &HashSet<String>) {
         match payload {
             LogPayload::Tombstone(targets) => {
                 for target in targets {
@@ -523,6 +537,7 @@ impl LoggedRows {
                 for effect in row_effects(written) {
                     match effect {
                         RowEffect::Node(row) => self.add_node(row),
+                        RowEffect::Edge(row) if moved.contains(&row.id) => self.add_moved_edge(row),
                         RowEffect::Edge(row) => self.add_edge(row),
                     }
                 }
@@ -534,6 +549,22 @@ impl LoggedRows {
         row.valid_from_supplied = true;
         let live = (row.tx_to == FOREVER.0).then(|| node_row_hash(&row));
         self.nodes.insert(row.id, live);
+    }
+
+    /// Repeats the guard a replay puts on a moved edge.
+    fn add_moved_edge(&mut self, row: EdgeRow) {
+        let live_end = |end: &str| matches!(self.nodes.get(end), Some(Some(_)));
+        let relation = relation_of(&row);
+        let related = self
+            .edges_of
+            .get(&row.src)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.edges.get(id)?.as_ref())
+            .any(|edge| edge.relation == relation);
+        if live_end(&row.src) && live_end(&row.dst) && !related {
+            self.add_edge(row);
+        }
     }
 
     fn add_edge(&mut self, row: EdgeRow) {
@@ -548,7 +579,10 @@ impl LoggedRows {
                 .or_default()
                 .push(row.id.clone());
         }
-        let live = (row.tx_to == FOREVER.0).then(|| edge_row_hash(&row));
+        let live = (row.tx_to == FOREVER.0).then(|| LoggedEdge {
+            hash: edge_row_hash(&row),
+            relation: relation_of(&row),
+        });
         self.edges.insert(row.id, live);
     }
 
@@ -571,8 +605,8 @@ impl LoggedRows {
         let mut hashes: Vec<_> = self
             .nodes
             .into_values()
-            .chain(self.edges.into_values())
             .flatten()
+            .chain(self.edges.into_values().flatten().map(|edge| edge.hash))
             .collect();
         hashes.sort_unstable();
         LoggedState {
