@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+
 ### Fixed
 
 - Strict `recall` looks linked memories up by id. It no longer reads the whole `nodes` table once per seed.
