@@ -22,8 +22,8 @@ use crate::envelope::{
 use crate::event::{EventError, LogEvent};
 use crate::wal::frames::FrameReader;
 use crate::wal::{
-    encode_frame, numbered_files, read_segment, record_length, segment_paths, sync_dir, WalError,
-    PARQUET_EXTENSION,
+    encode_frame, numbered_files, read_segment, record_length, segment_paths, sync_dir,
+    write_atomically, OsFileOps, WalError, PARQUET_EXTENSION,
 };
 
 /// The file that names the partition whose plaintext may already be gone.
@@ -48,6 +48,15 @@ pub enum MigrateError {
     Open(#[from] OpenError),
     #[error("the sealed copy of partition {sequence} does not match the original: {detail}")]
     Verify { sequence: u64, detail: String },
+    #[error(
+        "partition {sequence} holds {wal_events} events in its WAL but {parquet_events} in its \
+         Parquet file, so nothing of it was replaced; move the damaged WAL file aside and run again"
+    )]
+    WalShorterThanParquet {
+        sequence: u64,
+        wal_events: usize,
+        parquet_events: usize,
+    },
     #[error("the migration state file {} does not name a partition", path.display())]
     StateCorrupt { path: PathBuf },
 }
@@ -229,16 +238,28 @@ fn partitions(dir: &Path) -> Result<Vec<Partition>, MigrateError> {
     Ok(by_sequence.into_values().collect())
 }
 
-/// The WAL wins while it exists, as it does for the reader.
+/// The WAL wins while it exists, as it does for the reader. One that holds
+/// fewer events than its Parquet twin is refused, since the rewrite would
+/// replace the twin with the shorter copy.
 fn read_events(partition: &Partition) -> Result<Vec<LogEvent>, MigrateError> {
-    if let Some(wal) = &partition.wal {
-        if let Some(events) = read_segment(wal, false)? {
-            return Ok(events);
+    let sequence = partition.sequence;
+    let wal = match &partition.wal {
+        Some(wal) => read_segment(wal, false)?,
+        None => None,
+    };
+    let parquet = match &partition.parquet {
+        Some(parquet) => Some(decode_parquet(File::open(parquet)?, sequence)?),
+        None => None,
+    };
+    match (wal, parquet) {
+        (Some(wal), Some(parquet)) if wal.len() < parquet.len() => {
+            Err(MigrateError::WalShorterThanParquet {
+                sequence,
+                wal_events: wal.len(),
+                parquet_events: parquet.len(),
+            })
         }
-    }
-    match &partition.parquet {
-        Some(parquet) => Ok(decode_parquet(File::open(parquet)?, partition.sequence)?),
-        None => Ok(Vec::new()),
+        (wal, parquet) => Ok(wal.or(parquet).unwrap_or_default()),
     }
 }
 
@@ -296,8 +317,11 @@ fn rewrite(
     sync_dir(dir)?;
     fault.reached(MigrateStep::Written, sequence)?;
     verify(partition, plain, registry)?;
-    write_synced(&dir.join(STATE_FILE), sequence.to_string().as_bytes())?;
-    sync_dir(dir)?;
+    write_atomically(
+        &dir.join(STATE_FILE),
+        sequence.to_string().as_bytes(),
+        &mut OsFileOps,
+    )?;
     fault.reached(MigrateStep::Verified, sequence)?;
     install(dir, partition, Some(fault))
 }
