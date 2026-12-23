@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::PathBuf;
 
 use futures_util::StreamExt;
 use liam_log::envelope::{is_written_page, RowKind};
@@ -34,6 +35,7 @@ pub enum ScanError {
     PartitionUnreachable {
         first_segment: u64,
         last_segment: u64,
+        path: PathBuf,
     },
     Reader(ReaderError),
 }
@@ -55,10 +57,12 @@ impl fmt::Display for ScanError {
             Self::PartitionUnreachable {
                 first_segment,
                 last_segment,
+                path,
             } => write!(
                 f,
-                "segments {first_segment} to {last_segment} are archived and not reachable, \
-                 so the log cannot be scanned in full"
+                "segments {first_segment} to {last_segment} are archived and not reachable at {}, \
+                 so the log cannot be scanned in full",
+                path.display()
             ),
             Self::Reader(error) => write!(f, "the log could not be scanned: {error}"),
         }
@@ -73,9 +77,11 @@ impl From<ReaderError> for ScanError {
             ReaderError::PartitionUnreachable {
                 first_segment,
                 last_segment,
+                path,
             } => Self::PartitionUnreachable {
                 first_segment,
                 last_segment,
+                path,
             },
             other => Self::Reader(other),
         }
@@ -311,6 +317,7 @@ mod tests {
                 items.push(Err(ReaderError::PartitionUnreachable {
                     first_segment,
                     last_segment,
+                    path: PathBuf::from("archive"),
                 }));
             }
             Box::pin(stream::iter(items))
@@ -703,7 +710,8 @@ mod tests {
             error,
             ScanError::PartitionUnreachable {
                 first_segment: 2,
-                last_segment: 5
+                last_segment: 5,
+                ..
             }
         ));
         assert!(error.to_string().contains("2 to 5"));

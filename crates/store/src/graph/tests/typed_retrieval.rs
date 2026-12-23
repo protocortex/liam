@@ -218,3 +218,42 @@ async fn cluster_groups_leave_out_a_page_when_strict_and_keep_the_stored_assignm
     assert!(strict.iter().flatten().all(|m| m.id != page));
     assert_eq!(g.communities().await.unwrap(), before);
 }
+
+/// The query plan of `sql`, one line per step.
+async fn plan(g: &DefaultGraph, sql: &str, params: &[Value]) -> Vec<String> {
+    let rows = g
+        .backend
+        .query(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+        .await
+        .unwrap();
+    rows.iter().map(|row| row.get_string(3).unwrap()).collect()
+}
+
+#[tokio::test]
+async fn a_strict_expansion_looks_nodes_up_by_id_and_scans_no_table() {
+    // Arrange
+    let g = open().await;
+    let as_of: Value = Millis(1000).into();
+    let neighbors = [Value::from("seed"), as_of.clone()];
+    let same_as = [Value::from("seed"), relation::SAME_AS.into(), as_of];
+
+    for (sql, params) in [
+        (neighbors_sql(false), &neighbors[..]),
+        (same_as_sql(1, false), &same_as[..]),
+    ] {
+        // Act
+        let steps = plan(&g, &sql, params).await;
+
+        // Assert
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.starts_with("SEARCH nodes") && step.contains("id=?")),
+            "{steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|step| step.starts_with("SCAN")),
+            "{steps:?}"
+        );
+    }
+}

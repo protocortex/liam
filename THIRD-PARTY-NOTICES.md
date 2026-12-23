@@ -43,8 +43,8 @@ This is not part of the release tarball and is not linked into LIAM. It is downl
   Apache-2.0, the embedding model weights. They are fetched when `embedder.provider`
   is `local`. Source: <https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0>.
 
-`ureq` and `rustls` are in the dependency tree only through `hf-hub` (the
-embedder's model downloads), not as a direct dependency of LIAM.
+LIAM depends on `ureq` directly, to fetch releases for `liam upgrade`. `hf-hub`
+also uses it for the embedder's model downloads.
 
 ## Rust dependencies, by license
 

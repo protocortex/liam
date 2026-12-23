@@ -250,6 +250,33 @@ async fn a_crash_before_the_copy_verified_leaves_the_plaintext_whole() {
 }
 
 #[tokio::test]
+async fn a_wal_shorter_than_its_parquet_twin_is_refused_and_the_twin_is_kept() {
+    // Arrange
+    let fixture = plaintext_log().await;
+    let dir = fixture.dir.path();
+    let parquet = parquet_path(dir, 0);
+    let before = fs::read(&parquet).unwrap();
+    fs::write(wal_path(dir, 0), frame_of(&fixture.plain[0], false)).unwrap();
+
+    // Act
+    let result = run(&fixture, &NoFault);
+
+    // Assert
+    assert!(
+        matches!(
+            result,
+            Err(MigrateError::WalShorterThanParquet {
+                sequence: 0,
+                wal_events: 1,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(fs::read(&parquet).unwrap(), before);
+}
+
+#[tokio::test]
 async fn a_second_run_changes_nothing() {
     // Arrange
     let fixture = plaintext_log().await;

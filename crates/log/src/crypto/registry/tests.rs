@@ -513,6 +513,28 @@ fn an_older_registry_copy_is_destroyed_again_from_the_sidecar_index() {
 }
 
 #[test]
+fn a_torn_index_line_does_not_swallow_the_next_destroyed_id() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("temp dir");
+    let registry = open(dir.path());
+    let key_id = registry.key_for_subject(None, "alice").unwrap();
+    let older = registry_bytes(dir.path());
+    fs::write(dir.path().join(DESTROYED_INDEX_FILE), "0193-torn").unwrap();
+    registry.destroy(&key_id).unwrap();
+    drop(registry);
+    fs::write(dir.path().join(REGISTRY_FILE), &older).unwrap();
+
+    // Act
+    let reopened = open(dir.path());
+
+    // Assert
+    assert!(matches!(
+        reopened.open_key(&key_id).unwrap(),
+        KeyLookup::Destroyed
+    ));
+}
+
+#[test]
 fn a_thousand_keys_grow_the_file_by_appended_records_only() {
     // Arrange
     let dir = tempfile::tempdir().expect("temp dir");
