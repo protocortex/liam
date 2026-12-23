@@ -9,6 +9,18 @@ All notable changes to LIAM are recorded here. The format follows
 ### Changed
 
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+- The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
+- `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
+
+### Fixed
+
+- A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.
+- A torn line in `keys.destroyed` no longer merges with the next destroyed key id.
+- `migration.state` is written atomically.
+
+### Security
+
+- Expanded AES-GCM keys are wiped from memory when the cipher is dropped.
 
 ## [0.2.0] - 2026-12-12
 
