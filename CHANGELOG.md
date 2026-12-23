@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+
 ### Fixed
 
 - A `liam upgrade` that stops after the new daemon was started is now finished by the next run. It no longer restores the old database over newer writes, and it keeps the snapshot and prints where it is. See [Upgrading](docs/operations/upgrading.md).
