@@ -482,6 +482,7 @@ impl LogReader for Unreachable {
         Box::pin(stream::iter([Err(ReaderError::PartitionUnreachable {
             first_segment: 1,
             last_segment: 2,
+            path: "archive".into(),
         })]))
     }
 

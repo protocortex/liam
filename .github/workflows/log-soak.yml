@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           # `cargo test` exits 0 when a filter matches nothing, so require
           # that both soak tests, plain and sealed, actually ran and passed.
-          cargo test --release -p liam-store -- --ignored --exact \
+          cargo test --locked --release -p liam-store -- --ignored --exact \
             graph::tests::soak::soak_full_rebuild_loses_no_record \
             graph::tests::soak::soak_full_sealed_rebuild_loses_no_record \
             --nocapture 2>&1 | tee soak.log
