@@ -209,9 +209,14 @@ impl UpgradeCopies {
             }
             Err(error) => return Err(error),
         };
+        // A relative path names a different file from each working directory, so
+        // it says nothing about whose copy this is, even when the text matches.
+        if recorded.is_relative() {
+            return Ok(CopySource::Unknown);
+        }
         Ok(if same_file(&recorded, &self.database) {
             CopySource::ThisDatabase
-        } else if recorded.is_absolute() && recorded.exists() {
+        } else if recorded.exists() {
             CopySource::AnotherDatabase
         } else {
             // The database may have been moved here since the copy was made.
@@ -665,6 +670,31 @@ mod tests {
         assert!(!kept.exists() && !current.exists());
         assert!(state.path().join("liam.db").exists());
         assert!(store.verify(&target(&[], &[])).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_copy_recorded_under_a_relative_path_is_kept_whatever_the_current_path_is() {
+        // Arrange
+        let state = TempDir::new().unwrap();
+        let relative = Path::new("data/liam.db");
+        let absolute = state.path().join("liam.db");
+        let copy = state.path().join("upgrade-snapshot");
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join("snapshot.db"), b"text").unwrap();
+        fs::write(copy.join(DATABASE_RECORD), relative.as_os_str().as_bytes()).unwrap();
+
+        for database in [relative, absolute.as_path()] {
+            let store = SnapshotLineage::new(state.path().join("snapshots"))
+                .with_upgrades_in(state.path(), database);
+
+            // Act
+            let found = store.find(&target(&[], &[])).await.unwrap();
+            let unknown = store.upgrade_dirs(CopySource::Unknown).unwrap();
+
+            // Assert
+            assert_eq!(found.total(), 0, "{database:?}");
+            assert_eq!(unknown, vec![copy.clone()], "{database:?}");
+        }
     }
 
     #[tokio::test]

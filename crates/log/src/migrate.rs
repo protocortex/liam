@@ -382,8 +382,7 @@ fn rewrite(
     sync_dir(dir)?;
     fault.reached(MigrateStep::Written, sequence)?;
     verify(partition, plain, registry)?;
-    write_synced(&dir.join(STATE_FILE), sequence.to_string().as_bytes())?;
-    sync_dir(dir)?;
+    write_marker(dir, sequence)?;
     fault.reached(MigrateStep::Verified, sequence)?;
     install(dir, partition, Some(fault))
 }
@@ -476,7 +475,15 @@ fn install(
 /// before it rewrites it runs this first: until then a file can be all zeros.
 pub fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
     let state = dir.join(STATE_FILE);
+    remove_if_present(&temp_of(&state))?;
     let verified = match fs::read_to_string(&state) {
+        // No plaintext is zeroed before the marker is whole and synced, so an
+        // empty one, left by a build that wrote it in place, verified nothing.
+        Ok(text) if text.is_empty() => {
+            fs::remove_file(&state)?;
+            sync_dir(dir)?;
+            None
+        }
         Ok(text) => Some(
             text.trim()
                 .parse::<u64>()
@@ -493,14 +500,27 @@ pub fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
             continue;
         }
         for path in [&partition.wal, &partition.parquet].into_iter().flatten() {
-            match fs::remove_file(temp_of(path)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            remove_if_present(&temp_of(path))?;
         }
     }
     Ok(())
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Names partition `sequence` as verified. The marker appears whole or not at
+/// all, since a partial one would stop every later run.
+fn write_marker(dir: &Path, sequence: u64) -> io::Result<()> {
+    let state = dir.join(STATE_FILE);
+    let staged = temp_of(&state);
+    write_synced(&staged, sequence.to_string().as_bytes())?;
+    fs::rename(&staged, &state)?;
+    sync_dir(dir)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
