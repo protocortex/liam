@@ -234,3 +234,42 @@ fn cancelling_a_marked_key_whose_index_cannot_be_read_is_an_io_error() {
     assert!(matches!(result, Err(CryptoError::Io(_))), "{result:?}");
     assert_eq!(registry.state(&key_id), Some(KeyState::Destroying));
 }
+
+const ZERO_TAIL_LEN: usize = 4096;
+
+#[test]
+fn a_zero_filled_tail_is_discarded_as_a_torn_append() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let registry = open(dir.path());
+    let kept = registry.key_for_subject(None, "alice").unwrap();
+    drop(registry);
+    let whole = registry_bytes(dir.path());
+    let mut padded = whole.clone();
+    padded.resize(whole.len() + ZERO_TAIL_LEN, 0);
+    write_registry(dir.path(), &padded);
+
+    // Act
+    let reopened = open(dir.path());
+
+    // Assert
+    active(&reopened, &kept);
+    assert_eq!(registry_bytes(dir.path()), whole);
+}
+
+#[test]
+fn zeros_followed_by_other_bytes_are_corruption_not_a_torn_append() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let mut bytes = registry_bytes(dir.path());
+    bytes.resize(bytes.len() + ZERO_TAIL_LEN, 0);
+    bytes.push(TAG_STATE);
+    write_registry(dir.path(), &bytes);
+
+    // Act
+    let reason = corrupt_reason(KeyRegistry::open(dir.path(), master()));
+
+    // Assert
+    assert!(reason.starts_with("unknown record tag 0"), "{reason}");
+}
