@@ -72,3 +72,51 @@ async fn a_start_whose_key_file_is_gone_exits_with_the_key_error_logged_and_serv
         "the log file holds no error line naming the key: {log}"
     );
 }
+
+/// Starts `liamd` with `entry` as the state an upgrade left, on a store whose
+/// key file is gone, so that a start which passes the check still exits.
+/// Returns its error output and the state afterwards.
+async fn start_after_upgrade_state(entry: &str) -> (String, String) {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".liam").join("data");
+    std::fs::create_dir_all(&state).unwrap();
+    fixture(&state).await;
+    std::fs::remove_file(state.join("master.key")).unwrap();
+    let journal = home.path().join(".liam").join("upgrade-state");
+    std::fs::write(&journal, entry).unwrap();
+
+    let output = start_liamd(home.path(), &state.join("liam.toml"));
+
+    assert_eq!(output.status.code(), Some(FAILURE_EXIT));
+    (
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        std::fs::read_to_string(&journal).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn a_start_during_a_half_finished_restore_is_refused_with_the_command_to_run() {
+    // Arrange
+    let entry = "restoring";
+
+    // Act
+    let (stderr, after) = start_after_upgrade_state(entry).await;
+
+    // Assert
+    assert!(stderr.contains("run `liam upgrade`"), "{stderr}");
+    assert!(!stderr.contains("master.key"), "{stderr}");
+    assert_eq!(after, entry);
+}
+
+#[tokio::test]
+async fn a_start_after_a_killed_swap_records_that_the_store_may_have_new_writes() {
+    // Arrange
+    let entry = "swapping";
+
+    // Act
+    let (stderr, after) = start_after_upgrade_state(entry).await;
+
+    // Assert
+    assert!(stderr.contains("master.key"), "{stderr}");
+    assert_eq!(after, format!("serving {}", env!("CARGO_PKG_VERSION")));
+}

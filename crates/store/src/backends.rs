@@ -19,4 +19,4 @@
 //! plus whatever selects it. The trait is already shaped for it.
 
 mod libsql;
-pub use libsql::LibsqlBackend as DefaultBackend;
+pub use libsql::{count_quarantined_since, LibsqlBackend as DefaultBackend};
