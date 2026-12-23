@@ -16,8 +16,8 @@ on:
   # branch ruleset requires these checks and a merge queue needs them on every
   # merge group: a workflow skipped by `paths-ignore` never reports, which
   # would block a docs PR forever. A job skipped by `if:` reports as skipped,
-  # which a required check accepts. The `test` job is the exception and always
-  # runs, because some of its tests read the docs.
+  # which a required check accepts. The `test` job is the exception and runs on every
+  # pull request and merge group, because some of its tests read the docs.
   #
   # Deliberately NOT treated as docs: Cargo.toml, Cargo.lock, deny.toml,
   # rust-toolchain and anything under .github/workflows. Those change what
