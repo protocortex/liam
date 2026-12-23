@@ -123,6 +123,11 @@ const MAX_ATTRIBUTES_CHARS: usize = 2000;
 /// truncation downstream.
 const MAX_CONTENT_CHARS: usize = 16_000;
 
+/// Cap on the short fields of `remember`: `label`, `kind`, `subject`, an
+/// entity's name and type, and an edge's kind. Recall prints labels, so an
+/// unbounded one would flood the caller's context.
+const MAX_NAME_CHARS: usize = 500;
+
 /// Cap on `recall`'s `query`, in characters.
 const MAX_QUERY_CHARS: usize = 4000;
 
@@ -237,6 +242,19 @@ fn content_problem(content: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Size check for one short field, `None` within `MAX_NAME_CHARS`.
+fn name_problem(field: &str, value: &str) -> Option<String> {
+    (value.chars().count() > MAX_NAME_CHARS)
+        .then(|| format!("{field} exceeds {MAX_NAME_CHARS} characters"))
+}
+
+/// `name_problem` over the short fields every fact has.
+fn fact_names_problem(kind: &str, label: &str, subject: Option<&str>) -> Option<String> {
+    name_problem("kind", kind)
+        .or_else(|| name_problem("label", label))
+        .or_else(|| name_problem("subject", subject.unwrap_or_default()))
 }
 
 /// Validates a `recall` query: `None` when usable.
@@ -815,6 +833,10 @@ impl MemoryServer {
             return ToolReply::failed(format!("remember failed: {problem}"));
         }
         if let Some(problem) = content_problem(&args.content) {
+            return ToolReply::failed(format!("remember failed: {problem}"));
+        }
+        if let Some(problem) = fact_names_problem(&args.kind, &args.label, args.subject.as_deref())
+        {
             return ToolReply::failed(format!("remember failed: {problem}"));
         }
 

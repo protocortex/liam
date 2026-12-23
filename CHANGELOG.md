@@ -12,6 +12,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
 - An episode is deleted only once it was also written longer ago than the retention time. A backdated episode now gets the full time.
 - The `remember` schema says that an `episode` expires.
 
