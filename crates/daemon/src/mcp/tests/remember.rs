@@ -624,3 +624,42 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
     }
     assert_eq!(duplicates, 1);
 }
+
+#[tokio::test]
+async fn remember_refuses_an_over_long_short_field_by_name() {
+    // Given a server and one value past the short-field cap
+    let server = plain_server().await;
+    let long = "x".repeat(MAX_NAME_CHARS + 1);
+
+    for field in ["kind", "label", "subject"] {
+        let mut args = remember_args("short content");
+        match field {
+            "kind" => args.kind = long.clone(),
+            "label" => args.label = long.clone(),
+            _ => args.subject = Some(long.clone()),
+        }
+
+        // When remember is called with it
+        let out = server.remember(Parameters(args)).await;
+
+        // Then the reply names the field
+        assert_eq!(
+            out,
+            format!("remember failed: {field} exceeds {MAX_NAME_CHARS} characters")
+        );
+    }
+}
+
+#[tokio::test]
+async fn remember_accepts_a_short_field_at_the_cap() {
+    // Given a label of exactly the cap, in two-byte characters
+    let server = plain_server().await;
+    let mut args = remember_args("short content");
+    args.label = "é".repeat(MAX_NAME_CHARS);
+
+    // When remember is called with it
+    let out = server.remember(Parameters(args)).await;
+
+    // Then it is stored
+    assert!(out.starts_with("remembered "), "{out}");
+}
