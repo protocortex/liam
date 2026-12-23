@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Rolling back a consolidation run no longer drops a later client write that built on what the run wrote. The write now applies to the version the run had replaced, and a link to a node that only the run made is left out.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

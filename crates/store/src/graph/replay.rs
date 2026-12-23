@@ -19,7 +19,7 @@ use super::logged_plan::Table;
 use super::logged_write::{commit_or_abandon, follow_up, project_logged, HeldLog};
 use super::projection::{origin_steps, state_steps, steps_for, Step};
 use super::reembed::ReembedReport;
-use super::rolled_back::{RolledBack, SeenFactWrite};
+use super::rolled_back::{RolledBack, SeenFactWrite, SeenNodeWrite};
 use super::row_keys::record_row_keys;
 use super::Graph;
 use crate::backend::{Backend, BackendTx};
@@ -223,7 +223,7 @@ impl<B: Backend> Graph<B> {
         let LogRecord { event, .. } = record;
         let payload =
             without_dangling_edges(rolled_back.reconcile(event.payload.clone()), shredded_nodes);
-        let mut steps = steps_for(&payload);
+        let mut steps = rolled_back.relax_moved(steps_for(&payload));
         steps.extend(origin_steps(event, &steps));
         steps.extend(state_steps(event));
         if steps.is_empty() {
@@ -482,6 +482,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
     let mut tombstones = Vec::new();
     let mut markers = Vec::new();
     let mut fact_writes = Vec::new();
+    let mut node_writes = Vec::new();
     let mut shredded_nodes = HashSet::new();
     let mut recorded = Vec::new();
     let mut cancelled = HashSet::new();
@@ -496,6 +497,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
         );
         let event = record.event;
         fact_writes.extend(SeenFactWrite::of(&event));
+        node_writes.extend(SeenNodeWrite::of(&event));
         match event.payload {
             LogPayload::Voided { target_event_id } => {
                 voided.insert(target_event_id);
@@ -545,7 +547,7 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
         .filter(|(event_id, _)| !voided.contains(event_id))
         .map(|(_, run_id)| run_id)
         .collect();
-    let rolled_back = RolledBack::new(runs, &fact_writes, &voided);
+    let rolled_back = RolledBack::new(runs, &fact_writes, node_writes, &voided);
     Ok(Ahead {
         voided,
         quarantined,
@@ -562,17 +564,18 @@ pub(super) async fn scan_ahead(mut records: LogStream) -> Result<Ahead> {
 pub(super) async fn for_each_unvoided(
     reader: Arc<dyn LogReader>,
     head: Option<LogOffset>,
-    visit: impl FnMut(LogPayload),
+    mut visit: impl FnMut(LogPayload),
 ) -> Result<()> {
-    for_each_logged(reader, head, false, visit).await
+    for_each_logged(reader, head, false, |payload, _| visit(payload)).await
 }
 
 /// Like `for_each_unvoided`, but hands over what a replay applies: writes of
-/// rolled-back runs are left out and later fact writes are reconciled with that.
+/// rolled-back runs are left out and later writes are reconciled with that.
+/// `visit` also gets the ids of the edges reconciliation has moved.
 pub(super) async fn for_each_replayed(
     reader: Arc<dyn LogReader>,
     head: Option<LogOffset>,
-    visit: impl FnMut(LogPayload),
+    visit: impl FnMut(LogPayload, &HashSet<String>),
 ) -> Result<()> {
     for_each_logged(reader, head, true, visit).await
 }
@@ -581,7 +584,7 @@ async fn for_each_logged(
     reader: Arc<dyn LogReader>,
     head: Option<LogOffset>,
     replayed: bool,
-    mut visit: impl FnMut(LogPayload),
+    mut visit: impl FnMut(LogPayload, &HashSet<String>),
 ) -> Result<()> {
     let Some(head) = head else {
         return Ok(());
@@ -593,12 +596,17 @@ async fn for_each_logged(
         if ahead.voided.contains(&event.event_id) {
             continue;
         }
-        let payload = without_dangling_edges(event.payload.clone(), &ahead.shredded_nodes);
-        if !replayed {
-            visit(payload);
-        } else if !ahead.rolled_back.skips(&event) {
-            visit(ahead.rolled_back.reconcile(payload));
+        if replayed && ahead.rolled_back.skips(&event) {
+            continue;
         }
+        let mut payload = event.payload.clone();
+        if replayed {
+            payload = ahead.rolled_back.reconcile(payload);
+        }
+        visit(
+            without_dangling_edges(payload, &ahead.shredded_nodes),
+            ahead.rolled_back.moved_edges(),
+        );
     }
     Ok(())
 }
@@ -675,6 +683,8 @@ fn written_rows(steps: &[Step]) -> Vec<WrittenRow<'_>> {
             | Step::Feedback(_)
             | Step::Tier { .. }
             | Step::Fact(_)
+            // It may be left out, so it says nothing about whether the event landed.
+            | Step::MovedEdge(_)
             | Step::SummaryClose { .. }
             | Step::Purge(_)
             | Step::SummaryEmbedding { .. } => None,

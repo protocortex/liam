@@ -48,6 +48,9 @@ pub(super) enum Step {
     Edge(EdgeRow),
     /// An edge written only while both ends are live and no live twin exists.
     GuardedEdge(EdgeRow),
+    /// A `GuardedEdge` that a replay moved to another node, which is left out
+    /// where the guard refuses it.
+    MovedEdge(EdgeRow),
     /// Deletes a row and what depends on it. Removing a row that is already
     /// gone changes nothing, so a replay can run it again.
     Remove(TombstoneTarget),
@@ -353,6 +356,7 @@ pub(super) async fn apply_steps(
                     .await?;
             }
             Step::GuardedEdge(row) => insert_guarded_edge(tx, row).await?,
+            Step::MovedEdge(row) => drop(execute_guarded_edge(tx, row).await?),
             Step::Remove(target) => remove_row(tx, target, vector_delete).await?,
             Step::Lineage { node_id } => assign_lineage(tx, node_id).await?,
             Step::Quant { node_id, quantized } => insert_quant(tx, node_id, quantized).await?,
@@ -440,10 +444,15 @@ pub(super) async fn edge_guards(
     }
 }
 
-async fn insert_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> {
+/// Inserts the edge where the guard allows it, returning the rows written.
+async fn execute_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<u64> {
     let mut params = edge_row_params(row);
     params.push(FOREVER.into());
-    if tx.execute(EDGE_INSERT_SQL, &params).await? == 1 {
+    tx.execute(EDGE_INSERT_SQL, &params).await
+}
+
+async fn insert_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> {
+    if execute_guarded_edge(tx, row).await? == 1 {
         return Ok(());
     }
     let [source_live, target_live, twin_live] =

@@ -221,7 +221,10 @@ async fn versions(g: &DefaultGraph) -> Vec<(String, bool)> {
 
 async fn edges(g: &DefaultGraph) -> Vec<(String, String, String)> {
     g.backend
-        .query("SELECT src, type, dst FROM edges ORDER BY type, src, dst", &[])
+        .query(
+            "SELECT src, type, dst FROM edges ORDER BY type, src, dst",
+            &[],
+        )
         .await
         .unwrap()
         .iter()
@@ -275,14 +278,13 @@ async fn a_client_redeclaration_of_a_run_page_closes_what_the_run_had_closed() {
 
     // Assert
     assert_eq!(report.replayed.quarantined, 0);
-    assert_eq!(
-        versions(&rebuilt).await,
-        [
-            version(&original, false),
-            version(note, true),
-            version(renewed, true)
-        ]
-    );
+    let mut expected = [
+        version(&original, false),
+        version(note, true),
+        version(renewed, true),
+    ];
+    expected.sort();
+    assert_eq!(versions(&rebuilt).await, expected);
     assert_eq!(
         edges(&rebuilt).await,
         [
