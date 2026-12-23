@@ -71,6 +71,7 @@ pub async fn run(
     let log_dir = resolve_log_dir(config, &database_path)?;
     let lock = StoreLock::acquire(&database_path)
         .map_err(|source| anyhow::Error::new(StoreHeld).context(format!("{source:#}")))?;
+    liam_daemon::upgrade::before_store_use()?;
     if log_dir.is_dir() {
         finish_interrupted(&log_dir)
             .context("an interrupted rewrite of the log is not finished")?;

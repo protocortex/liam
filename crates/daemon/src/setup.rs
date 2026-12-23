@@ -31,7 +31,7 @@ use crate::service::{Plist, ServiceManager};
 use crate::upgrade::config_pin::{
     names_embedder_choice, pin_local_provider, with_pin, write_atomically,
 };
-use crate::upgrade::{InterruptedUpgrade, SystemRecovery};
+use crate::upgrade::{InterruptedUpgrade, SystemRecovery, UpgradeFailed};
 
 const KEY_FILE: &str = "liam.key";
 /// The model cache when the config does not name one.
@@ -99,7 +99,9 @@ impl Readiness for ProbeReadiness {
                     runtime.block_on(async {
                         let deadline = tokio::time::Instant::now() + timeout;
                         loop {
-                            if let Ok(Health::Ready) = probe_health(socket, PROBE_WAIT).await {
+                            if let Ok(Health::Ready | Health::AtCapacity) =
+                                probe_health(socket, PROBE_WAIT).await
+                            {
                                 return Ok(());
                             }
                             anyhow::ensure!(
@@ -467,10 +469,10 @@ pub fn setup(env: &SetupEnv<'_>, options: &SetupOptions) -> Result<SetupReport, 
     };
     for step in STEPS {
         tracing::info!(?step, "setup step starting");
-        let performed = run.perform(step);
+        let mut performed = run.perform(step);
         if performed.is_ok() && step == Step::Folder {
             // The folder step took the setup lock, which an upgrade also holds.
-            run.recover_upgrade();
+            performed = run.recover_upgrade();
         }
         if let Err(source) = performed {
             tracing::warn!(?step, error = %format!("{source:#}"), "setup step failed");
@@ -557,15 +559,24 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// A failure only warns: setup's own steps do not depend on it, and
-    /// `liam upgrade` retries the recovery.
-    fn recover_upgrade(&self) {
+    /// Most failures only warn: setup's own steps do not depend on them, and
+    /// `liam upgrade` retries the recovery. A rollback stops setup, which would
+    /// otherwise record the version it ran from over the one that came back.
+    fn recover_upgrade(&self) -> anyhow::Result<()> {
         tracing::info!("setup step: recover an interrupted upgrade");
-        if let Err(error) = self.env.recovery.recover(self.env.home) {
-            self.say(&format!(
-                "could not finish an interrupted upgrade: {error:#}; run liam upgrade"
-            ));
+        let Err(error) = self.env.recovery.recover(self.env.home) else {
+            return Ok(());
+        };
+        if error
+            .downcast_ref::<UpgradeFailed>()
+            .is_some_and(|failed| failed.binaries_changed)
+        {
+            return Err(error);
         }
+        self.say(&format!(
+            "could not finish an interrupted upgrade: {error:#}; run liam upgrade"
+        ));
+        Ok(())
     }
 
     fn config(&mut self) -> anyhow::Result<()> {

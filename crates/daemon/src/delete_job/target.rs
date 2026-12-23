@@ -28,6 +28,11 @@ impl DeleteTarget {
         }
     }
 
+    /// Whether [`Self::forget_subject`] has run on this target.
+    pub fn is_forgotten(&self) -> bool {
+        matches!(self, Self::Subject { subject, .. } if subject.is_empty())
+    }
+
     /// Drops the subject and its scope. The shape stays, so an older build
     /// still reads the job file.
     pub fn forget_subject(&mut self) {
