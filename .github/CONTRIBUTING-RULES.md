@@ -20,7 +20,7 @@ Every PR must reference an issue in its description. Use one of GitHub's closing
 Closes #N
 ```
 
-This creates an audit trail connecting the change to its motivation. PRs without a linked issue are automatically closed by the quality gate and must be reopened after adding the reference.
+This creates an audit trail connecting the change to its motivation. No workflow enforces this, so add the reference before you ask for review.
 
 ### Human authorship
 
