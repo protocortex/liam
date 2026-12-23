@@ -17,8 +17,9 @@ All notable changes to LIAM are recorded here. The format follows
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
-- `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`.
-- `liamd delete` first finishes a rewrite of the event log that a crash cut short.
+- `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
+- `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
+- `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
 
 ## [0.2.0] - 2026-12-12
 

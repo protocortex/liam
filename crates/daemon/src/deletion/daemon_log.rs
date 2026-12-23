@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Taking a deleted subject's name out of the daemon log. Earlier versions
 //! logged the subject of each entity page they rebuilt, so the files on disk
-//! can still name it.
+//! can still name it. At debug level the MCP library logs whole requests and
+//! responses, which hold the name and what was stored about it.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const NEWLINE: u8 = b'\n';
+/// How the target of a line from the MCP library starts.
+const MCP_LIBRARY_TARGET: &str = " rmcp::";
 
-/// Drops every line with a field that holds the name `subject` from the log at
-/// `log_file` and from its rotated files, and returns how many went. Each file
+/// Drops every line with a field that holds the name `subject`, and every line
+/// of the MCP library with the name anywhere in it, from the log at `log_file`
+/// and from its rotated files, and returns how many went. Each file
 /// is rewritten in place, because this process may be appending to it.
 pub fn forget_subject(log_file: &Path, subject: &str) -> io::Result<usize> {
     let Some(name) = NameFields::of(subject) else {
@@ -48,6 +52,8 @@ pub fn forget_subject(log_file: &Path, subject: &str) -> io::Result<usize> {
 struct NameFields {
     quoted: String,
     plain: String,
+    /// The name as [`without_escapes`] leaves it in a line of the MCP library.
+    unescaped: String,
 }
 
 impl NameFields {
@@ -57,17 +63,32 @@ impl NameFields {
         (!name.is_empty()).then(|| Self {
             quoted: format!(" subject={name:?}"),
             plain: format!(" entity={name}"),
+            unescaped: without_escapes(format!("{name:?}").trim_matches('"')),
         })
     }
 
     fn are_in(&self, line: &str) -> bool {
         let line = line.trim_end_matches(['\r', '\n']).to_lowercase();
         line.contains(&self.quoted)
+            || mcp_library_text(&line)
+                .is_some_and(|text| without_escapes(text).contains(&self.unescaped))
             || line.match_indices(&self.plain).any(|(at, found)| {
                 let rest = &line[at + found.len()..];
                 rest.is_empty() || rest.starts_with(" mentions=")
             })
     }
+}
+
+/// What the MCP library logged in `line`, `None` for a line of another target.
+fn mcp_library_text(line: &str) -> Option<&str> {
+    let (_, from_target) = line.split_once(MCP_LIBRARY_TARGET)?;
+    from_target.split_once(": ").map(|(_, text)| text)
+}
+
+/// `text` with no backslashes. A payload can hold JSON inside a string, so a
+/// quote in a name is escaped once per level, and this makes them all alike.
+fn without_escapes(text: &str) -> String {
+    text.replace('\\', "")
 }
 
 /// The live log and its rotated files, `liamd.log.1` and on.
@@ -150,6 +171,52 @@ mod tests {
         // Assert
         assert_eq!(dropped, 3, "{written}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    }
+
+    #[test]
+    fn requests_and_responses_the_mcp_library_logged_go_when_they_hold_the_name() {
+        // Arrange: tool arguments in Debug form, and a result with JSON inside a string.
+        let (_dir, file) = log_with("");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::sync::Mutex::new(fs::File::create(&file).unwrap()))
+            .with_ansi(false)
+            .compact()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let _span = tracing::info_span!(target: "rmcp::service", "serve_inner").entered();
+            for name in ["Al \"Ace\"", "Bob"] {
+                let request = serde_json::json!({"subject": name, "content": "secret"});
+                let result = serde_json::json!({"text": request.to_string()});
+                tracing::debug!(target: "rmcp::service", id = 1, ?request, "received request");
+                tracing::debug!(target: "rmcp::service", id = 1, ?result, "response message");
+            }
+            tracing::info!(target: "liamd", "al \"ace\" in a line of our own");
+        });
+        let written = fs::read_to_string(&file).unwrap();
+
+        // Act
+        let dropped = forget_subject(&file, "al \"ace\"").unwrap();
+
+        // Assert
+        let kept = fs::read_to_string(&file).unwrap();
+        assert_eq!(dropped, 2, "{written}");
+        assert_eq!(kept.matches("Bob").count(), 2, "{kept}");
+        assert!(kept.contains("a line of our own"), "{kept}");
+    }
+
+    #[test]
+    fn a_subject_named_like_the_mcp_library_keeps_its_lines_about_others() {
+        // Arrange
+        let lines = "DEBUG serve_inner: rmcp::service: received request id=1 request=\"Bob\"\n";
+        let (_dir, file) = log_with(lines);
+
+        // Act
+        let dropped = forget_subject(&file, "service").unwrap();
+
+        // Assert
+        assert_eq!(dropped, 0);
+        assert_eq!(fs::read_to_string(&file).unwrap(), lines);
     }
 
     #[test]

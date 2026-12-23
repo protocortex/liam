@@ -70,7 +70,9 @@ impl LineageRegistry {
         }
         let snapshots = SnapshotLineage::new(snapshot_dir.to_path_buf());
         let snapshots = match state_dir {
-            Some(state_dir) if state_dir.is_dir() => snapshots.with_upgrades_in(state_dir),
+            Some(state_dir) if state_dir.is_dir() => {
+                snapshots.with_upgrades_in(state_dir, database_path)
+            }
             _ => snapshots,
         };
         Ok(registry

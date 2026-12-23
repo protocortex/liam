@@ -26,7 +26,7 @@ use super::*;
 use crate::deletion::job::MILLIS_PER_DAY;
 use crate::deletion::send_ledger::{send_ledger_path_for, SendLedger, SendRow};
 use crate::deletion::test_support::{
-    plant_upgrade_copies, sealed_subjects, upgrade_copies_in, Subjects,
+    plant_upgrade_copies, record_source, sealed_subjects, upgrade_copies_in, Subjects,
 };
 use crate::deletion::StorePaths;
 use crate::log_startup::test_support::{database_in, log_dir_in};
@@ -1070,6 +1070,9 @@ async fn a_start_that_resumes_a_delete_removes_the_store_copies_of_upgrades() {
     let env = Env::new().await;
     let liam_dir = TempDir::new().unwrap();
     plant_upgrade_copies(liam_dir.path());
+    for name in upgrade_copies_in(liam_dir.path()) {
+        record_source(liam_dir.path(), &name, &env.database());
+    }
     env.service().request(alice()).unwrap();
 
     // Act

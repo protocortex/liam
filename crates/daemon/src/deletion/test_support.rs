@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A sealed store with two subjects, for the lineage store tests.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -95,11 +96,20 @@ pub fn plant_upgrade_copies(liam_dir: &Path) {
     }
 }
 
+/// Records in the store copy `name` that it was taken of `database`, as an
+/// upgrade does.
+pub fn record_source(liam_dir: &Path, name: &str, database: &Path) {
+    let record = liam_dir.join(name).join("database-path");
+    std::fs::write(record, database.as_os_str().as_bytes()).unwrap();
+}
+
 /// The names in `liam_dir` that an upgrade made.
 pub fn upgrade_copies_in(liam_dir: &Path) -> Vec<String> {
-    std::fs::read_dir(liam_dir)
+    let mut names: Vec<String> = std::fs::read_dir(liam_dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with("upgrade-"))
-        .collect()
+        .collect();
+    names.sort();
+    names
 }

@@ -17,8 +17,15 @@ subject is not a page. It stays, even if it names the deleted subject.
 
 The subject's name goes too. The job file holds it only until the log has been
 scanned. The job then drops each line of the daemon log, and of its rotated files,
-whose `subject` or `entity` field is that name. Earlier versions wrote names only
-in those two fields.
+whose `subject` or `entity` field is that name. Earlier versions of `liamd` wrote
+names only in those two fields.
+
+At `log_filter = "debug"` or lower, the MCP library also logs whole requests and
+responses, with the text of the memories in them. The job drops each of those lines
+that holds the name anywhere, whatever else is in the line. A line that holds text
+about the subject but not its name stays, such as a recall result that does not name
+it. If you ran `liamd` at that level, delete the daemon log and its rotated files
+yourself.
 
 Only `liamd delete` destroys data, and it needs the daemon stopped. The `delete`
 tool is a dry run: it counts what a delete would destroy, store by store, and
@@ -47,9 +54,15 @@ deleted rows:
   rollback needs its snapshot. Start `liamd` once: it finishes the rollback, then
   runs the open delete job.
 - **Upgrade copies.** The `upgrade-snapshot*` and `upgrade-failed*` folders in
-  `~/.liam` go too, wherever your `database_path` is. After a delete you cannot go
-  back to the older version by hand. If `HOME` is not set, `liamd` cannot find
-  these folders and logs a warning. Delete them yourself then.
+  `~/.liam` go too, when they are copies of the database you delete from. After a
+  delete you cannot go back to the older version by hand. A copy names its database
+  in its `database-path` file. Copies made by 0.2.0 or earlier have no such file, so
+  a delete removes them only if your database is the default one,
+  `~/.liam/data/liam.db`. A copy of another database stays. When `liamd` cannot tell
+  whose copy a folder is, it keeps the folder and names it in the log, in the output
+  of the delete and in `liamd delete --status`. Delete it yourself if it is a copy
+  of this database. If `HOME` is not set, `liamd` cannot find these folders and logs
+  a warning. Delete them yourself then.
 
 What to know before you rely on it:
 

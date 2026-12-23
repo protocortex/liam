@@ -4,8 +4,10 @@
 //! manifest and cooldown file that name lineages.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,9 +16,11 @@ use liam_store::{
     Backend, Error, Graph, LineageHits, LineageStore, LineageTarget, PurgeReport, Residual, Result,
 };
 
+use liam_daemon::config::{expand_tilde, DEFAULT_DATABASE_PATH};
 use liam_daemon::consolidation::manifest::RunManifest;
 use liam_daemon::consolidation::tier_history::{self, TierHistory};
 
+use super::job::{job_file_path_for, JobStore};
 use crate::extraction::cache::CacheStore;
 
 const CACHE_STORE: &str = "extraction_cache";
@@ -151,57 +155,127 @@ impl<B: Backend> LineageStore for BloomLineage<B> {
 }
 
 /// What the name of every folder `liam upgrade` keeps a store copy in starts
-/// with: before an upgrade, and after one that failed. Each holds a database copy, a log copy and the key registry of that
-/// moment, whose keys would open rows a delete shredded.
+/// with: before an upgrade, and after one that failed. Each holds a database
+/// copy, a log copy and the key registry of that moment, whose keys would open
+/// rows a delete shredded.
 const UPGRADE_COPY_PREFIXES: [&str; 2] = ["upgrade-snapshot", "upgrade-failed"];
+/// The file in an upgrade's store copy that holds the path of the database it
+/// was taken of, as raw bytes. Copies made by 0.2.0 or earlier have none.
+const DATABASE_RECORD: &str = "database-path";
 
-/// Snapshots of the database: the consolidation runs' and the ones an upgrade
-/// kept. Every one predates a delete, which runs with the daemon stopped, so a
-/// delete zeroes and unlinks them all.
-pub struct SnapshotLineage {
-    dir: PathBuf,
-    /// Where the upgrade folders are looked for, `None` to leave them out.
-    state_dir: Option<PathBuf>,
+/// Whose store an upgrade's copy was taken of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopySource {
+    ThisDatabase,
+    /// Another database, which is still there.
+    AnotherDatabase,
+    Unknown,
 }
 
-impl SnapshotLineage {
-    pub fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            state_dir: None,
-        }
-    }
+/// The store copies upgrades left in `state_dir`, as seen by a delete from
+/// `database`.
+struct UpgradeCopies {
+    state_dir: PathBuf,
+    database: PathBuf,
+}
 
-    /// Also covers the folders an upgrade left in `state_dir`.
-    pub fn with_upgrades_in(mut self, state_dir: &Path) -> Self {
-        self.state_dir = Some(state_dir.to_path_buf());
-        self
-    }
-
-    fn upgrade_dirs(&self) -> io::Result<Vec<PathBuf>> {
-        let Some(state_dir) = &self.state_dir else {
-            return Ok(Vec::new());
-        };
+impl UpgradeCopies {
+    fn taken_of(&self, source: CopySource) -> io::Result<Vec<PathBuf>> {
         let mut dirs = Vec::new();
-        for entry in fs::read_dir(state_dir)? {
+        for entry in fs::read_dir(&self.state_dir)? {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let is_copy = UPGRADE_COPY_PREFIXES
                 .iter()
                 .any(|prefix| name.starts_with(prefix));
-            if is_copy && entry.file_type()?.is_dir() {
+            if is_copy && entry.file_type()?.is_dir() && self.source_of(&entry.path())? == source {
                 dirs.push(entry.path());
             }
         }
+        dirs.sort();
         Ok(dirs)
+    }
+
+    fn source_of(&self, copy: &Path) -> io::Result<CopySource> {
+        let recorded = match fs::read(copy.join(DATABASE_RECORD)) {
+            Ok(bytes) => PathBuf::from(OsString::from_vec(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(if self.is_default_database() {
+                    CopySource::ThisDatabase
+                } else {
+                    CopySource::Unknown
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(if same_file(&recorded, &self.database) {
+            CopySource::ThisDatabase
+        } else if recorded.is_absolute() && recorded.exists() {
+            CopySource::AnotherDatabase
+        } else {
+            // The database may have been moved here since the copy was made.
+            CopySource::Unknown
+        })
+    }
+
+    fn is_default_database(&self) -> bool {
+        self.state_dir.parent().is_some_and(|home| {
+            let default = expand_tilde(DEFAULT_DATABASE_PATH, &home.to_string_lossy());
+            same_file(Path::new(&default), &self.database)
+        })
+    }
+}
+
+/// Whether both paths lead to one file, however each is spelled.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn kept_copy_notice(copy: &Path) -> String {
+    format!(
+        "{} may hold a copy of the deleted data and was kept, because it is not known which \
+         database it was taken of; if it was this one, delete the folder yourself",
+        copy.display()
+    )
+}
+
+/// Snapshots of the database: the consolidation runs' and the ones an upgrade
+/// kept. Every one predates a delete, which runs with the daemon stopped, so a
+/// delete zeroes and unlinks them all.
+pub struct SnapshotLineage {
+    dir: PathBuf,
+    /// `None` to leave out the copies upgrades made.
+    upgrades: Option<UpgradeCopies>,
+}
+
+impl SnapshotLineage {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            upgrades: None,
+        }
+    }
+
+    /// Also covers the copies of `database` an upgrade left in `state_dir`.
+    pub fn with_upgrades_in(mut self, state_dir: &Path, database: &Path) -> Self {
+        self.upgrades = Some(UpgradeCopies {
+            state_dir: state_dir.to_path_buf(),
+            database: database.to_path_buf(),
+        });
+        self
+    }
+
+    fn upgrade_dirs(&self, source: CopySource) -> Result<Vec<PathBuf>> {
+        self.upgrades
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), |upgrades| upgrades.taken_of(source))
+            .map_err(|error| failed(SNAPSHOT_STORE, error))
     }
 
     fn files(&self) -> Result<Vec<PathBuf>> {
         let mut found = Vec::new();
-        let mut dirs = self
-            .upgrade_dirs()
-            .map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        let mut dirs = self.upgrade_dirs(CopySource::ThisDatabase)?;
         dirs.push(self.dir.clone());
         for dir in dirs {
             collect_files(&dir, &mut found).map_err(|error| failed(SNAPSHOT_STORE, error))?;
@@ -212,11 +286,44 @@ impl SnapshotLineage {
     }
 
     fn relative(&self, file: &Path) -> String {
+        let state_dir = self.upgrades.as_ref().map(|upgrades| &upgrades.state_dir);
         file.strip_prefix(&self.dir)
-            .or_else(|_| file.strip_prefix(self.state_dir.as_deref().unwrap_or(&self.dir)))
+            .or_else(|_| file.strip_prefix(state_dir.unwrap_or(&self.dir)))
             .unwrap_or(file)
             .display()
             .to_string()
+    }
+
+    /// Removes `files` and returns how many went. One that stays is logged.
+    fn remove(&self, files: &[PathBuf]) -> usize {
+        let mut removed = 0;
+        for file in files {
+            match zero_and_unlink(file) {
+                Ok(()) => removed += 1,
+                Err(error) => tracing::warn!(
+                    file = %self.relative(file),
+                    %error,
+                    "a snapshot could not be removed, verify will report it"
+                ),
+            }
+        }
+        removed
+    }
+
+    /// Says in the log and in job `job_id`, which the command prints, which
+    /// copies stay because nothing tells whose they are.
+    fn report_kept_copies(&self, job_id: &str) -> Result<()> {
+        let kept = self.upgrade_dirs(CopySource::Unknown)?;
+        let (Some(upgrades), false) = (&self.upgrades, kept.is_empty()) else {
+            return Ok(());
+        };
+        let notices: Vec<String> = kept.iter().map(|copy| kept_copy_notice(copy)).collect();
+        for notice in &notices {
+            tracing::warn!("{notice}");
+        }
+        JobStore::new(job_file_path_for(&upgrades.database))
+            .add_notices(job_id, &notices)
+            .map_err(|error| failed(SNAPSHOT_STORE, error))
     }
 }
 
@@ -278,26 +385,31 @@ impl LineageStore for SnapshotLineage {
         Ok(hits(SNAPSHOT_FILE, self.files()?.len()))
     }
 
-    async fn purge(&self, _target: &LineageTarget) -> Result<PurgeReport> {
-        let mut removed = 0;
-        for file in self.files()? {
-            match zero_and_unlink(&file) {
-                Ok(()) => removed += 1,
-                Err(error) => tracing::warn!(
-                    file = %self.relative(&file),
-                    %error,
-                    "a snapshot could not be removed, verify will report it"
-                ),
+    async fn purge(&self, target: &LineageTarget) -> Result<PurgeReport> {
+        self.report_kept_copies(&target.job_id)?;
+        let copies = self.upgrade_dirs(CopySource::ThisDatabase)?;
+        // A copy's record goes last: without it, a purge that stopped halfway
+        // could not tell that the rest of the copy is this database's.
+        let (records, files): (Vec<_>, Vec<_>) = self.files()?.into_iter().partition(|file| {
+            copies
+                .iter()
+                .any(|copy| *file == copy.join(DATABASE_RECORD))
+        });
+        let mut removed = self.remove(&files);
+        remove_empty_dirs(&self.dir);
+        for copy in &copies {
+            remove_empty_dirs(copy);
+        }
+        for record in records {
+            let copy = record.parent().unwrap_or(&record);
+            let left = fs::read_dir(copy).map_err(|error| failed(SNAPSHOT_STORE, error))?;
+            if left.count() == 1 {
+                removed += self.remove(std::slice::from_ref(&record));
             }
         }
-        remove_empty_dirs(&self.dir);
-        for dir in self
-            .upgrade_dirs()
-            .map_err(|error| failed(SNAPSHOT_STORE, error))?
-        {
-            remove_empty_dirs(&dir);
+        for copy in &copies {
             // Fails while the directory still holds a file, which is the point.
-            let _ = fs::remove_dir(&dir);
+            let _ = fs::remove_dir(copy);
         }
         Ok(PurgeReport { removed })
     }
@@ -414,6 +526,7 @@ impl LineageStore for StateFileLineage {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
 
     use liam_daemon::consolidation::manifest::RunManifest;
@@ -528,17 +641,19 @@ mod tests {
     async fn the_store_copies_an_upgrade_left_go_whole_and_nothing_beside_them_does() {
         // Arrange
         let state = TempDir::new().unwrap();
+        let database = state.path().join("liam.db");
         let kept = state.path().join("upgrade-snapshot-kept-1");
         let current = state.path().join("upgrade-snapshot");
         for dir in [&kept, &current] {
             fs::create_dir_all(dir.join("log")).unwrap();
             fs::write(dir.join("snapshot.db"), b"text").unwrap();
             fs::write(dir.join("log/keys.registry"), b"keys").unwrap();
+            fs::write(dir.join(DATABASE_RECORD), database.as_os_str().as_bytes()).unwrap();
         }
-        fs::write(state.path().join("liam.db"), b"live").unwrap();
+        fs::write(&database, b"live").unwrap();
         let none = SnapshotLineage::new(state.path().join("snapshots"));
-        let store =
-            SnapshotLineage::new(state.path().join("snapshots")).with_upgrades_in(state.path());
+        let store = SnapshotLineage::new(state.path().join("snapshots"))
+            .with_upgrades_in(state.path(), &database);
 
         // Act
         let without = none.find(&target(&[], &[])).await.unwrap();
@@ -546,10 +661,32 @@ mod tests {
         let report = store.purge(&target(&[], &[])).await.unwrap();
 
         // Assert
-        assert_eq!((without.total(), found.total(), report.removed), (0, 4, 4));
+        assert_eq!((without.total(), found.total(), report.removed), (0, 6, 6));
         assert!(!kept.exists() && !current.exists());
         assert!(state.path().join("liam.db").exists());
         assert!(store.verify(&target(&[], &[])).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_could_not_be_removed_whole_keeps_its_record_and_is_still_reported() {
+        // Arrange
+        let state = TempDir::new().unwrap();
+        let database = state.path().join("liam.db");
+        let copy = state.path().join("upgrade-snapshot");
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join(DATABASE_RECORD), database.as_os_str().as_bytes()).unwrap();
+        let locked = copy.join("snapshot.db");
+        fs::write(&locked, b"text").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let store = SnapshotLineage::new(state.path().join("snapshots"))
+            .with_upgrades_in(state.path(), &database);
+
+        // Act
+        let report = store.purge(&target(&[], &[])).await.unwrap();
+
+        // Assert
+        assert_eq!(report.removed, 0);
+        assert_eq!(store.verify(&target(&[], &[])).await.unwrap().len(), 2);
     }
 
     #[tokio::test]
