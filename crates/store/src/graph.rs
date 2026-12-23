@@ -1325,17 +1325,10 @@ impl<B: Backend> Graph<B> {
         as_of: Millis,
         include_inferred: bool,
     ) -> Result<Vec<NodeId>> {
-        let (dst_ok, src_ok) = (
-            not_inferred("dst", include_inferred),
-            not_inferred("src", include_inferred),
-        );
         let rows = self
             .backend
             .query(
-                &format!(
-                    "SELECT dst FROM edges WHERE src = ?1 AND tx_from <= ?2 AND tx_to > ?2{dst_ok}
-                     UNION SELECT src FROM edges WHERE dst = ?1 AND tx_from <= ?2 AND tx_to > ?2{src_ok}"
-                ),
+                &neighbors_sql(include_inferred),
                 &[seed.as_str().into(), as_of.into()],
             )
             .await?;
@@ -1356,23 +1349,10 @@ impl<B: Backend> Graph<B> {
         as_of: Millis,
         include_inferred: bool,
     ) -> Result<HashSet<NodeId>> {
-        let (dst_ok, src_ok) = (
-            not_inferred("dst", include_inferred),
-            not_inferred("src", include_inferred),
-        );
         let mut visited: HashSet<NodeId> = seeds.iter().cloned().collect();
         let mut frontier: Vec<NodeId> = seeds.to_vec();
         while !frontier.is_empty() {
-            let placeholders = (1..=frontier.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let type_idx = frontier.len() + 1;
-            let as_of_idx = frontier.len() + 2;
-            let sql = format!(
-                "SELECT dst FROM edges WHERE src IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}{dst_ok}
-                 UNION SELECT src FROM edges WHERE dst IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}{src_ok}"
-            );
+            let sql = same_as_sql(frontier.len(), include_inferred);
             let mut params: Vec<Value> = frontier.iter().map(|id| id.as_str().into()).collect();
             params.push(crate::types::relation::SAME_AS.into());
             params.push(as_of.into());
@@ -2487,15 +2467,42 @@ struct Filter<'a> {
     include_inferred: bool,
 }
 
+/// The nodes one live edge away from `?1` at `?2`, in either direction.
+fn neighbors_sql(include_inferred: bool) -> String {
+    let dst_ok = not_inferred("edges.dst", include_inferred);
+    let src_ok = not_inferred("edges.src", include_inferred);
+    format!(
+        "SELECT dst FROM edges WHERE src = ?1 AND tx_from <= ?2 AND tx_to > ?2{dst_ok}
+         UNION SELECT src FROM edges WHERE dst = ?1 AND tx_from <= ?2 AND tx_to > ?2{src_ok}"
+    )
+}
+
+/// One step of the `same_as` walk from `frontier_len` ids, then the edge type and the instant.
+fn same_as_sql(frontier_len: usize, include_inferred: bool) -> String {
+    let dst_ok = not_inferred("edges.dst", include_inferred);
+    let src_ok = not_inferred("edges.src", include_inferred);
+    let placeholders = (1..=frontier_len)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let type_idx = frontier_len + 1;
+    let as_of_idx = frontier_len + 2;
+    format!(
+        "SELECT dst FROM edges WHERE src IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}{dst_ok}
+         UNION SELECT src FROM edges WHERE dst IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}{src_ok}"
+    )
+}
+
 /// A predicate that leaves out an inferred node named by `column`, an edge end,
-/// or nothing when inferred nodes are wanted. The derivation is a store
-/// constant, so it is written into the statement rather than bound.
+/// or nothing when inferred nodes are wanted. `column` names its table, since
+/// the subquery reads another. The lookup is by id: `NOT IN` over the inferred
+/// rows scans all of `nodes` on every call.
 fn not_inferred(column: &str, include_inferred: bool) -> String {
     if include_inferred {
         return String::new();
     }
     format!(
-        " AND {column} NOT IN (SELECT id FROM nodes WHERE derivation = '{}')",
+        " AND NOT EXISTS (SELECT 1 FROM nodes WHERE nodes.id = {column} AND nodes.derivation = '{}')",
         Derivation::Inferred.as_str()
     )
 }

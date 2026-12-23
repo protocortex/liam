@@ -16,7 +16,8 @@ on:
   # branch ruleset requires these checks and a merge queue needs them on every
   # merge group: a workflow skipped by `paths-ignore` never reports, which
   # would block a docs PR forever. A job skipped by `if:` reports as skipped,
-  # which a required check accepts.
+  # which a required check accepts. The `test` job is the exception and runs on every
+  # pull request and merge group, because some of its tests read the docs.
   #
   # Deliberately NOT treated as docs: Cargo.toml, Cargo.lock, deny.toml,
   # rust-toolchain and anything under .github/workflows. Those change what
@@ -68,11 +69,11 @@ env:
 # 12s), with a 5 minute floor and extra room for a cold cache. They make a hung
 # runner fail fast instead of holding the job for GitHub's 360 minute default.
 jobs:
-  # Decides whether the build jobs run. Push to main is already path filtered,
-  # so it always builds. A pull request or merge group builds unless every
-  # changed file is docs: `*.md` anywhere, `docs/`, LICENSE, or issue templates.
-  # This job is a required check too: if it fails, every build job skips, and
-  # only its own failure keeps the merge blocked.
+  # Decides whether the build jobs other than `test` run. Push to main is
+  # already path filtered, so it always builds. A pull request or merge group
+  # builds unless every changed file is docs: `*.md` anywhere, `docs/`, LICENSE, or issue templates.
+  # This job is a required check too: if it fails, every job that needs it
+  # skips, and only its own failure keeps the merge blocked.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -121,17 +122,17 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The build without the `onnx` feature, which links no model runtime.
       - name: Clippy without the onnx feature
-        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
 
   # Linux only. The macOS half of this matrix moved into the `macos` job below,
   # so the workspace compiles once per platform instead of three times on the
   # expensive one.
+  # Runs for docs-only changes too: some workspace tests check the docs.
   test:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # Raised from 20 for the second build, which compiles the workspace again
     # without the `onnx` feature.
@@ -145,9 +146,9 @@ jobs:
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Test without the onnx feature
-        run: cargo test --workspace --no-default-features
+        run: cargo test --locked --workspace --no-default-features
       # The model-free build must not link the model runtime or the hub client,
       # even through a dependency that stops being optional by accident.
       - name: Model runtime stays out of the build without the onnx feature
@@ -234,7 +235,7 @@ jobs:
       - name: Coverage
         run: |
           set -euo pipefail
-          cargo llvm-cov --workspace --summary-only | tee coverage.txt
+          cargo llvm-cov --locked --workspace --summary-only | tee coverage.txt
           {
             echo '## Coverage'
             echo '```'
@@ -259,8 +260,8 @@ jobs:
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       # The tests that need model weights are #[ignore]d, so this downloads
       # nothing.
       - name: Build
-        run: cargo build -p liam-daemon
+        run: cargo build --locked -p liam-daemon

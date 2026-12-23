@@ -137,7 +137,7 @@ jobs:
 
           # One test at a time: on a cold cache, parallel tests race to download
           # the weights, and the loser fails on the download lock.
-          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
             models::tests::arctic_ranks_the_relevant_document_first \
             retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
             retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
@@ -146,7 +146,7 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee lib.log
           ci/check-count.sh linux_x86_64 arctic_lib lib.log
 
-          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --bin liamd -- --ignored --exact \
             recall_bench::tests::real_models_report_recall_latency_and_ndcg \
             tool_eval::real_tier::semantic_paraphrase_recovers_the_remembered_fact \
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
@@ -178,7 +178,7 @@ jobs:
         run: |
           set -euo pipefail
           for run in 1 2 3; do
-            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
               retrieval_eval::rss_eval::rss_at_2k \
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh linux_x86_64 2000 "rss-2k-$run.log"
@@ -190,7 +190,7 @@ jobs:
         run: |
           set -euo pipefail
           for run in 1 2 3; do
-            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
               retrieval_eval::rss_eval::rss_at_100k \
               --nocapture 2>&1 | tee "rss-100k-$run.log"
             ci/check-rss.sh linux_x86_64 100000 "rss-100k-$run.log"
@@ -208,7 +208,7 @@ jobs:
 
           # Replays a log of 1k, 10k and 100k nodes. The three tests run one at
           # a time so they do not compete for the disk.
-          cargo test --release -p liam-store --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-store --lib -- --ignored --exact \
             graph::tests::rebuild_time::rebuild_time_1k \
             graph::tests::rebuild_time::rebuild_time_10k \
             graph::tests::rebuild_time::rebuild_time_100k \
@@ -276,7 +276,7 @@ jobs:
           export LIAM_RECALL_BENCH_CACHE_DIR="$LIAM_MODEL_CACHE"
 
           # One test at a time, as in the Linux arctic job.
-          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
             models::tests::arctic_ranks_the_relevant_document_first \
             retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
             retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
@@ -285,7 +285,7 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee lib.log
           ci/check-count.sh macos_arm64 arctic_lib lib.log
 
-          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --bin liamd -- --ignored --exact \
             recall_bench::tests::real_models_report_recall_latency_and_ndcg \
             tool_eval::real_tier::semantic_paraphrase_recovers_the_remembered_fact \
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
@@ -317,7 +317,7 @@ jobs:
         run: |
           set -euo pipefail
           for run in 1 2 3; do
-            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
               retrieval_eval::rss_eval::rss_at_2k \
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh macos_arm64 2000 "rss-2k-$run.log"
@@ -329,7 +329,7 @@ jobs:
         run: |
           set -euo pipefail
           for run in 1 2 3; do
-            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
               retrieval_eval::rss_eval::rss_at_100k \
               --nocapture 2>&1 | tee "rss-100k-$run.log"
             ci/check-rss.sh macos_arm64 100000 "rss-100k-$run.log"
@@ -347,7 +347,7 @@ jobs:
 
           # Replays a log of 1k, 10k and 100k nodes. The three tests run one at
           # a time so they do not compete for the disk.
-          cargo test --release -p liam-store --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-store --lib -- --ignored --exact \
             graph::tests::rebuild_time::rebuild_time_1k \
             graph::tests::rebuild_time::rebuild_time_10k \
             graph::tests::rebuild_time::rebuild_time_100k \
@@ -415,7 +415,7 @@ jobs:
           export LIAM_RECALL_BENCH_CACHE_DIR="$LIAM_MODEL_CACHE"
 
           # One test at a time, as in the x86_64 arctic job.
-          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
             models::tests::arctic_ranks_the_relevant_document_first \
             retrieval_eval::multilingual::tests::the_embedder_meets_the_multilingual_baseline \
             retrieval_eval::crosslingual_baseline::tests::cross_language_recall_meets_the_baseline \
@@ -424,7 +424,7 @@ jobs:
             --nocapture --test-threads=1 2>&1 | tee lib.log
           ci/check-count.sh linux_arm64 arctic_lib lib.log
 
-          cargo test --release -p liam-daemon --bin liamd -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --bin liamd -- --ignored --exact \
             recall_bench::tests::real_models_report_recall_latency_and_ndcg \
             tool_eval::real_tier::semantic_paraphrase_recovers_the_remembered_fact \
             tool_eval::embedder_ranking_regression::recall_dog_k1 \
@@ -456,7 +456,7 @@ jobs:
         run: |
           set -euo pipefail
           for run in 1 2 3; do
-            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
               retrieval_eval::rss_eval::rss_at_2k \
               --nocapture 2>&1 | tee "rss-2k-$run.log"
             ci/check-rss.sh linux_arm64 2000 "rss-2k-$run.log"
@@ -468,7 +468,7 @@ jobs:
         run: |
           set -euo pipefail
           for run in 1 2 3; do
-            cargo test --release -p liam-daemon --lib -- --ignored --exact \
+            cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
               retrieval_eval::rss_eval::rss_at_100k \
               --nocapture 2>&1 | tee "rss-100k-$run.log"
             ci/check-rss.sh linux_arm64 100000 "rss-100k-$run.log"
@@ -486,7 +486,7 @@ jobs:
 
           # Replays a log of 1k, 10k and 100k nodes. The three tests run one at
           # a time so they do not compete for the disk.
-          cargo test --release -p liam-store --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-store --lib -- --ignored --exact \
             graph::tests::rebuild_time::rebuild_time_1k \
             graph::tests::rebuild_time::rebuild_time_10k \
             graph::tests::rebuild_time::rebuild_time_100k \
@@ -519,7 +519,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test --release -p liam-daemon --lib -- --ignored --exact \
+          cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
             retrieval_eval::scale_probe::scale_probe \
             --nocapture 2>&1 | tee probe.log
           grep -q ' 1 passed' probe.log
@@ -542,7 +542,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p liam-log --lib -- --ignored --exact \
+          cargo test --locked -p liam-log --lib -- --ignored --exact \
             crypto::security_tool::tests::the_real_security_tool_stores_and_removes_an_item \
             --nocapture 2>&1 | tee keychain.log
           grep -q ' 1 passed' keychain.log
@@ -550,7 +550,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo test -p liam-daemon --test lifecycle_system -- --ignored --exact \
+          cargo test --locked -p liam-daemon --test lifecycle_system -- --ignored --exact \
             setup_then_uninstall_and_purge_leave_no_job_no_key_and_no_liam_folder \
             --nocapture 2>&1 | tee lifecycle-system.log
           grep -q ' 1 passed' lifecycle-system.log
