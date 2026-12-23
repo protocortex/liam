@@ -22,8 +22,8 @@ use crate::envelope::{
 use crate::event::{EventError, LogEvent};
 use crate::wal::frames::FrameReader;
 use crate::wal::{
-    encode_frame, numbered_files, read_segment, record_length, segment_paths, sync_dir, WalError,
-    PARQUET_EXTENSION,
+    encode_frame, numbered_files, read_segment, record_length, segment_paths, sync_dir,
+    write_atomically, OsFileOps, WalError, PARQUET_EXTENSION,
 };
 
 /// The file that names the partition whose plaintext may already be gone.
@@ -48,6 +48,21 @@ pub enum MigrateError {
     Open(#[from] OpenError),
     #[error("the sealed copy of partition {sequence} does not match the original: {detail}")]
     Verify { sequence: u64, detail: String },
+    #[error(
+        "partition {sequence} holds {wal_events} events in its WAL but {parquet_events} in its \
+         Parquet file, so nothing of it was replaced; move the damaged WAL file aside and run again"
+    )]
+    WalShorterThanParquet {
+        sequence: u64,
+        wal_events: usize,
+        parquet_events: usize,
+    },
+    #[error("partition {sequence} cannot be read from {}: {source}", path.display())]
+    ParquetUnreadable {
+        sequence: u64,
+        path: PathBuf,
+        source: CompactError,
+    },
     #[error("the migration state file {} does not name a partition", path.display())]
     StateCorrupt { path: PathBuf },
 }
@@ -229,16 +244,36 @@ fn partitions(dir: &Path) -> Result<Vec<Partition>, MigrateError> {
     Ok(by_sequence.into_values().collect())
 }
 
-/// The WAL wins while it exists, as it does for the reader.
+/// The WAL wins while it exists, as it does for the reader. One that holds
+/// fewer events than its Parquet twin is refused, since the rewrite would
+/// replace the twin with the shorter copy. A twin that does not decode is
+/// ignored when the WAL was read.
 fn read_events(partition: &Partition) -> Result<Vec<LogEvent>, MigrateError> {
-    if let Some(wal) = &partition.wal {
-        if let Some(events) = read_segment(wal, false)? {
-            return Ok(events);
+    let sequence = partition.sequence;
+    let wal = match &partition.wal {
+        Some(wal) => read_segment(wal, false)?,
+        None => None,
+    };
+    let parquet = match &partition.parquet {
+        Some(path) => match decode_twin(path, sequence) {
+            Ok(events) => Some(events),
+            Err(error @ MigrateError::ParquetUnreadable { .. }) if wal.is_some() => {
+                tracing::warn!(%error, "ignoring the Parquet file and reading the WAL");
+                None
+            }
+            Err(error) => return Err(error),
+        },
+        None => None,
+    };
+    match (wal, parquet) {
+        (Some(wal), Some(parquet)) if wal.len() < parquet.len() => {
+            Err(MigrateError::WalShorterThanParquet {
+                sequence,
+                wal_events: wal.len(),
+                parquet_events: parquet.len(),
+            })
         }
-    }
-    match &partition.parquet {
-        Some(parquet) => Ok(decode_parquet(File::open(parquet)?, partition.sequence)?),
-        None => Ok(Vec::new()),
+        (wal, parquet) => Ok(wal.or(parquet).unwrap_or_default()),
     }
 }
 
@@ -260,11 +295,19 @@ fn any_event(
         }
     }
     match &partition.parquet {
-        Some(parquet) => Ok(decode_parquet(File::open(parquet)?, partition.sequence)?
+        Some(parquet) => Ok(decode_twin(parquet, partition.sequence)?
             .iter()
             .any(matches)),
         None => Ok(false),
     }
+}
+
+fn decode_twin(path: &Path, sequence: u64) -> Result<Vec<LogEvent>, MigrateError> {
+    decode_parquet(File::open(path)?, sequence).map_err(|source| MigrateError::ParquetUnreadable {
+        sequence,
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn temp_of(path: &Path) -> PathBuf {
@@ -296,8 +339,11 @@ fn rewrite(
     sync_dir(dir)?;
     fault.reached(MigrateStep::Written, sequence)?;
     verify(partition, plain, registry)?;
-    write_synced(&dir.join(STATE_FILE), sequence.to_string().as_bytes())?;
-    sync_dir(dir)?;
+    write_atomically(
+        &dir.join(STATE_FILE),
+        sequence.to_string().as_bytes(),
+        &mut OsFileOps,
+    )?;
     fault.reached(MigrateStep::Verified, sequence)?;
     install(dir, partition, Some(fault))
 }

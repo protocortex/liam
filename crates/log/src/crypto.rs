@@ -55,6 +55,18 @@ pub enum CryptoError {
     KeyFileLength { path: PathBuf, found: usize },
     #[error("key registry {} is corrupt: {reason}", path.display())]
     RegistryCorrupt { path: PathBuf, reason: String },
+    #[error(
+        "key registry {} has lost its secret but the log holds sealed records, so no new one is \
+         made; restore the registry and the master key from your `liam key export` copy (see \
+         docs/operations/backup.md)",
+        path.display()
+    )]
+    RegistrySecretLost { path: PathBuf },
+    #[error(
+        "key registry {} has no secret and the log cannot be checked for sealed records: {reason}",
+        path.display()
+    )]
+    RegistryUnchecked { path: PathBuf, reason: String },
     #[error("key group {key_id} is being deleted or is deleted, nothing may be written under it")]
     KeyGroupLocked { key_id: String },
     #[error("key {key_id} is not in the registry")]
@@ -276,5 +288,14 @@ mod tests {
 
         // Assert
         assert_eq!(mac, expected);
+    }
+
+    #[test]
+    fn the_cipher_wipes_its_expanded_key_when_dropped() {
+        // Arrange
+        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+        // Act and Assert: compiles only with the cipher's zeroize support.
+        wiped_on_drop::<Aes256Gcm>();
     }
 }
