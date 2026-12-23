@@ -104,6 +104,9 @@ struct FakeStore {
     fail_restore: bool,
     /// Writes the snapshot as a file, which a later folder removal cannot delete.
     snapshot_as_file: bool,
+    fail_snapshot: bool,
+    /// Panics inside the restore, as a run killed there would end.
+    die_in_restore: bool,
 }
 
 impl Store for FakeStore {
@@ -112,6 +115,7 @@ impl Store for FakeStore {
     }
     fn snapshot(&self, dir: &Path) -> anyhow::Result<()> {
         note(&self.events, "snapshot");
+        anyhow::ensure!(!self.fail_snapshot, "snapshot boom");
         if self.snapshot_as_file {
             std::fs::write(dir, b"not a folder")?;
             return Ok(());
@@ -124,6 +128,7 @@ impl Store for FakeStore {
         anyhow::ensure!(!self.fail_restore, "restore boom");
         anyhow::ensure!(dir.join("meta.json").is_file(), "no snapshot to restore");
         note(&self.events, "restore");
+        assert!(!self.die_in_restore, "killed during the restore");
         Ok(())
     }
 }
@@ -148,6 +153,10 @@ struct FakeReadiness {
     /// follows a rollback.
     fail_always: bool,
     waits: AtomicUsize,
+    /// Panics once the daemon answers, as a run killed there would end.
+    die_after_ready: bool,
+    /// Created once the daemon answers, so that the receipt cannot be written.
+    block_receipt: Option<PathBuf>,
 }
 
 impl Readiness for FakeReadiness {
@@ -155,6 +164,10 @@ impl Readiness for FakeReadiness {
         let first = self.waits.fetch_add(1, Ordering::SeqCst) == 0;
         note(&self.events, "ready");
         anyhow::ensure!(!(self.fail && (first || self.fail_always)), "ready boom");
+        if let Some(path) = &self.block_receipt {
+            std::fs::create_dir_all(path)?;
+        }
+        assert!(!self.die_after_ready, "killed after the daemon answered");
         Ok(())
     }
 }
@@ -202,6 +215,10 @@ struct World {
     snapshot_as_file: bool,
     fail_ready: bool,
     fail_ready_always: bool,
+    fail_snapshot: bool,
+    die_in_restore: bool,
+    die_after_ready: bool,
+    block_receipt: bool,
     out: Mutex<Vec<u8>>,
 }
 
@@ -224,6 +241,10 @@ impl World {
             snapshot_as_file: false,
             fail_ready: false,
             fail_ready_always: false,
+            fail_snapshot: false,
+            die_in_restore: false,
+            die_after_ready: false,
+            block_receipt: false,
             out: Mutex::new(Vec::new()),
         };
         std::fs::write(world.bin.path().join("liam"), b"old liam").unwrap();
@@ -251,6 +272,29 @@ impl World {
             .version
     }
 
+    fn receipt_temp(&self) -> PathBuf {
+        receipt::receipt_path(self.home.path()).with_file_name(receipt::RECEIPT_TEMP_FILE)
+    }
+
+    /// Runs an upgrade that a fake kills with a panic.
+    fn run_killed(&self) {
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(true)));
+        assert!(killed.is_err(), "the run was not killed: {killed:?}");
+    }
+
+    /// The snapshots set aside to keep them.
+    fn set_aside(&self) -> Vec<PathBuf> {
+        let prefix = format!("{SNAPSHOT_DIR}-kept-");
+        std::fs::read_dir(self.home.path().join(".liam"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            })
+            .collect()
+    }
+
     fn exe(&self) -> PathBuf {
         self.bin.path().join("liam")
     }
@@ -276,6 +320,8 @@ impl World {
             database: self.home.path().join("data/liam.db"),
             fail_restore: self.fail_restore,
             snapshot_as_file: self.snapshot_as_file,
+            fail_snapshot: self.fail_snapshot,
+            die_in_restore: self.die_in_restore,
         };
         let migrator = FakeMigrator {
             events: self.events.clone(),
@@ -286,6 +332,8 @@ impl World {
             fail: self.fail_ready,
             fail_always: self.fail_ready_always,
             waits: AtomicUsize::new(0),
+            die_after_ready: self.die_after_ready,
+            block_receipt: self.block_receipt.then(|| self.receipt_temp()),
         };
         let locker = FakeLocker(self.events.clone());
         let disk = FakeDisk(self.free_bytes);
@@ -883,4 +931,132 @@ fn an_up_to_date_install_still_pins_the_local_provider_for_an_arctic_store() {
         std::fs::read_to_string(&config_path).unwrap(),
         "[embedder]\nprovider = \"local\"\n"
     );
+}
+
+fn assert_finished_without_a_restore(world: &World) {
+    assert!(!world.events().contains(&"restore".to_owned()));
+    assert_eq!(world.bin_bytes("liam"), "new liam");
+    assert_eq!(world.bin_bytes("liamd"), "new liamd");
+    assert_eq!(world.receipt_version(), "0.2.0");
+    assert!(leftovers(world.bin.path()).unwrap().is_empty());
+    assert!(world.snapshot_dir().join("meta.json").is_file());
+    let printed = world.printed();
+    assert!(
+        printed.contains(&world.snapshot_dir().display().to_string()),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_run_killed_after_the_new_daemon_answered_is_finished_without_a_restore() {
+    // Arrange
+    let mut world = World::new();
+    world.die_after_ready = true;
+    world.run_killed();
+    world.die_after_ready = false;
+    world.version = "0.2.0";
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert_finished_without_a_restore(&world);
+}
+
+#[test]
+fn a_receipt_that_cannot_be_written_leaves_the_new_version_in_place_for_the_next_run() {
+    // Arrange
+    let mut world = World::new();
+    world.block_receipt = true;
+    let error = world.run(true).unwrap_err();
+    assert!(format!("{error:#}").contains("not recorded"), "{error:#}");
+    std::fs::remove_dir(world.receipt_temp()).unwrap();
+    world.block_receipt = false;
+    world.version = "0.2.0";
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert_finished_without_a_restore(&world);
+}
+
+#[test]
+fn the_snapshot_of_a_failed_rollback_survives_the_next_run() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_migrate = true;
+    world.fail_restore = true;
+    world.run(true).unwrap_err();
+    world.fail_migrate = false;
+    world.fail_restore = false;
+    world.latest = "0.1.0";
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    assert!(world.snapshot_dir().join("meta.json").is_file());
+    assert!(!world.events().contains(&"restore".to_owned()));
+}
+
+#[test]
+fn a_later_upgrade_sets_the_snapshot_of_a_failed_restore_aside() {
+    // Arrange
+    let mut world = World::new();
+    world.write_receipt(InstallMethod::Homebrew, "0.1.0");
+    world.fail_migrate = true;
+    world.fail_restore = true;
+    world.run(true).unwrap_err();
+    world.fail_migrate = false;
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    let kept = world.set_aside();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].join("meta.json").is_file());
+}
+
+#[test]
+fn a_snapshot_that_fails_leaves_the_older_one_in_place() {
+    // Arrange
+    let mut world = World::new();
+    world.write_receipt(InstallMethod::Homebrew, "0.1.0");
+    std::fs::create_dir_all(world.snapshot_dir()).unwrap();
+    std::fs::write(world.snapshot_dir().join("meta.json"), b"older").unwrap();
+    world.fail_snapshot = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert!(format!("{error:#}").contains("snapshot boom"), "{error:#}");
+    assert_eq!(
+        std::fs::read(world.snapshot_dir().join("meta.json")).unwrap(),
+        b"older"
+    );
+}
+
+#[test]
+fn a_rollback_killed_during_the_store_restore_is_retried_by_the_next_run() {
+    // Arrange
+    let mut world = World::new();
+    world.fail_migrate = true;
+    world.die_in_restore = true;
+    world.run_killed();
+    world.fail_migrate = false;
+    world.die_in_restore = false;
+    world.latest = "0.1.0";
+    world.events.lock().unwrap().clear();
+
+    // Act
+    world.run(true).unwrap();
+
+    // Assert
+    let events = world.events();
+    assert!(events.contains(&"restore".to_owned()), "{events:?}");
+    assert_eq!(world.bin_bytes("liam"), "old liam");
+    assert!(!world.snapshot_dir().exists());
 }

@@ -22,8 +22,14 @@ What happens depends on how you installed liam.
 
 If a step after the swap fails, `liam upgrade` stops the job, puts the old
 binaries and the snapshot back, starts the job and reports the original error.
-If something kills the run part way, the next `liam upgrade` or `liam setup` finishes
-the recovery.
+If something kills the run part way, the next `liam upgrade` or `liam setup` recovers.
+Before the new daemon is started, it puts the old version and the snapshot back. After
+that, it finishes the upgrade and keeps the snapshot, because going back would lose
+what you wrote since, and prints where the snapshot is.
+
+If putting the old version back fails, the snapshot stays in `~/.liam/upgrade-snapshot`.
+No later run restores or deletes it, and a later upgrade moves it to
+`~/.liam/upgrade-snapshot-kept-<time>`. Delete it once you no longer need it.
 
 **Homebrew install.** Homebrew owns the binaries, so update them with:
 

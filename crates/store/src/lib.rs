@@ -26,12 +26,12 @@ pub use clock::{Clock, FixedClock, SystemClock};
 pub use error::{Error, MismatchSource, Result};
 pub use graph::{
     batch_key, child_hash, dequantize, hamming, quantize, recover_interrupted_restore,
-    snapshot_meta, validate_scope, verify_snapshot, BackfillReport, Candidate, CatchUpReport,
-    ContentEmbedder, DeletionRecord, EmbedError, EventLog, FactPage, Graph, IndexedEntry,
-    InputVectors, LineageStore, PoisonHook, QuantIndex, Quantized, QueryTimings, RebuildMode,
-    RebuildReport, RebuildVectors, ReembedReport, ScrubReport, SharedLog, Snapshot, SnapshotLog,
-    SnapshotMeta, TierBytes, BITS_PER_WORD, GRAPH_STORE, MAX_FACTS_PER_BATCH, MAX_SOURCES_PER_FACT,
-    RUN_SOURCE_PREFIX,
+    restore_snapshot_with_its_log, snapshot_meta, validate_scope, verify_snapshot, BackfillReport,
+    Candidate, CatchUpReport, ContentEmbedder, DeletionRecord, EmbedError, EventLog, FactPage,
+    Graph, IndexedEntry, InputVectors, LineageStore, PoisonHook, QuantIndex, Quantized,
+    QueryTimings, RebuildMode, RebuildReport, RebuildVectors, ReembedReport, ScrubReport,
+    SharedLog, Snapshot, SnapshotLog, SnapshotMeta, TierBytes, BITS_PER_WORD, GRAPH_STORE,
+    MAX_FACTS_PER_BATCH, MAX_SOURCES_PER_FACT, RUN_SOURCE_PREFIX,
 };
 pub use ids::{EdgeId, FactId, Millis, NodeId, BEGINNING, FOREVER, HANDLE_LEN};
 pub use types::{

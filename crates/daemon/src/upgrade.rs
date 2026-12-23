@@ -4,6 +4,7 @@
 //! daemon is stopped and started through `ServiceManager`.
 
 pub(crate) mod config_pin;
+mod journal;
 pub mod release;
 pub mod swap;
 mod system;
@@ -11,7 +12,7 @@ mod system;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 
@@ -20,6 +21,7 @@ use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::ServiceManager;
 use crate::setup::{Readiness, SetupLock, READY_TIMEOUT, SOCKET_FILE};
 use config_pin::pin_local_provider;
+use journal::Entry;
 use release::{ReleaseSource, Staged};
 use swap::Leftovers;
 
@@ -30,6 +32,10 @@ pub use system::{
 
 /// Where the pre-upgrade store snapshot lives, under `~/.liam`.
 const SNAPSHOT_DIR: &str = "upgrade-snapshot";
+/// Where a snapshot is written before it is renamed into `SNAPSHOT_DIR`.
+const SNAPSHOT_PARTIAL_DIR: &str = "upgrade-snapshot.partial";
+/// Starts the name of a snapshot set aside so that a newer one cannot replace it.
+const SNAPSHOT_KEPT_PREFIX: &str = "upgrade-snapshot-kept-";
 
 /// Takes the exclusive store lock. The guard releases it when dropped.
 pub trait StoreLocker {
@@ -137,6 +143,11 @@ pub enum Recovery {
     RolledBack,
     /// The upgrade had finished; its leftovers are removed.
     CleanedUp,
+    /// The new daemon may have served, so the upgrade was completed and the
+    /// snapshot kept.
+    Finished,
+    /// A restore failed earlier, so the snapshot is left for the owner.
+    Kept,
 }
 
 /// Upgrades liam. Holds the setup lock for the whole run.
@@ -155,9 +166,9 @@ pub fn upgrade(env: &UpgradeEnv<'_>, options: UpgradeOptions) -> anyhow::Result<
     }
 }
 
-/// Finds what a killed upgrade left behind. Rolls back when the new binaries
-/// never reached ready, otherwise removes the leftovers. The caller holds the
-/// setup lock.
+/// Finds what a killed upgrade left behind. Rolls back only while the new
+/// daemon cannot have served, never drops a snapshot that a restore still
+/// needs, and otherwise removes the leftovers. The caller holds the setup lock.
 pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recovery> {
     let Some(receipt) = receipt::read(env.home)?
         .receipt
@@ -175,10 +186,24 @@ pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recov
     if found.is_empty() && !snapshot.exists() {
         return Ok(Recovery::Nothing);
     }
-    // The receipt is written last, after ready, so it still naming another
-    // version than the running binary means the new binaries never got there.
-    if found.prev && receipt.version != env.version {
-        tracing::warn!("recovery: the new binaries never reached ready, rolling back");
+    let interrupted_restore = match journal::read(env.home)? {
+        Some(Entry::Serving(version)) => {
+            finish_upgrade(env, &receipt, version, &found)?;
+            return Ok(Recovery::Finished);
+        }
+        Some(Entry::Held) => {
+            tracing::warn!("recovery: keeping the snapshot of an earlier upgrade");
+            say_snapshot_kept(env);
+            swap::remove_staging(&found.staging)?;
+            return Ok(Recovery::Kept);
+        }
+        Some(Entry::Restoring) => true,
+        None => false,
+    };
+    // With no journal entry the daemon was never started, and the receipt is
+    // written last, so another version there means the swap did not finish.
+    if interrupted_restore || (found.prev && receipt.version != env.version) {
+        tracing::warn!("recovery: the upgrade did not finish, rolling back");
         say(
             env,
             "a previous upgrade did not finish, restoring the old version",
@@ -194,11 +219,62 @@ pub fn recover_interrupted_upgrade(env: &UpgradeEnv<'_>) -> anyhow::Result<Recov
     Ok(Recovery::CleanedUp)
 }
 
+/// Completes an upgrade whose new daemon may already have taken writes. The
+/// snapshot is held, because going back to it would lose them.
+fn finish_upgrade(
+    env: &UpgradeEnv<'_>,
+    receipt: &Receipt,
+    version: String,
+    found: &Leftovers,
+) -> anyhow::Result<()> {
+    tracing::warn!("recovery: the new daemon was started, finishing the upgrade");
+    say(
+        env,
+        "a previous upgrade stopped after the new daemon started, finishing it",
+    );
+    // A loaded job cannot be started again, so it is stopped first.
+    if let Err(error) = env.service.stop().and_then(|()| start_and_wait(env)) {
+        say(
+            env,
+            &format!("the daemon is not ready, run `liam doctor`: {error:#}"),
+        );
+    }
+    tracing::info!("recovery: update the receipt");
+    receipt::write(
+        env.home,
+        &Receipt {
+            version,
+            ..receipt.clone()
+        },
+    )?;
+    journal::write(env.home, &Entry::Held)?;
+    swap::remove_prev(&receipt.bin_dir)?;
+    swap::remove_staging(&found.staging)?;
+    say_snapshot_kept(env);
+    Ok(())
+}
+
+fn say_snapshot_kept(env: &UpgradeEnv<'_>) {
+    let snapshot = snapshot_dir(env.home);
+    if snapshot.exists() {
+        say(
+            env,
+            &format!(
+                "the store snapshot taken before an upgrade is kept in {}; delete it once you \
+                 no longer need it",
+                snapshot.display()
+            ),
+        );
+    }
+}
+
 /// How far a script upgrade got, which decides what a failure undoes.
 #[derive(Default)]
 struct Progress {
     stopped: bool,
     swapped: bool,
+    /// The new daemon answered, so nothing may be undone.
+    served: bool,
 }
 
 fn upgrade_script(
@@ -245,6 +321,10 @@ fn upgrade_script(
                 to: latest,
             })
         }
+        Err(error) if progress.served => Err(error.context(
+            "the new version is running but the upgrade is not recorded; rerun `liam upgrade` \
+             to finish it",
+        )),
         Err(error) => Err(undo(env, &receipt.bin_dir, &staged, &progress, error)),
     }
 }
@@ -274,7 +354,11 @@ fn replace_binaries(
         tracing::info!("upgrade step: migrate the store");
         env.migrator.migrate()?;
     }
+    // Recorded before the start, so that a run killed from here on never
+    // restores over writes the new daemon took.
+    journal::write(env.home, &Entry::Serving(latest.to_owned()))?;
     start_and_wait(env)?;
+    progress.served = true;
     tracing::info!("upgrade step: update the receipt");
     receipt::write(
         env.home,
@@ -346,7 +430,10 @@ fn undo(
 /// Nothing was swapped, so the binaries and store are as they were; the job
 /// only has to come back.
 fn abort_before_swap(env: &UpgradeEnv<'_>, progress: &Progress) -> anyhow::Result<()> {
-    remove_dir_if_present(&snapshot_dir(env.home))?;
+    // A journal entry here belongs to an earlier run that still needs its snapshot.
+    if journal::read(env.home)?.is_none() {
+        remove_dir_if_present(&snapshot_dir(env.home))?;
+    }
     if progress.stopped {
         env.service.start()?;
     }
@@ -354,8 +441,8 @@ fn abort_before_swap(env: &UpgradeEnv<'_>, progress: &Progress) -> anyhow::Resul
 }
 
 /// Stops the job, puts the `.prev` binaries and the snapshot back and starts
-/// the job, waiting until it is ready. Every part is tried even when an earlier one fails; the snapshot is
-/// kept unless all of them worked.
+/// the job, waiting until it is ready. Every part is tried even when an earlier
+/// one fails; the snapshot is held unless all of them worked.
 fn roll_back(env: &UpgradeEnv<'_>, bin_dir: &Path) -> anyhow::Result<()> {
     tracing::info!("rollback: stop, restore the binaries and the store, start");
     let snapshot = snapshot_dir(env.home);
@@ -365,15 +452,21 @@ fn roll_back(env: &UpgradeEnv<'_>, bin_dir: &Path) -> anyhow::Result<()> {
             problems.push(format!("{what}: {error:#}"));
         }
     };
+    attempt(
+        "record the restore",
+        journal::write(env.home, &Entry::Restoring),
+    );
     attempt("stop the job", env.service.stop());
     attempt(
         "restore the binaries",
         swap::restore_prev(bin_dir).map(|_| ()),
     );
     attempt("restore the store", restore_store(env, &snapshot));
+    // Once a daemon is started again, a second restore could lose its writes.
+    attempt("hold the snapshot", journal::write(env.home, &Entry::Held));
     attempt("start the job", start_and_wait(env));
     anyhow::ensure!(problems.is_empty(), "{}", problems.join("; "));
-    remove_dir_if_present(&snapshot)
+    discard_snapshot(env)
 }
 
 fn restore_store(env: &UpgradeEnv<'_>, snapshot: &Path) -> anyhow::Result<()> {
@@ -391,7 +484,7 @@ fn clean_up(env: &UpgradeEnv<'_>, bin_dir: &Path, staged: &Staged) {
     tracing::info!("upgrade step: clean up");
     let results = [
         swap::remove_prev(bin_dir),
-        remove_dir_if_present(&snapshot_dir(env.home)),
+        discard_snapshot(env),
         swap::remove_staging(std::slice::from_ref(&staged.dir)),
     ];
     for problem in results.into_iter().filter_map(Result::err) {
@@ -446,10 +539,16 @@ fn migrate_or_restore(env: &UpgradeEnv<'_>, database: &Path) -> anyhow::Result<(
         env.migrator.migrate()
     };
     let Err(error) = migrated else {
-        return remove_dir_if_present(&snapshot);
+        return discard_snapshot(env);
     };
     tracing::warn!(error = %format!("{error:#}"), "migration failed, restoring the store");
-    let restored = restore_store(env, &snapshot).and_then(|()| remove_dir_if_present(&snapshot));
+    let restored = journal::write(env.home, &Entry::Restoring)
+        .and_then(|()| restore_store(env, &snapshot))
+        .and_then(|()| discard_snapshot(env));
+    let restored = restored.map_err(|problem| match journal::write(env.home, &Entry::Held) {
+        Ok(()) => problem,
+        Err(unrecorded) => problem.context(format!("{unrecorded:#}")),
+    });
     Err(match restored {
         Ok(()) => error.context("the migration failed and the store was restored"),
         Err(problem) => error.context(format!(
@@ -460,12 +559,43 @@ fn migrate_or_restore(env: &UpgradeEnv<'_>, database: &Path) -> anyhow::Result<(
     })
 }
 
-/// Replaces any older snapshot with a fresh one. The caller holds the store lock.
+/// Replaces a disposable older snapshot with a fresh one, and sets aside one
+/// that is still needed. The older one stays until the new one is whole. The
+/// caller holds the store lock.
 fn take_snapshot(env: &UpgradeEnv<'_>) -> anyhow::Result<()> {
     tracing::info!("upgrade step: snapshot the store");
     let snapshot = snapshot_dir(env.home);
+    let partial = env.home.join(LIAM_DIR).join(SNAPSHOT_PARTIAL_DIR);
+    remove_dir_if_present(&partial)?;
+    env.store.snapshot(&partial)?;
+    if journal::read(env.home)?.is_some() {
+        set_snapshot_aside(env, &snapshot)?;
+        journal::clear(env.home)?;
+    }
     remove_dir_if_present(&snapshot)?;
-    env.store.snapshot(&snapshot)
+    std::fs::rename(&partial, &snapshot)
+        .with_context(|| format!("could not move the snapshot to {}", snapshot.display()))
+}
+
+fn set_snapshot_aside(env: &UpgradeEnv<'_>, snapshot: &Path) -> anyhow::Result<()> {
+    if !snapshot.exists() {
+        return Ok(());
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let kept = snapshot.with_file_name(format!("{SNAPSHOT_KEPT_PREFIX}{stamp}"));
+    std::fs::rename(snapshot, &kept)
+        .with_context(|| format!("could not set aside {}", snapshot.display()))?;
+    say(
+        env,
+        &format!("an earlier store snapshot is kept in {}", kept.display()),
+    );
+    Ok(())
+}
+
+/// Removes a snapshot that nothing needs any more, and its journal entry.
+fn discard_snapshot(env: &UpgradeEnv<'_>) -> anyhow::Result<()> {
+    remove_dir_if_present(&snapshot_dir(env.home))?;
+    journal::clear(env.home)
 }
 
 fn snapshot_dir(home: &Path) -> PathBuf {
