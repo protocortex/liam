@@ -76,10 +76,15 @@ pub enum ReaderError {
         "key {key_id} is not in the key registry, so a record cannot be told from a shredded one"
     )]
     KeyMissing { key_id: KeyId },
-    #[error("segments {first_segment} to {last_segment} are archived and their archive is not reachable")]
+    #[error(
+        "segments {first_segment} to {last_segment} are archived and their archive is not \
+         reachable at {}",
+        path.display()
+    )]
     PartitionUnreachable {
         first_segment: u64,
         last_segment: u64,
+        path: PathBuf,
     },
     #[error("sealed record {event_id} could not be opened: {source}")]
     Sealed {
@@ -602,6 +607,7 @@ fn read_archived(sequence: u64, path: &Path) -> Result<Vec<LogEvent>, ReaderErro
             return Err(ReaderError::PartitionUnreachable {
                 first_segment: sequence,
                 last_segment: sequence,
+                path: path.to_path_buf(),
             })
         }
         Err(error) => return Err(error.into()),

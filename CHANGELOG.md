@@ -9,6 +9,28 @@ All notable changes to LIAM are recorded here. The format follows
 ### Changed
 
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+- The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
+- `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
+- An unreachable archived partition error names the path that was looked at.
+- A key registry that has lost its secret while the log holds sealed records is refused, with no new secret made. Restore it from your `liam key export` copy.
+
+### Fixed
+
+- A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.
+- An all-zero key registry, or a final record zeroed partway, is treated as a torn write when no key can be lost by it.
+- `liamd encrypt-log` ignores a Parquet file that does not decode when the partition's WAL was read, and otherwise names the partition and file.
+- An archive configured through `..` outside the data directory is stored as an absolute path.
+- A torn line in `keys.destroyed` no longer merges with the next destroyed key id.
+- `migration.state` is written atomically.
+
+### Security
+
+- Expanded AES-GCM keys are wiped from memory when the cipher is dropped.
+
+### Fixed
+
+- Strict `recall` looks linked memories up by id. It no longer reads the whole `nodes` table once per seed.
+- Rolling back a consolidation run keeps later client writes that built on what the run wrote: they apply to the version the run had replaced, and a link to a node only the run made is left out. A link is also left out, with a warning, when the restored version already has one of its kind with other attributes. One exception: a client's later version of a fact that the run created is still dropped.
 
 ## [0.2.0] - 2026-12-12
 

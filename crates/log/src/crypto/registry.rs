@@ -31,6 +31,8 @@ use super::{
     hmac_sha256, random_array, CryptoError, DataKey, DedupKey, MasterKeyProvider, Wrapped, KEY_LEN,
     NONCE_LEN, TAG_LEN,
 };
+use crate::archive::read_manifest;
+use crate::migrate::holds_sealed_records;
 use crate::wal::sync_dir;
 
 #[cfg(test)]
@@ -301,9 +303,9 @@ impl Inner {
             cache: HashMap::new(),
             hook,
         };
-        if bytes.len() < FILE_HEADER_LEN {
-            // The file is new, or a crash cut its creation short before any
-            // key could exist.
+        if bytes.len() < FILE_HEADER_LEN || all_zero(&bytes) {
+            // The file is new, or a crash cut its creation short.
+            inner.ensure_no_sealed_records(dir)?;
             inner.file.set_len(0)?;
             inner.write_file_header()?;
             inner.add_secret()?;
@@ -317,10 +319,29 @@ impl Inner {
                         inner.corrupt("keys exist but the registry secret record is missing")
                     );
                 }
+                inner.ensure_no_sealed_records(dir)?;
                 inner.add_secret()?;
             }
         }
         Ok(inner)
+    }
+
+    /// A new secret under a sealed log would hide that its keys are lost.
+    /// Archived partitions count as sealed, since only sealed rows are moved.
+    fn ensure_no_sealed_records(&self, dir: &Path) -> Result<(), CryptoError> {
+        let unchecked = |reason: String| CryptoError::RegistryUnchecked {
+            path: self.path.clone(),
+            reason,
+        };
+        let archived = !read_manifest(dir)
+            .map_err(|error| unchecked(error.to_string()))?
+            .is_empty();
+        if archived || holds_sealed_records(dir).map_err(|error| unchecked(error.to_string()))? {
+            return Err(CryptoError::RegistrySecretLost {
+                path: self.path.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn checkpoint(&self, point: Point) -> Result<(), CryptoError> {
@@ -346,8 +367,9 @@ impl Inner {
         Ok(())
     }
 
-    /// Reads every record, rebuilding the index. A final record cut short is a
-    /// torn append and is dropped; any complete record that fails its CRC is
+    /// Reads every record, rebuilding the index. A final record cut short or
+    /// zeroed from some point on, or a tail of nothing but zeros, is a torn
+    /// append and is dropped; any other complete record that fails its CRC is
     /// damage, wherever it sits.
     fn load(&mut self, bytes: &[u8]) -> Result<(), CryptoError> {
         if &bytes[..MAGIC.len()] != MAGIC {
@@ -378,7 +400,9 @@ impl Inner {
 
     fn parse_record(&self, bytes: &[u8], offset: usize) -> Result<Option<Record>, CryptoError> {
         let rest = &bytes[offset..];
-        if rest.len() < RECORD_PREFIX_LEN {
+        // A power loss can keep an append's new length and lose its bytes,
+        // which then read as zeros. No record starts with a zero tag.
+        if rest.len() < RECORD_PREFIX_LEN || all_zero(rest) {
             return Ok(None);
         }
         let tag = rest[0];
@@ -404,7 +428,18 @@ impl Inner {
                 .expect("four bytes"),
         );
         if crc32fast::hash(&rest[..covered]) != stored {
+            if all_zero(&rest[covered..]) {
+                return Ok(None);
+            }
             return Err(self.corrupt(&format!("record at offset {offset} fails its checksum")));
+        }
+        // The CRC skips the slot, so a key append that lost only its slot
+        // passes it. A destroyed key has a zeroed slot too and must be kept.
+        if tag == TAG_KEY && all_zero(&rest[covered + CRC_BYTES..]) {
+            let header: KeyHeader = decode(&rest[RECORD_PREFIX_LEN..covered])?;
+            if !self.listed_in_index(&header.key_id)? {
+                return Ok(None);
+            }
         }
         Ok(Some(Record {
             tag,
@@ -675,8 +710,13 @@ impl Inner {
         let existed = self.index_path.exists();
         let mut index = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.index_path)?;
+        // A torn earlier line must not run into this id and hide it.
+        if !ends_a_line(&index)? {
+            writeln!(index)?;
+        }
         writeln!(index, "{key_id}")?;
         index.sync_all()?;
         if !existed {
@@ -699,6 +739,20 @@ impl Inner {
         self.file.sync_all()?;
         Ok(())
     }
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+/// Whether the next write to `file` starts on a line of its own.
+fn ends_a_line(file: &File) -> io::Result<bool> {
+    let Some(last_at) = file.metadata()?.len().checked_sub(1) else {
+        return Ok(true);
+    };
+    let mut last = [0u8; 1];
+    file.read_exact_at(&mut last, last_at)?;
+    Ok(last == *b"\n")
 }
 
 struct Record {

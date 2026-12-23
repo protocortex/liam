@@ -17,6 +17,7 @@ use crate::wal::WalWriter;
 use crate::LogWriter;
 
 mod manifest_tests;
+mod path_tests;
 
 const AFTER_DAYS: u32 = 5;
 const NOW: i64 = 100 * MILLIS_PER_DAY;
@@ -241,11 +242,15 @@ async fn an_archived_partition_that_went_missing_fails_the_scan_for_exactly_its_
             error,
             Some(ReaderError::PartitionUnreachable {
                 first_segment: 1,
-                last_segment: 1
+                last_segment: 1,
+                ..
             })
         ),
         "{error:?}"
     );
+    let missing = parquet_path(env.archive(), 1).display().to_string();
+    let message = error.unwrap().to_string();
+    assert!(message.contains(&missing), "{message}");
     let reader = SequentialScanReader::local(env.log()).unwrap();
     let (later, error) = drain(reader.scan(Some(at(2, 0)))).await;
     assert!(
