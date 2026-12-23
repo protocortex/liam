@@ -2,21 +2,27 @@
 //! A delete job and the file that keeps it. The job records how far it got, so
 //! a crash at any point resumes where it stopped.
 
+pub mod target;
+
 use std::path::{Path, PathBuf};
 
 use liam_log::wal::{write_atomically, OsFileOps};
 use serde::{Deserialize, Serialize};
 
-use super::target::DeleteTarget;
+use target::DeleteTarget;
 
 /// Appended to the database path to name the job file.
 const JOB_FILE_SUFFIX: &str = ".delete-jobs.json";
 /// Layout version of the file. Any other is refused.
 const FORMAT_VERSION: u32 = 1;
-pub(super) const MILLIS_PER_DAY: i64 = 86_400_000;
+pub const MILLIS_PER_DAY: i64 = 86_400_000;
 /// The share of the deadline window after which a job is reported as late.
 const APPROACHING_PERCENT: i64 = 80;
 const PERCENT: i64 = 100;
+/// Why a cancelled job is `Failed` again. It also marks the job, so a second pass
+/// over the file never takes it for one to run.
+const CANCEL_UNDONE: &str =
+    "it was cancelled, but a rollback restored the event log from before that; cancel it again";
 
 /// Where the job file of the database at `database_path` lives.
 pub fn job_file_path_for(database_path: &Path) -> PathBuf {
@@ -107,6 +113,101 @@ impl DeleteJob {
         }
     }
 
+    /// The job as `liamd` must run it once the log it was asked about went back to
+    /// where it was before the job began.
+    fn restarted(self) -> Self {
+        Self {
+            state: JobState::Requested,
+            event_ids: Vec::new(),
+            node_ids: Vec::new(),
+            key_ids: Vec::new(),
+            destroy_started: false,
+            failure: None,
+            ..self
+        }
+    }
+
+    /// The job with a failed step put back to be tried again.
+    fn retried(self) -> Self {
+        match (self.state, self.failure) {
+            (JobState::Failed, failure) => Self {
+                state: failure.map_or(JobState::Requested, |failure| failure.at),
+                failure: None,
+                ..self
+            },
+            (_, failure) => Self { failure, ..self },
+        }
+    }
+
+    /// The job set to destroy again what it already found. Unlike a new scan, that
+    /// spares data written after the delete, and what is gone already is skipped.
+    fn replayed(self) -> Self {
+        if self.key_ids.is_empty() {
+            return self.retried();
+        }
+        Self {
+            state: JobState::Destroying,
+            failure: None,
+            ..self
+        }
+    }
+
+    /// The job stopped where a cancel can still release the keys it marked.
+    fn cancel_undone(self) -> Self {
+        Self {
+            state: JobState::Failed,
+            failure: Some(Failure {
+                at: JobState::Destroying,
+                reason: CANCEL_UNDONE.to_owned(),
+            }),
+            ..self
+        }
+    }
+
+    /// Whether the job is at the step that marks keys, or failed there.
+    fn may_have_marked_keys(&self) -> bool {
+        let at = match (self.state, &self.failure) {
+            (JobState::Failed, Some(failure)) => failure.at,
+            (state, _) => state,
+        };
+        at == JobState::Destroying
+    }
+
+    fn was_cancelled(&self) -> bool {
+        let undone = |failure: &Failure| failure.reason == CANCEL_UNDONE;
+        self.state == JobState::Cancelled || self.failure.as_ref().is_some_and(undone)
+    }
+
+    fn fate(&self, then: &JobsThen) -> Fate {
+        let earlier = match then {
+            JobsThen::Copied(jobs) => jobs.iter().find(|earlier| earlier.id == self.id),
+            JobsThen::NotCopied { taken_at } if self.requested_at < *taken_at => {
+                return self.fate_without_a_copy();
+            }
+            JobsThen::NotCopied { .. } => None,
+        };
+        match earlier {
+            Some(earlier) if self.was_cancelled() && earlier.may_have_marked_keys() => {
+                Fate::CancelAgain(earlier.clone().cancel_undone())
+            }
+            _ if self.was_cancelled() => Fate::Unchanged,
+            Some(earlier) if earlier == self => Fate::Unchanged,
+            Some(earlier) => Fate::Reopened(earlier.clone().retried()),
+            None => Fate::Reopened(self.clone().restarted()),
+        }
+    }
+
+    /// The fate of a job from before a snapshot that does not say how far it was.
+    fn fate_without_a_copy(&self) -> Fate {
+        if !self.was_cancelled() {
+            Fate::Reopened(self.clone().replayed())
+        } else if self.key_ids.is_empty() {
+            Fate::Unchanged
+        } else {
+            Fate::MaybeLocked
+        }
+    }
+
     /// A job counts against its deadline until it is done or cancelled, a
     /// failed one included.
     pub fn alert(&self, now: i64) -> DeadlineAlert {
@@ -122,6 +223,36 @@ impl DeleteJob {
         }
         DeadlineAlert::None
     }
+}
+
+/// What is known of the jobs at the time a store and log went back to.
+pub enum JobsThen {
+    /// The job file as it was.
+    Copied(Vec<DeleteJob>),
+    /// No copy was kept, so only the time of the request tells the jobs apart.
+    NotCopied {
+        /// Epoch milliseconds.
+        taken_at: i64,
+    },
+}
+
+/// The ids of the jobs that going back to an old log undoes, or may undo.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UndoneJobs {
+    /// Put back to run again.
+    pub reopened: Vec<String>,
+    /// Cancelled jobs whose keys the old log marks, put back as `Failed`.
+    pub cancel_again: Vec<String>,
+    /// Cancelled jobs whose keys the old log may mark, left as they are.
+    pub maybe_locked: Vec<String>,
+}
+
+/// What going back to an old log does to one job.
+enum Fate {
+    Unchanged,
+    Reopened(DeleteJob),
+    CancelAgain(DeleteJob),
+    MaybeLocked,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -179,6 +310,11 @@ impl JobStore {
             Some(saved) => *saved = job.clone(),
             None => jobs.push(job.clone()),
         }
+        self.replace(jobs)
+    }
+
+    /// Writes the file with `jobs` as all it holds.
+    pub fn replace(&self, jobs: Vec<DeleteJob>) -> anyhow::Result<()> {
         let bytes = serde_json::to_vec_pretty(&JobFile {
             version: FORMAT_VERSION,
             jobs,
@@ -189,6 +325,39 @@ impl JobStore {
                 self.path.display()
             )
         })
+    }
+
+    /// The jobs that [`Self::go_back_to`] would move or report. Changes nothing.
+    pub fn undone_since(&self, then: &JobsThen) -> anyhow::Result<UndoneJobs> {
+        Ok(self.gone_back(then)?.1)
+    }
+
+    /// Puts every job back to where it was at `then`, for a store and log that went
+    /// back to that time. Running this again gives the same result.
+    pub fn go_back_to(&self, then: &JobsThen) -> anyhow::Result<()> {
+        let (jobs, _) = self.gone_back(then)?;
+        if jobs == self.load()? {
+            return Ok(());
+        }
+        self.replace(jobs)
+    }
+
+    fn gone_back(&self, then: &JobsThen) -> anyhow::Result<(Vec<DeleteJob>, UndoneJobs)> {
+        let mut jobs = self.load()?;
+        let mut undone = UndoneJobs::default();
+        for job in &mut jobs {
+            let (list, moved) = match job.fate(then) {
+                Fate::Unchanged => continue,
+                Fate::Reopened(moved) => (&mut undone.reopened, Some(moved)),
+                Fate::CancelAgain(moved) => (&mut undone.cancel_again, Some(moved)),
+                Fate::MaybeLocked => (&mut undone.maybe_locked, None),
+            };
+            list.push(job.id.clone());
+            if let Some(moved) = moved {
+                *job = moved;
+            }
+        }
+        Ok((jobs, undone))
     }
 
     /// Adds the `notices` job `id` does not have yet, so a step that runs
@@ -321,6 +490,163 @@ mod tests {
         assert_eq!(jobs, [first.clone(), second]);
         assert_eq!(store.get("job-1").unwrap(), Some(first));
         assert_eq!(store.get("missing").unwrap(), None);
+    }
+
+    #[test]
+    fn going_back_moves_only_the_jobs_that_ran_since_and_is_safe_to_repeat() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::new(dir.path().join("jobs.json"));
+        let named = |id: &str, state| {
+            let mut job = job();
+            job.id = id.into();
+            job.state = state;
+            job.key_ids = vec!["k".into()];
+            job.destroy_started = true;
+            job
+        };
+        let old = named("old", JobState::Done);
+        let mut was_failed = named("was-failed", JobState::Failed);
+        was_failed.failure = Some(Failure {
+            at: JobState::Purging,
+            reason: "locked".into(),
+        });
+        let was_purging = named("was-purging", JobState::Purging);
+        let before = [old.clone(), was_failed, was_purging.clone()];
+        let cancelled = named("cancelled", JobState::Cancelled);
+        store
+            .replace(vec![
+                old.clone(),
+                named("was-failed", JobState::Done),
+                named("was-purging", JobState::Done),
+                named("new", JobState::Done),
+                cancelled.clone(),
+            ])
+            .unwrap();
+
+        // Act
+        let then = JobsThen::Copied(before.to_vec());
+        let undone = store.undone_since(&then).unwrap();
+        store.go_back_to(&then).unwrap();
+        let after = store.load().unwrap();
+        store.go_back_to(&then).unwrap();
+
+        // Assert
+        assert_eq!(undone.reopened, ["was-failed", "was-purging", "new"]);
+        let mut new = job();
+        new.id = "new".into();
+        let expected = [
+            old,
+            named("was-failed", JobState::Purging),
+            was_purging,
+            new,
+            cancelled,
+        ];
+        assert_eq!(after, expected);
+        assert_eq!(store.load().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_cancel_after_the_marks_is_undone_as_a_failed_job_however_often_this_runs() {
+        // Arrange
+        let marked = |id: &str, state, failure| {
+            let mut job = job();
+            job.id = id.into();
+            job.state = state;
+            job.key_ids = vec!["k".into()];
+            job.failure = failure;
+            job
+        };
+        let failure = Failure {
+            at: JobState::Destroying,
+            reason: "disk full".into(),
+        };
+        let before = vec![
+            marked("failed", JobState::Failed, Some(failure)),
+            marked("killed", JobState::Destroying, None),
+            job(),
+        ];
+        let cancelled = before.iter().cloned().map(|job| DeleteJob {
+            state: JobState::Cancelled,
+            ..job
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::new(dir.path().join("jobs.json"));
+        store.replace(cancelled.collect()).unwrap();
+        let then = JobsThen::Copied(before);
+
+        // Act
+        let first = store.undone_since(&then).unwrap();
+        store.go_back_to(&then).unwrap();
+        let second = store.undone_since(&then).unwrap();
+        store.go_back_to(&then).unwrap();
+
+        // Assert
+        assert_eq!(first.cancel_again, ["failed", "killed"]);
+        assert!(first.reopened.is_empty(), "{first:?}");
+        assert_eq!(second, first);
+        let after = store.load().unwrap();
+        for job in &after[..2] {
+            assert_eq!(job.state, JobState::Failed);
+            assert_eq!(job.failure.as_ref().unwrap().at, JobState::Destroying);
+            assert_eq!(job.key_ids, ["k"]);
+        }
+        assert_eq!(after[2].state, JobState::Cancelled);
+    }
+
+    #[test]
+    fn without_a_copy_every_older_job_that_may_be_undone_is_named() {
+        // Arrange
+        let older = |id: &str, state, key_ids: &[&str]| {
+            let mut job = job();
+            job.id = id.into();
+            job.state = state;
+            job.key_ids = key_ids.iter().map(|&key| key.into()).collect();
+            job
+        };
+        let mut newer = older("newer", JobState::Done, &["k"]);
+        newer.requested_at = START + 2;
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::new(dir.path().join("jobs.json"));
+        store
+            .replace(vec![
+                older("done", JobState::Done, &["k"]),
+                older("purging", JobState::Purging, &["k"]),
+                older("requested", JobState::Requested, &[]),
+                older("cancelled-marked", JobState::Cancelled, &["k"]),
+                older("cancelled-unmarked", JobState::Cancelled, &[]),
+                newer,
+            ])
+            .unwrap();
+        let then = JobsThen::NotCopied {
+            taken_at: START + 1,
+        };
+
+        // Act
+        let undone = store.undone_since(&then).unwrap();
+        store.go_back_to(&then).unwrap();
+
+        // Assert
+        assert_eq!(undone.reopened, ["done", "purging", "requested", "newer"]);
+        assert_eq!(undone.maybe_locked, ["cancelled-marked"]);
+        let after = store.load().unwrap();
+        let states: Vec<JobState> = after.iter().map(|job| job.state).collect();
+        assert_eq!(
+            states,
+            [
+                JobState::Destroying,
+                JobState::Destroying,
+                JobState::Requested,
+                JobState::Cancelled,
+                JobState::Cancelled,
+                JobState::Requested,
+            ]
+        );
+        assert_eq!(
+            after[0].key_ids,
+            ["k"],
+            "only what it destroyed may go again"
+        );
     }
 
     #[test]

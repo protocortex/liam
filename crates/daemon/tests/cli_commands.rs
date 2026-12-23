@@ -241,3 +241,36 @@ fn automatic_setup_is_skipped_when_home_is_not_the_users_home() {
     assert!(!dir.path().join("Library/LaunchAgents").exists());
     assert!(!dir.path().join(".liam/setup.lock").exists());
 }
+
+#[test]
+fn doctor_fails_on_an_unresolved_upgrade_until_the_owner_clears_it() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join(".liam");
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(state.join("liam.toml"), MOCK_CONFIG).unwrap();
+    std::fs::write(
+        state.join("upgrade-failed.toml"),
+        "from = \"0.2.0\"\nto = \"0.3.0\"\ncause = \"it hung\"\nending = \"rolled-back\"\n\
+         refused = 0\n",
+    )
+    .unwrap();
+
+    // Act
+    let failed = liam(dir.path(), &["doctor"]);
+    let cleared = liam(dir.path(), &["upgrade", "--clear-failure"]);
+    let after = liam(dir.path(), &["doctor"]);
+
+    // Assert
+    assert_eq!(failed.status.code(), Some(FAILURE_EXIT));
+    let reported = text(&failed.stdout);
+    assert!(
+        reported.starts_with(
+            "FAIL  upgrade: UPGRADE FAILED: the new daemon did not become ready. Rolled back to \
+             0.2.0.\nCause: it hung\n"
+        ),
+        "{reported}"
+    );
+    assert!(cleared.status.success(), "{}", text(&cleared.stderr));
+    assert!(!text(&after.stdout).contains("upgrade"));
+}

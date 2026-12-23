@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::LIAM_DIR;
 
 const RECEIPT_FILE: &str = "install.toml";
-const RECEIPT_TEMP_FILE: &str = "install.toml.tmp";
+pub(crate) const RECEIPT_TEMP_FILE: &str = "install.toml.tmp";
 /// A Homebrew binary resolves to `<prefix>/Cellar/liam/<version>/bin/liam`.
 const HOMEBREW_CELLAR: [&str; 2] = ["Cellar", "liam"];
 
