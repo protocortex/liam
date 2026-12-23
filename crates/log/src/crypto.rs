@@ -277,4 +277,13 @@ mod tests {
         // Assert
         assert_eq!(mac, expected);
     }
+
+    #[test]
+    fn the_cipher_wipes_its_expanded_key_when_dropped() {
+        // Arrange
+        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+
+        // Act and Assert: compiles only with the cipher's zeroize support.
+        wiped_on_drop::<Aes256Gcm>();
+    }
 }
