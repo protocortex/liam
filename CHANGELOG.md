@@ -12,7 +12,9 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
-- `liam upgrade` restores its snapshot only while no daemon can have written since. Once it has started the new daemon it never puts the old database back by itself: a daemon that does not get ready leaves the new version, the `.prev` files and the snapshot in place, and the command says what to do. The next run finishes the upgrade once the daemon is ready. See [Upgrading](docs/operations/upgrading.md#when-an-upgrade-fails-or-is-interrupted).
+- `liam upgrade` rolls back by itself when the new daemon does not become ready, and keeps the memories that daemon wrote. It saves a copy of the store to `~/.liam/upgrade-failed-<time>`, restores the old binaries and database, and the old daemon replays the newer records from the event log. If it does not start on that log, the old log goes back too and the report says that the newer memories are only in the saved copy. Homebrew and unmanaged installs keep the new version. See [Upgrading](docs/operations/upgrading.md#when-the-new-daemon-does-not-become-ready).
+- A failed upgrade exits with an error that starts with `UPGRADE FAILED`. `liam doctor` fails and `liamd` logs an error at start until it is resolved or `liam upgrade --clear-failure` clears it.
+- An upgrade that was only interrupted never puts the old database back over writes of the new daemon. The next run finishes it. See [Upgrading](docs/operations/upgrading.md#when-an-upgrade-is-interrupted).
 - `liamd` refuses to start while an upgrade's restore is half finished. When it starts first after an interrupted upgrade, it records that, so the snapshot is not put back over its writes.
 - An interrupted restore is finished on Homebrew and unmanaged installs too.
 - The snapshot of a restore that failed is no longer deleted or replaced, and each run says why a snapshot is kept. A later upgrade moves it to `~/.liam/upgrade-snapshot-kept-<time>`. The steps to go back by hand are in [Upgrading](docs/operations/upgrading.md#go-back-by-hand).

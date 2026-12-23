@@ -20,10 +20,56 @@ What happens depends on how you installed liam.
 5. migrates the store with the new binary, and pins `provider = "local"` in a config that names no provider when the store was built with arctic, so an upgrade keeps your embedder;
 6. starts the job again and waits until the daemon answers.
 
-### When an upgrade fails or is interrupted
+### When the new daemon does not become ready
 
-`liam upgrade` restores the snapshot only while no daemon can have written to the
-store since it was taken.
+If the daemon does not answer within 30 seconds of its start, `liam upgrade` goes back
+to the old version by itself and keeps the memories that the new daemon wrote:
+
+1. It checks that the snapshot is whole and that both `.prev` binaries are there.
+2. It stops the job and copies the current database, event log and key registry to
+   `~/.liam/upgrade-failed-<time>`.
+3. It restores the database from the snapshot, then the old binaries. The current event
+   log and key registry stay.
+4. It starts the old daemon, which replays the newer records from the event log. It
+   gets 120 seconds to answer.
+5. If the old daemon does not become ready on that log, for example because the new
+   release changed the log format, it copies the log once more and restores the one
+   from before the upgrade too. What the new daemon wrote is then only in the saved copy.
+
+The command exits with an error that starts with `UPGRADE FAILED`. It says how the
+upgrade ended, the cause, what happened to the newer memories, where the saved copy
+is and what to do next:
+
+| The first line ends with | Meaning |
+| --- | --- |
+| `Rolled back to <version>.` | The old version runs, on the event log the new one wrote to. If it refused some records, the report says how many. |
+| `Rolled back to <version>, without the memories written after the upgrade.` | The old version runs on its old log. The newer memories are only in the saved copy. |
+| `Rolled back to <version>, but its daemon did not become ready either.` | Both versions fail, so the cause is probably outside liam, such as a locked keychain or a full disk. The newer memories are only in the saved copy. |
+| `The rollback to <version> did not finish.` | A step failed. Rerun `liam upgrade` to continue. |
+| `liam <version> is still installed.` | Nothing was put back, and the report says why. |
+
+liam keeps the new version when it cannot go back safely: the copy could not be
+written, the snapshot or a `.prev` file is missing or damaged, or Homebrew or another
+tool owns the binaries. Fix the cause, then rerun `liam upgrade` to finish.
+If the release itself cannot start, `liam upgrade` cannot reach a newer one, so rerun
+`install.sh` (with the same `--prefix`, if you gave one):
+
+```sh
+curl -fsSL https://github.com/protocortex/liam/releases/latest/download/install.sh | sh
+```
+
+Until the failure is resolved, `liam doctor` fails its `upgrade` check and prints the
+report, and `liamd` logs an error at every start. A later upgrade that works resolves it,
+unless the saved copy may hold memories that the store does not. To resolve it yourself, run:
+
+```sh
+liam upgrade --clear-failure
+```
+
+That deletes no saved copy. A liam that is too old to know this flag also reports nothing;
+delete `~/.liam/upgrade-failed.toml` there, so that a later version does not report it.
+
+### When an upgrade is interrupted
 
 - **Before the new daemon is started**, for example when the migration fails,
   `liam upgrade` puts the old binaries, the database and the event log back,
@@ -31,17 +77,12 @@ store since it was taken.
   there, the next `liam upgrade` or `liam setup` does it. If a daemon, `liam rebuild`,
   `liam consolidate`, `liamd delete` or `liamd encrypt-log` uses the store first,
   the snapshot is not put back.
-- **From the start of the new daemon on**, nothing goes back by itself. If the
-  daemon does not answer within 30 seconds, the command fails and keeps the new
-  binaries, the `.prev` files and the snapshot. Run `liam doctor`, fix what it
-  names, then rerun `liam upgrade` to finish. Until the daemon is ready, each run
-  fails the same way and removes nothing.
-  If the release itself cannot start, `liam upgrade` cannot reach a newer one, so
-  rerun `install.sh` (with the same `--prefix`, if you gave one):
-
-  ```sh
-  curl -fsSL https://github.com/protocortex/liam/releases/latest/download/install.sh | sh
-  ```
+- **After the new daemon is started**, a killed run is not a failed one. The next
+  `liam upgrade` or `liam setup` starts the daemon and finishes the upgrade, and never
+  restores the snapshot over newer writes. It rolls back, as above, only when the
+  daemon does not become ready then either.
+- **During a rollback**, the next `liam upgrade` or `liam setup` continues at the step
+  that was cut off. The event log is replaced only after a copy of it is whole on disk.
 - **While a restore is half finished**, `liamd` refuses to start and tells you to
   run `liam upgrade`. A snapshot is only put back over the database it was taken
   of. If your config names another one, the command changes nothing and tells you
@@ -67,8 +108,39 @@ After you delete the folder, the next `liam upgrade` forgets about it. Deleting 
 subject does not reach these folders, so delete them yourself if they may hold
 that subject's data.
 
+### The saved copy of a failed upgrade
+
+`~/.liam/upgrade-failed-<time>` holds the store as the new version left it: the
+database, the `event-log` folder with the key registry, and `upgrade-snapshot`, which is
+the store from before the upgrade. If the old event log went back too, a
+`before-old-log-<time>` folder in it holds the log as it was right before that. The log
+is sealed, so the copy is only readable with the same master key.
+
+If the report says that the store lacks memories, only a release that reads the
+newer log can bring them back. This replaces the store, so what you wrote since the
+rollback is lost. Install that release, then:
+
+1. Stop the job, and move the current store aside, as in steps 1 and 4 of
+   [Go back by hand](#go-back-by-hand).
+2. Copy the database and the log from the saved folder. If there is a
+   `before-old-log-<time>` folder, still use the outer one, which nothing but the new
+   version wrote to:
+
+   ```sh
+   SAVED=~/.liam/upgrade-failed-<time>
+   cp "$SAVED"/liam.db* ~/.liam/data/
+   cp -Rp "$SAVED/event-log" ~/.liam/data/log
+   ```
+
+3. Start the job, and run `liam doctor`. Once your memories are there, run
+   `liam upgrade --clear-failure`.
+
+Otherwise, delete the folder once `liam doctor` says that the daemon is ready and your
+memories are there. Deleting a subject does not reach it.
+
 ### Go back by hand
 
+Only needed when liam could not go back by itself.
 This loses everything written since the snapshot. The paths are those of a script
 install with the default config. Change them if you set `database_path` or `[log] dir`.
 
@@ -135,7 +207,9 @@ brew upgrade liam
 binaries alone. It still migrates the store with the version you run, under the
 setup lock, and restarts the job. If the migration fails, it puts the store back
 first. A restore that something kills is run again by the next `liam upgrade` or
-`liam setup`.
+`liam setup`. If the daemon does not become ready after the migration, liam cannot put
+Homebrew's binaries back, so it keeps the new version and the snapshot and reports
+`UPGRADE FAILED`.
 
 The upgrade checksum protects against a corrupt or truncated download. It does
 not protect against a compromised release: the archive and `SHA256SUMS` both
