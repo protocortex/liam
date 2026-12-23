@@ -22,15 +22,23 @@ All notable changes to LIAM are recorded here. The format follows
 - An archive configured through `..` outside the data directory is stored as an absolute path.
 - A torn line in `keys.destroyed` no longer merges with the next destroyed key id.
 - `migration.state` is written atomically.
+- Strict `recall` looks linked memories up by id. It no longer reads the whole `nodes` table once per seed.
+- `liam upgrade` rolls back by itself when the new daemon does not become ready, and keeps the memories that daemon wrote. It saves a copy of the store to `~/.liam/upgrade-failed-<time>`, restores the old binaries and database, and the old daemon replays the newer records from the event log. If it does not start on that log, the old log goes back too and the report says that the newer memories are only in the saved copy. Homebrew and unmanaged installs keep the new version. See [Upgrading](docs/operations/upgrading.md#when-the-new-daemon-does-not-become-ready).
+- A rollback that is cut off after the old event log went back no longer reports that the newer memories were replayed. It keeps the advice to keep the saved copy.
+- When a rollback restores the old event log, delete jobs that ran since the snapshot are reopened, and the old daemon runs them again before it serves, so a deleted subject does not stay back. The report and `liam doctor` list the job ids with the command to run each by hand. Jobs older than a snapshot from 0.2.0, which holds no copy of them, run again too. A delete whose cancel the old log undoes is reported with the command to cancel it again. See [Upgrading](docs/operations/upgrading.md#when-the-new-daemon-does-not-become-ready).
+- A failed upgrade exits with an error that starts with `UPGRADE FAILED`. `liam doctor` fails and `liamd` logs an error at start until it is resolved or `liam upgrade --clear-failure` clears it.
+- An upgrade that was only interrupted never puts the old database back over writes of the new daemon. The next run finishes it. See [Upgrading](docs/operations/upgrading.md#when-an-upgrade-is-interrupted).
+- `liamd` refuses to start while an upgrade's restore is half finished. When it starts first after an interrupted upgrade, it records that, so the snapshot is not put back over its writes.
+- An interrupted restore is finished on Homebrew and unmanaged installs too.
+- The snapshot of a restore that failed is no longer deleted or replaced, and each run says why a snapshot is kept. A later upgrade moves it to `~/.liam/upgrade-snapshot-kept-<time>`. The steps to go back by hand are in [Upgrading](docs/operations/upgrading.md#go-back-by-hand).
+- An upgrade snapshot and a restored event log are written aside, synced to disk and renamed into place. A failure keeps the older snapshot, and the live log goes only once the copy has replaced it.
+- Restoring an upgrade snapshot no longer opens the store. The daemon catches it up when it starts.
+- `liam setup` and `liam upgrade` count a daemon whose session slots are all taken as ready.
+- Rolling back a consolidation run keeps later client writes that built on what the run wrote: they apply to the version the run had replaced, and a link to a node only the run made is left out. A link is also left out, with a warning, when the restored version already has one of its kind with other attributes. One exception: a client's later version of a fact that the run created is still dropped.
 
 ### Security
 
 - Expanded AES-GCM keys are wiped from memory when the cipher is dropped.
-
-### Fixed
-
-- Strict `recall` looks linked memories up by id. It no longer reads the whole `nodes` table once per seed.
-- Rolling back a consolidation run keeps later client writes that built on what the run wrote: they apply to the version the run had replaced, and a link to a node only the run made is left out. A link is also left out, with a warning, when the restored version already has one of its kind with other attributes. One exception: a client's later version of a fact that the run created is still dropped.
 
 ## [0.2.0] - 2026-12-12
 

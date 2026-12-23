@@ -284,6 +284,10 @@ async fn serve_until(mode: cli::Mode, config: Config, shutdown: Shutdown) -> any
         "liamd needs the store to itself; if the holder is another liamd, `liamd proxy` \
          shuttles to it and opens no store",
     )?;
+    if let Some(home) = std::env::var_os("HOME") {
+        liam_daemon::upgrade::log_unresolved_failure(std::path::Path::new(&home));
+    }
+    liam_daemon::upgrade::before_store_use()?;
 
     // A store that predates both the log and the fingerprint is refused below,
     // and `liam rebuild` needs a log to clear that, so the log is made first.

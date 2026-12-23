@@ -117,6 +117,8 @@ struct FakeRecovery {
     /// Whether the setup lock was already held when recovery ran.
     lock_was_held: AtomicBool,
     fail: bool,
+    /// Fails as a recovery does that went back to the old version.
+    rolled_back: bool,
 }
 
 impl InterruptedUpgrade for FakeRecovery {
@@ -125,6 +127,9 @@ impl InterruptedUpgrade for FakeRecovery {
         let held = SetupLock::acquire(home, Duration::ZERO).is_err();
         self.lock_was_held.store(held, Ordering::SeqCst);
         anyhow::ensure!(!self.fail, "the snapshot could not be restored");
+        if self.rolled_back {
+            return Err(UpgradeFailed::for_test(true).into());
+        }
         Ok(())
     }
 }
@@ -1174,6 +1179,27 @@ fn a_failed_recovery_is_reported_and_setup_carries_on() {
 }
 
 #[test]
+fn a_recovery_that_went_back_to_the_old_version_stops_setup() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes {
+        recovery: FakeRecovery {
+            rolled_back: true,
+            ..FakeRecovery::default()
+        },
+        ..Fakes::default()
+    };
+
+    // Act
+    let error = run(home.path(), &fakes, &options()).unwrap_err();
+
+    // Assert
+    assert_eq!(error.step, Step::Folder);
+    assert!(error.source.is::<UpgradeFailed>());
+    assert!(!receipt::receipt_path(home.path()).exists());
+}
+
+#[test]
 fn a_rollback_keeps_a_key_the_daemon_already_registered() {
     // Arrange
     let home = tempfile::tempdir().unwrap();
@@ -1274,6 +1300,29 @@ fn the_probe_gives_up_with_the_socket_named_when_nothing_listens() {
         "{error}"
     );
     assert!(error.to_string().contains("liamd.sock"), "{error}");
+}
+
+#[test]
+fn a_daemon_with_every_session_slot_taken_counts_as_ready() {
+    // Arrange
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("liamd.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let _ = writeln!(
+                stream.unwrap(),
+                r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":{},"message":"at capacity"}}}}"#,
+                crate::health::OVER_CAP_ERROR_CODE
+            );
+        }
+    });
+
+    // Act
+    let ready = ProbeReadiness.wait_ready(&socket, PROBE_INTERVAL);
+
+    // Assert
+    assert!(ready.is_ok(), "{ready:?}");
 }
 
 #[test]
