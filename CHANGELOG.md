@@ -12,6 +12,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
+- Strict `recall` looks linked memories up by id. It no longer reads the whole `nodes` table once per seed.
 - `liam upgrade` rolls back by itself when the new daemon does not become ready, and keeps the memories that daemon wrote. It saves a copy of the store to `~/.liam/upgrade-failed-<time>`, restores the old binaries and database, and the old daemon replays the newer records from the event log. If it does not start on that log, the old log goes back too and the report says that the newer memories are only in the saved copy. Homebrew and unmanaged installs keep the new version. See [Upgrading](docs/operations/upgrading.md#when-the-new-daemon-does-not-become-ready).
 - A rollback that is cut off after the old event log went back no longer reports that the newer memories were replayed. It keeps the advice to keep the saved copy.
 - When a rollback restores the old event log, delete jobs that ran since the snapshot are reopened, and the old daemon runs them again before it serves, so a deleted subject does not stay back. The report and `liam doctor` list the job ids with the command to run each by hand. Jobs older than a snapshot from 0.2.0, which holds no copy of them, run again too. A delete whose cancel the old log undoes is reported with the command to cancel it again. See [Upgrading](docs/operations/upgrading.md#when-the-new-daemon-does-not-become-ready).
