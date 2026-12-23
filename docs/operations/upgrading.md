@@ -20,16 +20,102 @@ What happens depends on how you installed liam.
 5. migrates the store with the new binary, and pins `provider = "local"` in a config that names no provider when the store was built with arctic, so an upgrade keeps your embedder;
 6. starts the job again and waits until the daemon answers.
 
-If a step after the swap fails, `liam upgrade` stops the job, puts the old
-binaries and the snapshot back, starts the job and reports the original error.
-If something kills the run part way, the next `liam upgrade` or `liam setup` recovers.
-Before the new daemon is started, it puts the old version and the snapshot back. After
-that, it finishes the upgrade and keeps the snapshot, because going back would lose
-what you wrote since, and prints where the snapshot is.
+### When an upgrade fails or is interrupted
 
-If putting the old version back fails, the snapshot stays in `~/.liam/upgrade-snapshot`.
-No later run restores or deletes it, and a later upgrade moves it to
-`~/.liam/upgrade-snapshot-kept-<time>`. Delete it once you no longer need it.
+`liam upgrade` restores the snapshot only while no daemon can have written to the
+store since it was taken.
+
+- **Before the new daemon is started**, for example when the migration fails,
+  `liam upgrade` puts the old binaries, the database and the event log back,
+  starts the job and reports the original error. If something kills the run
+  there, the next `liam upgrade` or `liam setup` does it. If a daemon, `liam rebuild`,
+  `liam consolidate`, `liamd delete` or `liamd encrypt-log` uses the store first,
+  the snapshot is not put back.
+- **From the start of the new daemon on**, nothing goes back by itself. If the
+  daemon does not answer within 30 seconds, the command fails and keeps the new
+  binaries, the `.prev` files and the snapshot. Run `liam doctor`, fix what it
+  names, then rerun `liam upgrade` to finish. Until the daemon is ready, each run
+  fails the same way and removes nothing.
+- **While a restore is half finished**, `liamd` refuses to start and tells you to
+  run `liam upgrade`.
+
+Release 0.2.0 does not record how far it got. When a newer liam finds the `.prev`
+files of an unfinished 0.2.0 upgrade, it assumes that the daemon served, so it
+finishes the upgrade and keeps the snapshot.
+
+### A kept snapshot
+
+A snapshot that may still matter stays in `~/.liam/upgrade-snapshot`. No later run
+restores or deletes it. Each `liam upgrade` says why it is there, and an upgrade that
+takes a new snapshot moves it to `~/.liam/upgrade-snapshot-kept-<time>`.
+
+| Why it is kept | What to do |
+| --- | --- |
+| The store may hold writes newer than the snapshot. | Run `liam doctor` and check that your memories are there. Then delete the folder. |
+| The store was put back, but the old daemon was not seen ready. | The same. |
+| Putting the old version back failed. | Do not delete it. It may be the only good copy. Check the store, or go back by hand. |
+
+After you delete the folder, the next `liam upgrade` forgets about it. Deleting a
+subject does not reach these folders, so delete them yourself if they may hold
+that subject's data.
+
+### Go back by hand
+
+This loses everything written since the snapshot. The paths are those of a script
+install with the default config. Change them if you set `database_path` or `[log] dir`.
+
+1. Stop the job, and check that no other `liamd` runs:
+
+   ```sh
+   launchctl bootout gui/$(id -u)/dev.protocortex.liamd
+   ```
+
+2. Set the folder to go back to. It can also be an `upgrade-snapshot-kept-<time>` folder:
+
+   ```sh
+   SNAPSHOT=~/.liam/upgrade-snapshot
+   ls "$SNAPSHOT"
+   ```
+
+   It must hold one `.db` file, one `.json` file and the `event-log` folder. If one
+   is missing, stop here.
+
+3. Put the old binaries back, for each `.prev` file that exists:
+
+   ```sh
+   mv ~/.local/bin/liam.prev ~/.local/bin/liam
+   mv ~/.local/bin/liamd.prev ~/.local/bin/liamd
+   ```
+
+4. Move the current database and event log aside, with the `-wal` and `-shm` files,
+   because an old one damages the restored database. Leave the other files there:
+
+   ```sh
+   mkdir ~/.liam/before-going-back
+   for f in liam.db liam.db-wal liam.db-shm log; do
+     [ -e ~/.liam/data/"$f" ] && mv ~/.liam/data/"$f" ~/.liam/before-going-back/
+   done
+   ```
+
+5. Copy both parts of the snapshot. They belong together, so never copy only one:
+
+   ```sh
+   cp "$SNAPSHOT"/*.db ~/.liam/data/liam.db
+   cp -Rp "$SNAPSHOT/event-log" ~/.liam/data/log
+   ```
+
+6. Remove the upgrade state, so that no later run acts on it, and start the job:
+
+   ```sh
+   rm -f ~/.liam/upgrade-state
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.protocortex.liamd.plist
+   ```
+
+7. Run `liam doctor`. Once the daemon is ready and your memories are there, delete
+   the snapshot folder and `~/.liam/before-going-back`.
+
+To keep the current store and only settle a failed restore, do steps 1, 6 and 7
+and leave out the rest.
 
 **Homebrew install.** Homebrew owns the binaries, so update them with:
 
@@ -39,7 +125,9 @@ brew upgrade liam
 
 `liam upgrade` on a Homebrew install prints that command and leaves the
 binaries alone. It still migrates the store with the version you run, under the
-setup lock, and restarts the job.
+setup lock, and restarts the job. If the migration fails, it puts the store back
+first. A restore that something kills is run again by the next `liam upgrade` or
+`liam setup`.
 
 The upgrade checksum protects against a corrupt or truncated download. It does
 not protect against a compromised release: the archive and `SHA256SUMS` both

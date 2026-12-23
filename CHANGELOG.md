@@ -12,10 +12,13 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
-- A `liam upgrade` that stops after the new daemon was started is now finished by the next run. It no longer restores the old database over newer writes, and it keeps the snapshot and prints where it is. See [Upgrading](docs/operations/upgrading.md).
-- The snapshot of a restore that failed is no longer deleted or replaced. A later upgrade moves it to `~/.liam/upgrade-snapshot-kept-<time>`.
-- A new upgrade snapshot and a restored event log are written aside and renamed into place, so a failure no longer leaves you without the older copy.
-- Restoring an upgrade snapshot no longer opens the store that failed.
+- `liam upgrade` restores its snapshot only while no daemon can have written since. Once it has started the new daemon it never puts the old database back by itself: a daemon that does not get ready leaves the new version, the `.prev` files and the snapshot in place, and the command says what to do. The next run finishes the upgrade once the daemon is ready. See [Upgrading](docs/operations/upgrading.md#when-an-upgrade-fails-or-is-interrupted).
+- `liamd` refuses to start while an upgrade's restore is half finished. When it starts first after an interrupted upgrade, it records that, so the snapshot is not put back over its writes.
+- An interrupted restore is finished on Homebrew and unmanaged installs too.
+- The snapshot of a restore that failed is no longer deleted or replaced, and each run says why a snapshot is kept. A later upgrade moves it to `~/.liam/upgrade-snapshot-kept-<time>`. The steps to go back by hand are in [Upgrading](docs/operations/upgrading.md#go-back-by-hand).
+- An upgrade snapshot and a restored event log are written aside, synced to disk and renamed into place. A failure keeps the older snapshot, and the live log goes only once the copy has replaced it.
+- Restoring an upgrade snapshot no longer opens the store. The daemon catches it up when it starts.
+- `liam setup` and `liam upgrade` count a daemon whose session slots are all taken as ready.
 
 ## [0.2.0] - 2026-12-12
 
