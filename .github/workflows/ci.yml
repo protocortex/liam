@@ -121,10 +121,10 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The build without the `onnx` feature, which links no model runtime.
       - name: Clippy without the onnx feature
-        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --no-default-features -- -D warnings
 
   # Linux only. The macOS half of this matrix moved into the `macos` job below,
   # so the workspace compiles once per platform instead of three times on the
@@ -145,9 +145,9 @@ jobs:
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Test without the onnx feature
-        run: cargo test --workspace --no-default-features
+        run: cargo test --locked --workspace --no-default-features
       # The model-free build must not link the model runtime or the hub client,
       # even through a dependency that stops being optional by accident.
       - name: Model runtime stays out of the build without the onnx feature
@@ -234,7 +234,7 @@ jobs:
       - name: Coverage
         run: |
           set -euo pipefail
-          cargo llvm-cov --workspace --summary-only | tee coverage.txt
+          cargo llvm-cov --locked --workspace --summary-only | tee coverage.txt
           {
             echo '## Coverage'
             echo '```'
@@ -259,8 +259,8 @@ jobs:
         with:
           save-if: ${{ env.CACHE_SAVE_IF }}
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       # The tests that need model weights are #[ignore]d, so this downloads
       # nothing.
       - name: Build
-        run: cargo build -p liam-daemon
+        run: cargo build --locked -p liam-daemon

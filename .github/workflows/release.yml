@@ -104,7 +104,7 @@ jobs:
           # `cargo test` exits 0 when a filter matches nothing, so require
           # that both soak tests, plain and sealed, actually ran and passed.
           # They run in parallel threads, so the 60 minute budget covers both.
-          cargo test --release -p liam-store -- --ignored --exact \
+          cargo test --locked --release -p liam-store -- --ignored --exact \
             graph::tests::soak::soak_full_rebuild_loses_no_record \
             graph::tests::soak::soak_full_sealed_rebuild_loses_no_record \
             --nocapture 2>&1 | tee soak.log
@@ -136,7 +136,7 @@ jobs:
       # Builds both binaries the package declares: `liamd`, the daemon, and
       # `liam`, the CLI.
       - name: Build release binaries
-        run: cargo build --release -p liam-daemon
+        run: cargo build --locked --release -p liam-daemon
 
       # Cheapest possible proof that each binary links and starts. Worth
       # having for `liam` specifically: install.sh runs it to set up the
