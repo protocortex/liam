@@ -556,6 +556,52 @@ async fn a_client_replace_built_on_a_rolled_back_replace_applies_without_the_mis
 }
 
 #[tokio::test]
+async fn a_replay_resumed_on_the_unrestored_store_applies_a_client_replace_as_logged() {
+    // Arrange: the store holds run 7's Melbourne and dies before it applies the
+    // client's Perth, which the log has after the marker.
+    let env = Env::new();
+    let clock = Arc::new(FixedClock::new(START));
+    let (live, log) = env
+        .open::<DefaultBackend>("live.db", Arc::clone(&clock))
+        .await;
+    let caps = ArbitrationCaps::default();
+    let sydney = fact("Sydney", LOW_TRUST, "e1", 100);
+    let melbourne = fact("Melbourne", HIGH_TRUST, "e2", 200);
+    let perth = fact("Perth", HIGH_TRUST, "e3", 300);
+    clock.set(Millis(1000));
+    live.assert_fact(sydney, &one(), OTHER_CLIENT, caps)
+        .await
+        .unwrap();
+    clock.set(Millis(2000));
+    live.assert_fact(melbourne, &one(), "consolidation:7", caps)
+        .await
+        .unwrap();
+    let unrestored = replica(&env, &log, "unrestored.db").await;
+    unrestored.catch_up().await.unwrap();
+    live.mark_run_rolled_back("7").await.unwrap();
+    clock.set(Millis(3000));
+    live.assert_fact(perth, &one(), OTHER_CLIENT, caps)
+        .await
+        .unwrap();
+
+    // Act
+    let report = unrestored.catch_up().await.unwrap();
+
+    // Assert
+    assert_eq!(report.quarantined, 0);
+    assert_eq!(fact_state(&unrestored).await, fact_state(&live).await);
+    let (rebuilt, report) = unrestored
+        .rebuild_from_log(log, RebuildMode::Replace)
+        .await
+        .unwrap();
+    assert_eq!(report.replayed.quarantined, 0);
+    assert_eq!(
+        versions(&rebuilt).await,
+        [("Perth".to_string(), true), ("Sydney".to_string(), false)]
+    );
+}
+
+#[tokio::test]
 async fn a_reset_checked_rebuild_is_refused_when_stored_facts_differ_from_the_log() {
     // Arrange
     let env = Env::new();
