@@ -17,10 +17,7 @@ use anyhow::Context;
 use super::failure::{self, Ending, Failure, UpgradeFailed};
 use super::journal::{self, Entry, RollbackStep};
 use super::swap;
-use super::{
-    remove_dir_if_present, snapshot_dir, start_and_wait, sync_dir, wait_ready, UpgradeEnv,
-    SNAPSHOT_DIR,
-};
+use super::{remove_dir_if_present, snapshot_dir, sync_dir, wait_ready, UpgradeEnv, SNAPSHOT_DIR};
 use crate::config::LIAM_DIR;
 use crate::receipt::{self, InstallMethod, Receipt};
 
@@ -34,7 +31,7 @@ const SAVED_PARTIAL_DIR: &str = "upgrade-failed.partial";
 const BEFORE_OLD_LOG_PREFIX: &str = "before-old-log-";
 
 /// How long the old daemon gets, which is longer than a normal start because it
-/// replays the newer events before it answers.
+/// replays the newer events, or runs reopened delete jobs, before it answers.
 const OLD_DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Rolls back to the old version, or keeps the new one where that is not safe,
@@ -194,7 +191,10 @@ fn run(
         let done = match step {
             RollbackStep::RestoringDatabase(saved) => restore_database(env, saved).map(Some),
             RollbackStep::TryingNewerLog(saved) => try_newer_log(env, bin_dir, saved, &mut failure),
-            RollbackStep::RestoringLog(saved) => restore_old_log(env, saved).map(Some),
+            RollbackStep::RestoringLog(saved) => save_newer_log(env, saved).map(Some),
+            RollbackStep::ReplacingLog(saved) => {
+                restore_old_log(env, saved, &mut failure).map(Some)
+            }
             RollbackStep::TryingOldLog(_) => try_old_log(env, &mut failure).map(|()| None),
         };
         next = match done {
@@ -251,9 +251,9 @@ fn try_newer_log(
     advance(env, RollbackStep::RestoringLog(saved)).map(Some)
 }
 
-/// Puts the database and the event log back as the snapshot holds them. The log
-/// is saved again first, since the old daemon may have added to it.
-fn restore_old_log(env: &UpgradeEnv<'_>, saved: String) -> anyhow::Result<RollbackStep> {
+/// Saves the log again before it is replaced, since the old daemon may have added
+/// to it. Nothing is replaced here, so a failure can go back to the newer log.
+fn save_newer_log(env: &UpgradeEnv<'_>, saved: String) -> anyhow::Result<RollbackStep> {
     env.service.stop()?;
     let lock = env.locker.lock(&env.store.database_path()?)?;
     let folder = saved_dir(env.home, &saved);
@@ -269,13 +269,39 @@ fn restore_old_log(env: &UpgradeEnv<'_>, saved: String) -> anyhow::Result<Rollba
         start_again(env);
         return Err(error);
     }
-    env.store.restore(&folder.join(SNAPSHOT_DIR))?;
+    advance(env, RollbackStep::ReplacingLog(saved))
+}
+
+/// Puts the database and the event log back as the snapshot holds them. The old log
+/// may be in place once this began, so a failure stays at this step.
+fn restore_old_log(
+    env: &UpgradeEnv<'_>,
+    saved: String,
+    failure: &mut Failure,
+) -> anyhow::Result<RollbackStep> {
+    env.service.stop()?;
+    let _lock = env.locker.lock(&env.store.database_path()?)?;
+    let snapshot = saved_dir(env.home, &saved).join(SNAPSHOT_DIR);
+    // Before the log, so no failure in between leaves deleted data back unnoticed.
+    let reopened = env
+        .store
+        .reopen_deletes(&snapshot)
+        .context("could not reopen the delete jobs that the old event log undoes")?;
+    tracing::info!(jobs = ?reopened, "delete jobs reopened");
+    // A run killed after this step began may have named jobs that no longer move.
+    for id in reopened {
+        if !failure.reopened_deletes.contains(&id) {
+            failure.reopened_deletes.push(id);
+        }
+    }
+    failure::write(env.home, failure)?;
+    env.store.restore(&snapshot)?;
     advance(env, RollbackStep::TryingOldLog(saved))
 }
 
 fn try_old_log(env: &UpgradeEnv<'_>, failure: &mut Failure) -> anyhow::Result<()> {
     env.service.stop()?;
-    failure.ending = match start_and_wait(env) {
+    failure.ending = match start_on_old_log(env) {
         Ok(()) => Ending::RolledBackToOldLog,
         Err(error) => {
             failure.detail = Some(format!(
@@ -286,6 +312,11 @@ fn try_old_log(env: &UpgradeEnv<'_>, failure: &mut Failure) -> anyhow::Result<()
         }
     };
     Ok(())
+}
+
+fn start_on_old_log(env: &UpgradeEnv<'_>) -> anyhow::Result<()> {
+    env.service.start()?;
+    wait_ready(env, OLD_DAEMON_READY_TIMEOUT)
 }
 
 fn advance(env: &UpgradeEnv<'_>, step: RollbackStep) -> anyhow::Result<RollbackStep> {

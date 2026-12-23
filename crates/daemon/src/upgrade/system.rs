@@ -24,6 +24,7 @@ use super::{
     InterruptedUpgrade, Migrator, Outcome, Store, StoreLocker, UpgradeEnv, UpgradeOptions,
 };
 use crate::config::{Config, DEFAULT_CONFIG, LIAM_DIR};
+use crate::delete_job::{job_file_path_for, JobStore};
 use crate::embedder_fingerprint::fingerprint_path_for;
 use crate::receipt::{self, InstallMethod};
 use crate::service::launchd::{Launchd, SystemRunner};
@@ -48,6 +49,8 @@ const DATABASE_RECORD: &str = "database-path";
 /// The copy, inside a snapshot, of the record of the embedder the vectors came
 /// from. Not a `.json` file, which would read as the snapshot's metadata.
 const EMBEDDER_RECORD: &str = "embedder-record";
+/// The copy, inside a snapshot, of the delete jobs. Not a `.json` file either.
+const DELETE_JOBS_RECORD: &str = "delete-jobs";
 /// Ends the name of the file with the commits that the database does not hold yet.
 const WAL_SUFFIX: &str = "-wal";
 
@@ -318,6 +321,8 @@ impl Store for LiveStore {
         write_atomically(&record, database.as_os_str().as_bytes(), ops)
             .with_context(|| format!("could not write {}", record.display()))?;
         copy_file_if_present(&fingerprint_path_for(&database), &dir.join(EMBEDDER_RECORD))?;
+        let jobs = JobStore::new(job_file_path_for(&database)).load()?;
+        JobStore::new(dir.join(DELETE_JOBS_RECORD)).replace(jobs)?;
         copy_log(ops, &log_dir, dir)
     }
 
@@ -395,6 +400,23 @@ impl Store for LiveStore {
         restore_snapshot_with_its_log(&database, &meta)
             .context("could not restore the database")?;
         restore_embedder_record(dir, &database)
+    }
+
+    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<Vec<String>> {
+        let jobs = JobStore::new(job_file_path_for(&self.database_path()?));
+        let record = dir.join(DELETE_JOBS_RECORD);
+        let before = if record.exists() {
+            JobStore::new(record).load()?
+        } else {
+            // Releases up to 0.2.0 kept no copy, so the time of the request decides.
+            let meta = snapshot_meta(dir)?
+                .with_context(|| format!("there is no store snapshot in {}", dir.display()))?;
+            let taken_at = liam_store::snapshot_meta(&meta)?.created_at.0;
+            let mut before = jobs.load()?;
+            before.retain(|job| job.requested_at < taken_at);
+            before
+        };
+        jobs.go_back_to(&before)
     }
 
     fn refused_since(&self, since: i64) -> anyhow::Result<u64> {

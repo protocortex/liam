@@ -48,6 +48,9 @@ pub(super) struct Failure {
     /// Saved copies of earlier failures that may hold memories found nowhere else.
     #[serde(default)]
     pub earlier_saved: Vec<String>,
+    /// The delete jobs whose data the old event log brought back, by id only.
+    #[serde(default)]
+    pub reopened_deletes: Vec<String>,
 }
 
 impl Failure {
@@ -61,6 +64,7 @@ impl Failure {
             saved: None,
             refused: None,
             earlier_saved: Vec::new(),
+            reopened_deletes: Vec::new(),
         }
     }
 
@@ -150,6 +154,14 @@ impl Failure {
                 "Keep the saved copy. To use it, see {SAVED_COPY_RECOVERY}."
             ));
         }
+        if !self.reopened_deletes.is_empty() {
+            steps.push(
+                "Run `liamd delete --status`, and check that each delete job above is Done, or \
+                 that nothing matched its target. For any other, stop the daemon and run its \
+                 command."
+                    .to_owned(),
+            );
+        }
         steps.push(format!("Once it is resolved, run `{CLEAR_COMMAND}`."));
         steps
     }
@@ -161,6 +173,15 @@ impl Failure {
             lines.push(format!("Rollback: {}", one_line(detail)));
         }
         lines.push(format!("Newer memories: {}", self.newer_memories()));
+        if !self.reopened_deletes.is_empty() {
+            lines.push(format!(
+                "DELETED DATA: the old event log holds data that these delete jobs removed. The \
+                 daemon of {} runs them again before it serves. To run one by hand:",
+                self.from
+            ));
+            let commands = self.reopened_deletes.iter();
+            lines.extend(commands.map(|id| format!("  liamd delete --resume {id}")));
+        }
         if let Some(saved) = &self.saved {
             lines.push(format!("Saved copy: {saved}"));
         }

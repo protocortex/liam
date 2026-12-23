@@ -164,6 +164,9 @@ impl Store for FakeStore {
         note(&self.events, "restore database");
         Ok(())
     }
+    fn reopen_deletes(&self, _dir: &Path) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     fn refused_since(&self, _since: i64) -> anyhow::Result<u64> {
         self.refused.context("cannot count")
     }
@@ -955,6 +958,7 @@ fn the_store_opens_only_at_the_rollback_steps_that_leave_it_whole() {
         ("restoring-database", false),
         ("trying-newer-log", true),
         ("restoring-log", false),
+        ("replacing-log", false),
         ("trying-old-log", true),
     ] {
         // Arrange

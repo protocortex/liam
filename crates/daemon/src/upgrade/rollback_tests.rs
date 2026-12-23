@@ -5,21 +5,36 @@
 use std::cell::Cell;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use liam_store::{NewNode, NodeId};
 
 use super::release::STAGING_PREFIX;
 use super::system::open_for_test;
 use super::*;
+use crate::delete_job::target::DeleteTarget;
+use crate::delete_job::{job_file_path_for, DeleteJob, JobState, JobStore};
 use crate::service::Plist;
 
 const OLD: &str = "0.1.0";
 const NEW: &str = "0.2.0";
+/// The subject of every delete job, which no report may name.
+const DELETED_SUBJECT: &str = "alice";
+const JOB_BEFORE: &str = "job-before-the-upgrade";
 /// More effects than any run has, so a run with this many never dies.
 const NEVER: usize = usize::MAX;
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Runtime::new().unwrap().block_on(future)
+}
+
+fn now_millis() -> i64 {
+    liam_store::Millis::now().0
+}
+
+/// The delete job that finished while the new daemon ran for the nth time.
+fn job_after(run: usize) -> String {
+    format!("job-after-the-upgrade-{run}")
 }
 
 /// Kills the run, with a panic, before or after its nth outside effect.
@@ -57,6 +72,8 @@ struct Install {
     before: NodeId,
     /// What the new daemon wrote, one memory for each time it ran.
     newer: Mutex<Vec<NodeId>>,
+    /// Whether copying the current store fails, as on a full disk.
+    fail_save: AtomicBool,
     out: Mutex<Vec<u8>>,
 }
 
@@ -105,9 +122,11 @@ impl Install {
             method: InstallMethod::Script,
             before,
             newer: Mutex::default(),
+            fail_save: AtomicBool::new(false),
             out: Mutex::default(),
         };
         install.write_receipt();
+        install.finish_delete_job(JOB_BEFORE);
         install
     }
 
@@ -143,6 +162,28 @@ impl Install {
         let version = self.installed("liam");
         let exe = self.bin.path().join("liam");
         upgrade(&world.env(&exe, &version), UpgradeOptions { yes: true })
+    }
+
+    fn jobs(&self) -> JobStore {
+        JobStore::new(job_file_path_for(&self.home.path().join("data/liam.db")))
+    }
+
+    /// Leaves the job file as `liamd delete` does once a job is done.
+    fn finish_delete_job(&self, id: &str) {
+        let target = DeleteTarget::Subject {
+            subject: DELETED_SUBJECT.to_owned(),
+            scope: None,
+            include_children: false,
+        };
+        let mut job = DeleteJob::new(id.to_owned(), target, now_millis(), 30);
+        job.state = JobState::Done;
+        job.key_ids = vec!["destroyed".to_owned()];
+        job.destroy_started = true;
+        self.jobs().save(&job).unwrap();
+    }
+
+    fn job(&self, id: &str) -> DeleteJob {
+        self.jobs().get(id).unwrap().unwrap()
     }
 
     fn live_holds(&self, id: &NodeId) -> bool {
@@ -258,10 +299,19 @@ impl Store for Effectful<'_> {
         self.store.check_rollback(dir)
     }
     fn save_current(&self, dir: &Path) -> anyhow::Result<()> {
-        self.effects.around(|| self.store.save_current(dir))
+        self.effects.around(|| {
+            anyhow::ensure!(
+                !self.install.fail_save.load(Ordering::SeqCst),
+                "the disk is full"
+            );
+            self.store.save_current(dir)
+        })
     }
     fn restore_database(&self, dir: &Path) -> anyhow::Result<()> {
         self.effects.around(|| self.store.restore_database(dir))
+    }
+    fn reopen_deletes(&self, dir: &Path) -> anyhow::Result<Vec<String>> {
+        self.effects.around(|| self.store.reopen_deletes(dir))
     }
     fn refused_since(&self, since: i64) -> anyhow::Result<u64> {
         self.effects.around(|| self.store.refused_since(since))
@@ -283,7 +333,9 @@ impl Readiness for Effectful<'_> {
             let config_path = install.config_path();
             if install.installed("liamd") == NEW {
                 let id = insert(&config_path, "written by the new daemon")?;
-                install.newer.lock().unwrap().push(id);
+                let mut newer = install.newer.lock().unwrap();
+                install.finish_delete_job(&job_after(newer.len()));
+                newer.push(id);
                 anyhow::bail!("the new daemon hangs");
             }
             let sees_newer = install
@@ -438,7 +490,7 @@ fn survives_a_kill_at(kill_at: usize, old_daemon: OldDaemon) -> bool {
         install.live_holds(&install.before),
         "killed at {kill_at}: an old memory is gone"
     );
-    for id in install.newer() {
+    for (run, id) in install.newer().into_iter().enumerate() {
         let saved = || {
             saved_copies(&install)
                 .iter()
@@ -447,6 +499,12 @@ fn survives_a_kill_at(kill_at: usize, old_daemon: OldDaemon) -> bool {
         assert!(
             install.live_holds(&id) || (old_daemon != OldDaemon::Ready && saved()),
             "killed at {kill_at}: a memory of the new daemon is lost"
+        );
+        let old_log_is_back = !install.live_holds(&id);
+        assert_eq!(
+            install.job(&job_after(run)).state == JobState::Requested,
+            old_log_is_back,
+            "killed at {kill_at}: a delete must run again only when the old log undid it"
         );
     }
     ended.is_err()
@@ -460,6 +518,69 @@ fn a_kill_at_any_step_of_a_rollback_loses_no_memory() {
 #[test]
 fn a_kill_at_any_step_of_going_back_to_the_old_log_loses_no_memory() {
     kill_at_every_effect(OldDaemon::RefusesNewerLog);
+}
+
+#[test]
+fn a_delete_that_the_old_log_undoes_is_reopened_and_reported_without_its_subject() {
+    // Arrange
+    let install = Install::new(OldDaemon::RefusesNewerLog);
+
+    // Act
+    let error = install.run(NEW, NEVER).unwrap_err();
+
+    // Assert
+    let report = format!("{error:?}");
+    let undone = install.job(&job_after(0));
+    assert_eq!(undone.state, JobState::Requested);
+    assert!(!undone.destroy_started);
+    assert!(undone.key_ids.is_empty());
+    assert_eq!(install.job(JOB_BEFORE).state, JobState::Done);
+    assert!(report.contains(&undone.id), "{report}");
+    assert!(
+        report.contains(&format!("liamd delete --resume {}", undone.id)),
+        "{report}"
+    );
+    assert!(!report.contains(JOB_BEFORE), "{report}");
+    assert!(!report.contains(DELETED_SUBJECT), "{report}");
+    assert_eq!(unresolved_failure(install.home.path()), Some(report));
+}
+
+/// An install whose run was killed right after the old event log went back.
+fn killed_after_the_old_log_went_back() -> Install {
+    (0..)
+        .map(|kill_at| {
+            let install = Install::new(OldDaemon::RefusesNewerLog);
+            let ended = catch_unwind(AssertUnwindSafe(|| install.run(NEW, kill_at)));
+            assert!(ended.is_err(), "no kill landed after the old log went back");
+            install
+        })
+        .find(|install| {
+            let newer = install.newer();
+            !newer.is_empty() && !install.live_holds(&newer[0])
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_rerun_that_cannot_save_after_the_old_log_went_back_still_reports_the_missing_memories() {
+    // Arrange
+    let install = killed_after_the_old_log_went_back();
+    install.fail_save.store(true, Ordering::SeqCst);
+
+    // Act: with the old log back, a second run may get further than the first.
+    let first = install.run(OLD, NEVER);
+    let _ = install.run(OLD, NEVER);
+
+    // Assert
+    let report = unresolved_failure(install.home.path()).unwrap();
+    assert!(first.is_err());
+    assert!(
+        report.contains("without the memories written after the upgrade"),
+        "{report}"
+    );
+    assert!(report.contains("Keep the saved copy."), "{report}");
+    let saved = install.saved_folder().unwrap();
+    assert!(install.copy_holds(&saved, &install.newer()[0]));
 }
 
 #[test]

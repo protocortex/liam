@@ -25,6 +25,9 @@
 //! it from the command line and the tests run it with a mock embedder. Nothing in
 //! `liamd` calls it, so the daemon does not link or initialise it.
 //!
+//! The delete job file is shared because a rollback in `liam upgrade` that brings
+//! deleted data back reopens the jobs that `liamd` then runs.
+//!
 //! Everything else the daemon owns (the MCP surface, the socket transport)
 //! stays private to the `liamd` binary, because the CLI has no business
 //! reaching into it.
@@ -34,6 +37,7 @@ mod baseline;
 pub mod claude_plugin;
 pub mod config;
 pub mod consolidation;
+pub mod delete_job;
 pub mod doctor;
 pub mod embedder_fingerprint;
 pub mod embedder_start;

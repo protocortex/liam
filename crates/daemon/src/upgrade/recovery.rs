@@ -252,7 +252,11 @@ pub(super) fn settle_pending_entry(home: &Path) -> anyhow::Result<()> {
         }
         Some(
             Entry::Restoring
-            | Entry::RollingBack(RollbackStep::RestoringDatabase(_) | RollbackStep::RestoringLog(_)),
+            | Entry::RollingBack(
+                RollbackStep::RestoringDatabase(_)
+                | RollbackStep::RestoringLog(_)
+                | RollbackStep::ReplacingLog(_),
+            ),
         ) => anyhow::bail!(
             "an upgrade stopped while it was putting the store back, so the store may be \
              incomplete; run `liam upgrade` to finish that first"

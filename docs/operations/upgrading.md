@@ -35,6 +35,10 @@ to the old version by itself and keeps the memories that the new daemon wrote:
 5. If the old daemon does not become ready on that log, for example because the new
    release changed the log format, it copies the log once more and restores the one
    from before the upgrade too. What the new daemon wrote is then only in the saved copy.
+   That log also brings back data that was deleted since the snapshot, so liam reopens
+   those delete jobs, and the old daemon runs them again before it serves. The report and
+   `liam doctor` list each job id with its `liamd delete --resume <id>` command. After
+   the start, check them with `liamd delete --status`.
 
 The command exits with an error that starts with `UPGRADE FAILED`. It says how the
 upgrade ended, the cause, what happened to the newer memories, where the saved copy
@@ -83,6 +87,7 @@ delete `~/.liam/upgrade-failed.toml` there, so that a later version does not rep
   daemon does not become ready then either.
 - **During a rollback**, the next `liam upgrade` or `liam setup` continues at the step
   that was cut off. The event log is replaced only after a copy of it is whole on disk.
+  Once the replacement has begun, no later run treats the log as the newer one.
 - **While a restore is half finished**, `liamd` refuses to start and tells you to
   run `liam upgrade`. A snapshot is only put back over the database it was taken
   of. If your config names another one, the command changes nothing and tells you
@@ -114,7 +119,8 @@ that subject's data.
 database, the `event-log` folder with the key registry, and `upgrade-snapshot`, which is
 the store from before the upgrade. If the old event log went back too, a
 `before-old-log-<time>` folder in it holds the log as it was right before that. The log
-is sealed, so the copy is only readable with the same master key.
+is sealed, so the copy is only readable with the same master key. Deleting a subject does
+not reach this folder, so delete it yourself if it may hold that subject's data.
 
 If the report says that the store lacks memories, only a release that reads the
 newer log can bring them back. This replaces the store, so what you wrote since the

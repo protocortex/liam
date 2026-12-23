@@ -23,6 +23,7 @@ const ROLLBACK_PREFIX: &str = "rollback ";
 const RESTORING_DATABASE: &str = "restoring-database";
 const TRYING_NEWER_LOG: &str = "trying-newer-log";
 const RESTORING_LOG: &str = "restoring-log";
+const REPLACING_LOG: &str = "replacing-log";
 const TRYING_OLD_LOG: &str = "trying-old-log";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +50,11 @@ pub(super) enum RollbackStep {
     RestoringDatabase(String),
     /// The database fits the old binaries, which go back and start.
     TryingNewerLog(String),
-    /// The old daemon did not start on the newer log, so the old log goes back.
+    /// The old daemon did not start on the newer log, which is saved again before
+    /// the old one goes back. Nothing is replaced yet.
     RestoringLog(String),
+    /// The log may already be the old one, so it no longer counts as the newer log.
+    ReplacingLog(String),
     TryingOldLog(String),
 }
 
@@ -64,6 +68,7 @@ impl RollbackStep {
             Self::RestoringDatabase(saved) => (RESTORING_DATABASE, saved),
             Self::TryingNewerLog(saved) => (TRYING_NEWER_LOG, saved),
             Self::RestoringLog(saved) => (RESTORING_LOG, saved),
+            Self::ReplacingLog(saved) => (REPLACING_LOG, saved),
             Self::TryingOldLog(saved) => (TRYING_OLD_LOG, saved),
         }
     }
@@ -77,6 +82,7 @@ impl RollbackStep {
             RESTORING_DATABASE => Some(Self::RestoringDatabase(saved)),
             TRYING_NEWER_LOG => Some(Self::TryingNewerLog(saved)),
             RESTORING_LOG => Some(Self::RestoringLog(saved)),
+            REPLACING_LOG => Some(Self::ReplacingLog(saved)),
             TRYING_OLD_LOG => Some(Self::TryingOldLog(saved)),
             _ => None,
         }
@@ -229,6 +235,7 @@ mod tests {
             Entry::RollingBack(RollbackStep::RestoringDatabase("saved-1".to_owned())),
             Entry::RollingBack(RollbackStep::TryingNewerLog("saved-1".to_owned())),
             Entry::RollingBack(RollbackStep::RestoringLog("saved-1".to_owned())),
+            Entry::RollingBack(RollbackStep::ReplacingLog("saved-1".to_owned())),
             Entry::RollingBack(RollbackStep::TryingOldLog("saved-1".to_owned())),
             Entry::Held(HeldReason::NewerWrites),
             Entry::Held(HeldReason::Restored),
