@@ -57,6 +57,12 @@ pub enum MigrateError {
         wal_events: usize,
         parquet_events: usize,
     },
+    #[error("partition {sequence} cannot be read from {}: {source}", path.display())]
+    ParquetUnreadable {
+        sequence: u64,
+        path: PathBuf,
+        source: CompactError,
+    },
     #[error("the migration state file {} does not name a partition", path.display())]
     StateCorrupt { path: PathBuf },
 }
@@ -240,7 +246,8 @@ fn partitions(dir: &Path) -> Result<Vec<Partition>, MigrateError> {
 
 /// The WAL wins while it exists, as it does for the reader. One that holds
 /// fewer events than its Parquet twin is refused, since the rewrite would
-/// replace the twin with the shorter copy.
+/// replace the twin with the shorter copy. A twin that does not decode is
+/// ignored when the WAL was read.
 fn read_events(partition: &Partition) -> Result<Vec<LogEvent>, MigrateError> {
     let sequence = partition.sequence;
     let wal = match &partition.wal {
@@ -248,7 +255,14 @@ fn read_events(partition: &Partition) -> Result<Vec<LogEvent>, MigrateError> {
         None => None,
     };
     let parquet = match &partition.parquet {
-        Some(parquet) => Some(decode_parquet(File::open(parquet)?, sequence)?),
+        Some(path) => match decode_twin(path, sequence) {
+            Ok(events) => Some(events),
+            Err(error @ MigrateError::ParquetUnreadable { .. }) if wal.is_some() => {
+                tracing::warn!(%error, "ignoring the Parquet file and reading the WAL");
+                None
+            }
+            Err(error) => return Err(error),
+        },
         None => None,
     };
     match (wal, parquet) {
@@ -281,11 +295,19 @@ fn any_event(
         }
     }
     match &partition.parquet {
-        Some(parquet) => Ok(decode_parquet(File::open(parquet)?, partition.sequence)?
+        Some(parquet) => Ok(decode_twin(parquet, partition.sequence)?
             .iter()
             .any(matches)),
         None => Ok(false),
     }
+}
+
+fn decode_twin(path: &Path, sequence: u64) -> Result<Vec<LogEvent>, MigrateError> {
+    decode_parquet(File::open(path)?, sequence).map_err(|source| MigrateError::ParquetUnreadable {
+        sequence,
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 fn temp_of(path: &Path) -> PathBuf {

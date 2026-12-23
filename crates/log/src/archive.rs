@@ -14,7 +14,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -101,13 +101,18 @@ fn data_dir(dir: &Path) -> io::Result<PathBuf> {
 
 /// An archive inside the data directory moves with it, so its path is kept
 /// relative. One outside stays where it is when the data moves, so it is kept
-/// absolute.
+/// absolute. One reached through `..` may be outside, and is resolved so that
+/// it no longer passes through the data directory.
 fn stored_path(data_dir: &Path, path: &Path) -> io::Result<PathBuf> {
     let path = std::path::absolute(path)?;
-    Ok(path
-        .strip_prefix(data_dir)
-        .map(Path::to_path_buf)
-        .unwrap_or(path))
+    Ok(match path.strip_prefix(data_dir) {
+        Ok(inside) if inside.components().any(|part| part == Component::ParentDir) => {
+            // An archive that cannot be resolved now keeps its path as given.
+            fs::canonicalize(&path).unwrap_or(path)
+        }
+        Ok(inside) => inside.to_path_buf(),
+        Err(_) => path,
+    })
 }
 
 /// The partitions listed by the manifest of the log in `dir`, by sequence. A

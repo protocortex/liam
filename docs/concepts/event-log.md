@@ -16,7 +16,9 @@ Old partitions move out of `log.dir` into `archive.dir`, and the log is not
 complete without them, so back that directory up too. The default, `archive`,
 sits beside the database. When the archive is inside the directory that holds
 `log.dir`, you can move or restore that directory as a whole. When it is
-elsewhere, restore it to the same path.
+elsewhere, restore it to the same path. Moving only `log.dir` to another parent
+loses an archive that was inside the old one, so move the two together. A scan
+that cannot reach a partition names the path it looked at.
 
 `liamd` compacts each closed WAL segment into a Parquet file in the background
 and finishes the ones a crash left behind at startup. A segment is closed by the

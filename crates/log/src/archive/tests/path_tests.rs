@@ -77,3 +77,22 @@ fn a_manifest_holding_an_absolute_path_reads_it_unchanged() {
     // Assert
     assert_eq!(manifest, vec![listed]);
 }
+
+#[tokio::test]
+async fn an_outside_archive_configured_through_the_data_directory_survives_a_move() {
+    // Arrange
+    let root = tempfile::tempdir().unwrap();
+    let archive = root.path().join(DATA_DIR).join("..").join("cold");
+    fs::create_dir_all(root.path().join(DATA_DIR)).unwrap();
+    let logged = archived_store(root.path(), &archive).await;
+    let restored = root.path().join("nested").join("restored");
+    fs::create_dir_all(root.path().join("nested")).unwrap();
+
+    // Act
+    fs::rename(root.path().join(DATA_DIR), &restored).unwrap();
+    let (scanned, error) = scan_log(&restored.join(LOG_DIR)).await;
+
+    // Assert
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(scanned, logged);
+}
