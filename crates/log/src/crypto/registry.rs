@@ -346,9 +346,9 @@ impl Inner {
         Ok(())
     }
 
-    /// Reads every record, rebuilding the index. A final record cut short is a
-    /// torn append and is dropped; any complete record that fails its CRC is
-    /// damage, wherever it sits.
+    /// Reads every record, rebuilding the index. A final record cut short, or a
+    /// tail of nothing but zeros, is a torn append and is dropped; any other
+    /// complete record that fails its CRC is damage, wherever it sits.
     fn load(&mut self, bytes: &[u8]) -> Result<(), CryptoError> {
         if &bytes[..MAGIC.len()] != MAGIC {
             return Err(self.corrupt("the file does not start with the registry magic"));
@@ -378,7 +378,9 @@ impl Inner {
 
     fn parse_record(&self, bytes: &[u8], offset: usize) -> Result<Option<Record>, CryptoError> {
         let rest = &bytes[offset..];
-        if rest.len() < RECORD_PREFIX_LEN {
+        // A power loss can keep an append's new length and lose its bytes,
+        // which then read as zeros. No record starts with a zero tag.
+        if rest.len() < RECORD_PREFIX_LEN || rest.iter().all(|byte| *byte == 0) {
             return Ok(None);
         }
         let tag = rest[0];
@@ -675,8 +677,13 @@ impl Inner {
         let existed = self.index_path.exists();
         let mut index = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(&self.index_path)?;
+        // A torn earlier line must not run into this id and hide it.
+        if !ends_a_line(&index)? {
+            writeln!(index)?;
+        }
         writeln!(index, "{key_id}")?;
         index.sync_all()?;
         if !existed {
@@ -699,6 +706,16 @@ impl Inner {
         self.file.sync_all()?;
         Ok(())
     }
+}
+
+/// Whether the next write to `file` starts on a line of its own.
+fn ends_a_line(file: &File) -> io::Result<bool> {
+    let Some(last_at) = file.metadata()?.len().checked_sub(1) else {
+        return Ok(true);
+    };
+    let mut last = [0u8; 1];
+    file.read_exact_at(&mut last, last_at)?;
+    Ok(last == *b"\n")
 }
 
 struct Record {
