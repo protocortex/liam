@@ -85,6 +85,8 @@ pub trait Store {
     fn database_path(&self) -> anyhow::Result<PathBuf>;
     /// Writes a verified snapshot of the store into `dir`.
     fn snapshot(&self, dir: &Path) -> anyhow::Result<()>;
+    /// Fails, changing nothing, when the snapshot in `dir` cannot go back over this store.
+    fn check_restorable(&self, dir: &Path) -> anyhow::Result<()>;
     /// Puts the snapshot in `dir` back in place of the store.
     fn restore(&self, dir: &Path) -> anyhow::Result<()>;
 }
@@ -335,6 +337,7 @@ fn abort_before_swap(env: &UpgradeEnv<'_>, progress: &Progress) -> anyhow::Resul
 /// Stops the job, puts the `.prev` binaries in `bin_dir` and the snapshot back
 /// and starts the job, waiting until it is ready.
 fn roll_back(env: &UpgradeEnv<'_>, bin_dir: Option<&Path>) -> anyhow::Result<()> {
+    env.store.check_restorable(&snapshot_dir(env.home))?;
     tracing::info!("rollback: stop, restore the binaries and the store, start");
     env.service.stop()?;
     let problems = {

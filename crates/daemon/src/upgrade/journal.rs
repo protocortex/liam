@@ -52,8 +52,8 @@ fn path(home: &Path) -> PathBuf {
 
 pub(super) fn read(home: &Path) -> anyhow::Result<Option<Entry>> {
     let path = path(home);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    let text = match std::fs::read(&path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error).with_context(|| format!("could not read {}", path.display()))
@@ -118,6 +118,20 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join(LIAM_DIR)).unwrap();
         std::fs::write(path(home.path()), "something else").unwrap();
+
+        // Act
+        let entry = read(home.path()).unwrap();
+
+        // Assert
+        assert_eq!(entry, Some(Entry::Held(HeldReason::Unknown)));
+    }
+
+    #[test]
+    fn an_entry_that_is_not_utf8_keeps_the_snapshot() {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(LIAM_DIR)).unwrap();
+        std::fs::write(path(home.path()), [0xff, 0xfe, 0x00]).unwrap();
 
         // Act
         let entry = read(home.path()).unwrap();

@@ -243,10 +243,12 @@ fn check_same_database(snapshot: &Path, database: &Path) -> anyhow::Result<()> {
     };
     anyhow::ensure!(
         taken_of == database,
-        "the snapshot in {} was taken of {}, not of {}",
+        "the snapshot in {} was taken of {}, not of {}, so it was not put back; rerun `liam \
+         --config <file> upgrade` with the config whose database_path is {}",
         snapshot.display(),
         taken_of.display(),
-        database.display()
+        database.display(),
+        taken_of.display()
     );
     Ok(())
 }
@@ -282,6 +284,10 @@ impl Store for LiveStore {
         write_atomically(&record, database.as_os_str().as_bytes(), ops)
             .with_context(|| format!("could not write {}", record.display()))?;
         copy_log(ops, &log_dir, dir)
+    }
+
+    fn check_restorable(&self, dir: &Path) -> anyhow::Result<()> {
+        check_same_database(dir, &self.database_path()?)
     }
 
     /// Opens neither the store being replaced, which may be what failed, nor the
@@ -656,6 +662,26 @@ mod tests {
         // Assert
         assert!(format!("{error:#}").contains("was taken of"), "{error:#}");
         assert_eq!(std::fs::read(&database).unwrap(), b"newer writes");
+    }
+
+    #[test]
+    fn a_snapshot_of_another_database_cannot_be_restored_and_says_which_config_to_use() {
+        // Arrange
+        let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (first, database) = live_store(one.path());
+        drop(block_on(first.open()).unwrap());
+        let snapshot = one.path().join("snapshot");
+        first.snapshot(&snapshot).unwrap();
+        let (second, _) = live_store(other.path());
+
+        // Act
+        let error = second.check_restorable(&snapshot).unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        let advice = format!("whose database_path is {}", database.display());
+        assert!(message.contains(&advice), "{message}");
+        assert!(message.contains("liam --config"), "{message}");
     }
 
     /// Does the real work and records the order of it.

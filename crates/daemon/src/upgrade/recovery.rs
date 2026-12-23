@@ -132,8 +132,9 @@ pub(super) fn not_ready_message(env: &UpgradeEnv<'_>) -> String {
     format!(
         "the daemon is not ready after the upgrade. It may have taken writes, so nothing was put \
          back: the old binaries stay as .prev files and the store snapshot is in {}. Run `liam \
-         doctor` to see why, fix it, then rerun `liam upgrade` to finish. To go back instead, see \
-         {MANUAL_RECOVERY}",
+         doctor` to see why, fix it, then rerun `liam upgrade` to finish. If the release itself \
+         cannot start, rerun install.sh (with the same --prefix, if you gave one) to install a \
+         newer one. To go back instead, see {MANUAL_RECOVERY}",
         snapshot_dir(env.home).display()
     )
 }

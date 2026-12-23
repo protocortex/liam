@@ -36,8 +36,16 @@ store since it was taken.
   binaries, the `.prev` files and the snapshot. Run `liam doctor`, fix what it
   names, then rerun `liam upgrade` to finish. Until the daemon is ready, each run
   fails the same way and removes nothing.
+  If the release itself cannot start, `liam upgrade` cannot reach a newer one, so
+  rerun `install.sh` (with the same `--prefix`, if you gave one):
+
+  ```sh
+  curl -fsSL https://github.com/protocortex/liam/releases/latest/download/install.sh | sh
+  ```
 - **While a restore is half finished**, `liamd` refuses to start and tells you to
-  run `liam upgrade`.
+  run `liam upgrade`. A snapshot is only put back over the database it was taken
+  of. If your config names another one, the command changes nothing and tells you
+  which `database_path` to pass with `liam --config <file> upgrade`.
 
 Release 0.2.0 does not record how far it got. When a newer liam finds the `.prev`
 files of an unfinished 0.2.0 upgrade, it assumes that the daemon served, so it

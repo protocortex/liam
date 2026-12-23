@@ -102,6 +102,8 @@ struct FakeStore {
     events: Events,
     database: PathBuf,
     fail_restore: bool,
+    /// The snapshot is of a database other than the configured one.
+    other_database: bool,
     /// Writes the snapshot as a file, which a later folder removal cannot delete.
     snapshot_as_file: bool,
     fail_snapshot: bool,
@@ -129,7 +131,12 @@ impl Store for FakeStore {
         std::fs::write(dir.join("meta.json"), b"snapshot")?;
         Ok(())
     }
+    fn check_restorable(&self, _dir: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.other_database, "another database");
+        Ok(())
+    }
     fn restore(&self, dir: &Path) -> anyhow::Result<()> {
+        self.check_restorable(dir)?;
         anyhow::ensure!(!self.fail_restore, "restore boom");
         anyhow::ensure!(dir.join("meta.json").is_file(), "no snapshot to restore");
         note(&self.events, "restore");
@@ -230,6 +237,7 @@ struct World {
     fail_start: bool,
     fail_stop: bool,
     fail_restore: bool,
+    other_database: bool,
     block_journal: bool,
     staging_is_file: bool,
     snapshot_as_file: bool,
@@ -259,6 +267,7 @@ impl World {
             fail_start: false,
             fail_stop: false,
             fail_restore: false,
+            other_database: false,
             block_journal: false,
             staging_is_file: false,
             snapshot_as_file: false,
@@ -364,6 +373,7 @@ impl World {
             events: self.events.clone(),
             database: self.home.path().join("data/liam.db"),
             fail_restore: self.fail_restore,
+            other_database: self.other_database,
             snapshot_as_file: self.snapshot_as_file,
             fail_snapshot: self.fail_snapshot,
             die_in_restore: self.die_in_restore,
@@ -1326,6 +1336,31 @@ fn a_store_that_a_daemon_used_before_the_lock_is_not_restored() {
     );
     assert!(!world.events().contains(&"restore".to_owned()));
     assert_eq!(world.bin_bytes("liam"), "new liam");
+}
+
+#[test]
+fn a_restore_over_another_database_changes_nothing() {
+    for entry in ["restoring", "swapping"] {
+        // Arrange
+        let mut world = World::new();
+        leave_a_killed_swap(&world);
+        world.write_journal(entry);
+        world.other_database = true;
+
+        // Act
+        let error = world.run(true).unwrap_err();
+
+        // Assert
+        assert!(
+            format!("{error:#}").contains("another database"),
+            "{error:#}"
+        );
+        assert_eq!(world.journal().as_deref(), Some(entry));
+        assert_eq!(world.bin_bytes("liam"), "new liam", "{entry}");
+        let events = world.events();
+        assert!(!events.contains(&"stop".to_owned()), "{events:?}");
+        assert!(!events.contains(&"start".to_owned()), "{events:?}");
+    }
 }
 
 #[test]
