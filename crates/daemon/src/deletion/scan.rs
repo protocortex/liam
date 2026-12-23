@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Finding what a delete destroys. One pass over the whole log, rolled-back
 //! runs included, collects the events whose rows sit under the target's key
-//! groups, then the fact writes and derived artifacts that cite them: those
-//! are sealed under keys of their own, so only an opened record shows what it
-//! cites.
+//! groups, then the fact writes, derived artifacts and entity pages that cite
+//! them: those are sealed under keys of their own, so only an opened record
+//! shows what it cites.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use futures_util::StreamExt;
-use liam_log::envelope::RowKind;
-use liam_log::event::{DerivedArtifact, LogPayload};
+use liam_log::envelope::{is_written_page, RowKind};
+use liam_log::event::{DerivedArtifact, LogPayload, NodeRow};
 use liam_log::reader::{LogReader, LogRecord, ReaderError};
 
 use super::target::{node_rows, DeleteTarget};
@@ -89,6 +89,11 @@ pub struct Found {
     pub node_ids: Vec<String>,
     /// The key groups of the target, then the row keys of every citing write.
     pub key_ids: Vec<String>,
+    /// The node and the text key of every page taken.
+    pub page_texts: Vec<(String, String)>,
+    /// The events of citing pages whose text shares its entity's key, as builds
+    /// before page keys wrote them. No key can be destroyed for these.
+    pub shared_page_events: Vec<String>,
 }
 
 /// Scans the log for `target`, whose subject key groups are `groups` (empty
@@ -113,6 +118,8 @@ struct State {
     /// Ids a later record may cite: events, nodes, and artifacts already doomed.
     doomed: BTreeSet<String>,
     keys: BTreeSet<String>,
+    page_texts: Vec<(String, String)>,
+    shared_page_events: Vec<String>,
     target_seen: bool,
 }
 
@@ -124,6 +131,8 @@ impl State {
             nodes: BTreeSet::new(),
             doomed: BTreeSet::new(),
             keys: groups.iter().cloned().collect(),
+            page_texts: Vec::new(),
+            shared_page_events: Vec::new(),
             target_seen: false,
         }
     }
@@ -140,9 +149,10 @@ impl State {
         }
         if self.is_target(target, record) {
             self.take_target(target, record)?;
-        } else if self.cites_doomed(&event.payload) {
+        } else if self.cites_doomed(&event.payload) && node_rows(&event.payload).is_empty() {
             self.take_citing(record);
         }
+        self.take_pages(record);
         Ok(())
     }
 
@@ -189,7 +199,50 @@ impl State {
                 .iter()
                 .any(|(_, event_id)| self.doomed.contains(event_id)),
             LogPayload::DerivedArtifact(artifact) => self.artifact_cites_doomed(artifact),
-            _ => false,
+            _ => node_rows(payload)
+                .into_iter()
+                .any(|node| self.page_cites_doomed(node)),
+        }
+    }
+
+    /// A page that lists no basis may quote anyone. It is rebuilt from its
+    /// mentions, so taking it costs nothing a reader cannot get back.
+    fn page_cites_doomed(&self, node: &NodeRow) -> bool {
+        is_written_page(node)
+            && !self.doomed.is_empty()
+            && (node.basis.is_empty()
+                || node
+                    .basis
+                    .iter()
+                    .any(|basis| self.doomed.contains(&basis.event_id)))
+    }
+
+    /// The text of a page goes when its entity is deleted or when it cites
+    /// doomed rows. In the second case only the text goes: the entity's row is
+    /// under a key of its own subject.
+    fn take_pages(&mut self, record: &LogRecord) {
+        for node in node_rows(&record.event.payload) {
+            let own = self.nodes.contains(&node.id);
+            if !own && !self.page_cites_doomed(node) {
+                continue;
+            }
+            let text = record
+                .row_keys
+                .iter()
+                .find(|row| row.kind == RowKind::PageText && row.row_id == node.id);
+            let event_id = &record.event.event_id;
+            match text {
+                Some(text) => {
+                    self.keys.insert(text.key_id.clone());
+                    self.page_texts.push((node.id.clone(), text.key_id.clone()));
+                }
+                // The entity's own key takes the text with it.
+                None if own => continue,
+                None => self.shared_page_events.push(event_id.clone()),
+            }
+            self.events.insert(event_id.clone());
+            self.doomed.insert(event_id.clone());
+            self.doomed.insert(node.id.clone());
         }
     }
 
@@ -225,6 +278,8 @@ impl State {
             event_ids: self.events.into_iter().collect(),
             node_ids: self.nodes.into_iter().collect(),
             key_ids: self.keys.into_iter().collect(),
+            page_texts: self.page_texts,
+            shared_page_events: self.shared_page_events,
         })
     }
 }
@@ -459,6 +514,60 @@ mod tests {
             found.key_ids,
             [ALICE, "key-art-1", "key-art-2", "key-art-3"]
         );
+    }
+
+    /// Bob's entity page, whose text rests on `basis`. `text_key` is `None` for
+    /// a page an earlier build sealed whole under bob's key.
+    fn page(index: u64, event_id: &str, basis: &[&str], text_key: Option<&str>) -> LogRecord {
+        let mut row = node(event_id, Some("bob"));
+        row.derivation = Some("inferred".into());
+        row.basis = basis
+            .iter()
+            .map(|event_id| BasisRef {
+                event_id: (*event_id).into(),
+                synthetic: false,
+            })
+            .collect();
+        let mut keys = vec![(event_id, RowKind::Node, BOB)];
+        keys.extend(text_key.map(|key| (event_id, RowKind::PageText, key)));
+        record(index, event_id, LogPayload::NodeWrite(row), &keys)
+    }
+
+    #[tokio::test]
+    async fn a_page_that_cites_the_target_or_nothing_at_all_loses_its_text_key_only() {
+        // Arrange
+        let log = reader(vec![
+            node_event(0, "e1", "n1", Some("alice"), ALICE),
+            node_event(1, "e2", "n2", Some("bob"), BOB),
+            page(2, "p1", &["e2", "e1"], Some("key-text-1")),
+            page(3, "p2", &["e2"], Some("key-text-2")),
+            page(4, "p3", &[], Some("key-text-3")),
+        ]);
+
+        // Act
+        let found = scan(&log, &alice(), &groups()).await.unwrap();
+
+        // Assert
+        assert_eq!(found.key_ids, [ALICE, "key-text-1", "key-text-3"]);
+        assert_eq!(found.node_ids, ["n1"], "bob's row stays");
+        assert_eq!(found.event_ids, ["e1", "p1", "p3"]);
+        assert!(found.shared_page_events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_citing_page_with_no_text_key_is_named_and_the_entitys_key_is_left_alone() {
+        // Arrange
+        let log = reader(vec![
+            node_event(0, "e1", "n1", Some("alice"), ALICE),
+            page(1, "p1", &["e1"], None),
+        ]);
+
+        // Act
+        let found = scan(&log, &alice(), &groups()).await.unwrap();
+
+        // Assert
+        assert_eq!(found.shared_page_events, ["p1"]);
+        assert_eq!(found.key_ids, [ALICE]);
     }
 
     #[tokio::test]

@@ -9,6 +9,16 @@ rows (summaries, facts, cache entries, tier and usage rows, snapshots), and
 scrubs the database. The data stays unreadable even where a copy of the log
 remains.
 
+The page of another entity can quote the subject. A delete takes the text out of
+every such page, old versions included. The entity keeps its row, its links and its
+other mentions, and the daemon writes the page again from the memories that are
+left at its next maintenance run. A memory that someone recorded about another
+subject is not a page. It stays, even if it names the deleted subject.
+
+The subject's name goes too. The job file holds it only until the log has been
+scanned, and the job then drops each line that names the subject from the daemon
+log and its rotated files.
+
 Only `liamd delete` destroys data, and it needs the daemon stopped. The `delete`
 tool is a dry run: it counts what a delete would destroy, store by store, and
 changes nothing.
@@ -27,6 +37,18 @@ metric). The daemon finishes open jobs when it starts, and refuses to start if
 one cannot finish, because rows of a half-deleted subject would otherwise be
 served.
 
+A delete removes every snapshot of the database, because each one holds the
+deleted rows:
+
+- **Consolidation snapshots.** If a consolidation run was interrupted, the delete
+  ends that run where it stopped. The steps it finished stay, and the next run
+  starts fresh. If a rollback was interrupted, the delete refuses, because the
+  rollback needs its snapshot. Start `liamd` once: it finishes the rollback, then
+  runs the open delete job.
+- **Upgrade snapshots.** The `upgrade-snapshot*` folders beside the database go
+  too, so you cannot go back to the older version by hand after a delete. If your
+  `database_path` is outside `~/.liam`, delete `~/.liam/upgrade-snapshot*` yourself.
+
 What to know before you rely on it:
 
 - Backups and cloud-synced copies of the database are out of reach. A copy made
@@ -34,6 +56,12 @@ What to know before you rely on it:
 - Losing the master key or the key registry (`keys.registry` in the log
   directory) loses all log content. There is no escrow. Make a recovery copy of
   the key with `liam key export`, as [Backing up the key](backup.md) says.
+- Versions up to 0.2.0 sealed a page's text under its entity's key. The first
+  `liamd delete --yes` gives each of those pages a key of its own, in the log and in
+  the archive. A copy of the log made before that still opens the old pages with the
+  entity's key.
+- A subject deleted with 0.2.0 or earlier can still be quoted in other entities'
+  pages. Its keys are gone, so a second delete of that subject finds nothing.
 - A client name is a claim, not an authenticated identity. `[admin].producers`
   guards against mistakes, and any client that claims an admin name can read the
   dry-run counts.

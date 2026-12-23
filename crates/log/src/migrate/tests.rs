@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 
 use super::*;
 use crate::crypto::TestMaster;
+use crate::envelope::tests::{page, seal_before_page_keys};
 use crate::envelope::OpeningReader;
 use crate::event::{LogPayload, NodeRow, CURRENT_SCHEMA_VERSION};
 use crate::fixtures::{compact_segments, parquet_path, wal_path};
@@ -418,4 +419,97 @@ fn holds_unsealed_records_stops_at_the_first_match_and_never_skips_earlier_damag
         // Assert
         assert_eq!(found, expected, "{name}");
     }
+}
+
+const ZSTD_LEVEL: i32 = 3;
+
+/// A log holding a note and a page sealed before pages had keys of their own,
+/// closed as Parquet.
+async fn log_with_an_old_page() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let page = page("page");
+    let note = node_event(1);
+    let sealed = [
+        seal_before_page_keys(&registry, &note),
+        seal_before_page_keys(&registry, &page),
+    ];
+    let config = WalConfig {
+        segment_max_bytes: 1,
+        rotate_interval_secs: u64::MAX,
+    };
+    let mut writer = WalWriter::open_with_system_clock(dir.path(), config).unwrap();
+    for event in &sealed {
+        writer.append(event).unwrap();
+    }
+    drop(writer);
+    compact_segments(dir.path(), &[0, 1]).await;
+    Fixture {
+        dir,
+        _keys: keys,
+        registry,
+        plain: vec![note, page],
+    }
+}
+
+fn split(fixture: &Fixture) -> u64 {
+    split_page_texts(
+        fixture.dir.path(),
+        &Sealer::new(Arc::clone(&fixture.registry)),
+        &fixture.registry,
+        ZSTD_LEVEL,
+    )
+    .unwrap()
+}
+
+fn payloads(events: &[(crate::LogOffset, LogEvent)]) -> Vec<&LogPayload> {
+    events.iter().map(|(_, event)| &event.payload).collect()
+}
+
+#[tokio::test]
+async fn an_old_page_in_the_log_gets_a_text_key_once_and_reads_back_the_same() {
+    // Arrange
+    let fixture = log_with_an_old_page().await;
+    let before = opened(&fixture).await;
+
+    // Act
+    let first = split(&fixture);
+    let second = split(&fixture);
+
+    // Assert
+    let after = opened(&fixture).await;
+    assert_eq!((first, second), (1, 0));
+    assert_eq!(payloads(&after), payloads(&before));
+    assert_eq!(after.len(), fixture.plain.len());
+    assert!(after.iter().zip(&before).all(|(a, b)| a.0 == b.0));
+}
+
+#[tokio::test]
+async fn an_old_page_in_the_archive_gets_a_text_key_too() {
+    // Arrange
+    let fixture = log_with_an_old_page().await;
+    let archive = tempfile::tempdir().unwrap();
+    let policy = crate::archive::ArchivePolicy {
+        after_days: 0,
+        zstd_level: ZSTD_LEVEL,
+    };
+    let moved = crate::archive::archive_partitions(
+        fixture.dir.path(),
+        archive.path(),
+        policy,
+        i64::MAX,
+        &crate::archive::NoFault,
+    )
+    .unwrap();
+    let before = opened(&fixture).await;
+
+    // Act
+    let first = split(&fixture);
+    let second = split(&fixture);
+
+    // Assert
+    assert!(!moved.archived.is_empty());
+    assert_eq!((first, second), (1, 0));
+    assert_eq!(payloads(&opened(&fixture).await), payloads(&before));
 }

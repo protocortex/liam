@@ -841,9 +841,9 @@ async fn resynthesize_stale(
                 server.page_retries().clear(&node_id);
                 carry_mentions_to_the_new_page(store, write_source).await;
                 match record_fingerprint(store, &subject, scope.as_deref()).await {
-                    Ok(()) => tracing::info!(subject, "entity resynthesized"),
+                    Ok(()) => tracing::info!(entity = node_id.as_str(), "entity resynthesized"),
                     Err(e) => {
-                        tracing::warn!(subject, error = %e, "failed to mark entity synthesized")
+                        tracing::warn!(entity = node_id.as_str(), error = %e, "failed to mark entity synthesized")
                     }
                 }
             }
@@ -873,7 +873,8 @@ async fn forget_retries_with_new_mentions(
     }
 }
 
-/// Logs a failed page build and remembers it: a warning the first time and
+/// Logs a failed page build by the id of the entity, never its name, which a
+/// delete could not take back out of the log, and remembers it: a warning the first time and
 /// again when the entity is given up on for now, a debug line between.
 async fn note_failed_build(
     server: &MemoryServer,
@@ -893,13 +894,13 @@ async fn note_failed_build(
     };
     match failure {
         page_retry::Failure::First => {
-            tracing::warn!(subject, %error, "entity resynthesis failed");
+            tracing::warn!(entity = id.as_str(), %error, "entity resynthesis failed");
         }
         page_retry::Failure::Again => {
-            tracing::debug!(subject, %error, "entity resynthesis failed again");
+            tracing::debug!(entity = id.as_str(), %error, "entity resynthesis failed again");
         }
         page_retry::Failure::GivenUp => tracing::warn!(
-            subject, %error,
+            entity = id.as_str(), %error,
             "entity resynthesis failed again; giving up on it until it changes or the pause ends"
         ),
     }
@@ -1078,7 +1079,7 @@ mod tests {
     /// A `MemoryServer` wrapping `store`, backed by mock model doubles that
     /// never touch a real embedder or LLM: enough for
     /// `maintenance_tick` to reach the store it holds, nothing else.
-    fn test_server(store: Arc<DefaultGraph>) -> MemoryServer {
+    pub(crate) fn test_server(store: Arc<DefaultGraph>) -> MemoryServer {
         MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30)
     }
 

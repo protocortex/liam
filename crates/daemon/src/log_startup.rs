@@ -213,6 +213,7 @@ pub(crate) mod test_support {
             database_path: database_in(dir).to_str().unwrap().to_string(),
             socket_path: dir.join("liamd.sock").to_str().unwrap().to_string(),
             embedding_dims: DIMS,
+            log_file: daemon_log_in(dir).to_str().unwrap().to_string(),
             ..Config::default()
         };
         config.log.dir = Some(log_dir_in(dir).to_str().unwrap().to_string());
@@ -226,6 +227,11 @@ pub(crate) mod test_support {
             master_key: Some(crate::config::MasterKeySource::File),
             key_file: Some(dir.join("master.key").to_str().unwrap().to_string()),
         }
+    }
+
+    /// Inside `dir`, because a delete rewrites the daemon log.
+    pub(crate) fn daemon_log_in(dir: &Path) -> PathBuf {
+        dir.join("liamd.log")
     }
 
     pub(crate) fn log_dir_in(dir: &Path) -> PathBuf {

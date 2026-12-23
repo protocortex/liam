@@ -69,6 +69,8 @@ pub enum DeadlineAlert {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteJob {
     pub id: String,
+    /// Read by the log scan only. The subject is dropped once the scan has
+    /// saved its ids, or when the job ends without one.
     pub target: DeleteTarget,
     pub state: JobState,
     /// Epoch milliseconds.
@@ -189,6 +191,23 @@ impl JobStore {
                 self.path.display()
             )
         })
+    }
+
+    /// Drops the subject from every job that is over, for the ones an earlier
+    /// build finished, and returns the ids of all finished jobs.
+    pub fn forget_finished_subjects(&self) -> anyhow::Result<Vec<String>> {
+        let mut finished = Vec::new();
+        for mut job in self.load()? {
+            if !job.state.is_final() {
+                continue;
+            }
+            if job.target.subject().is_some() {
+                job.target.forget_subject();
+                self.save(&job)?;
+            }
+            finished.push(job.id);
+        }
+        Ok(finished)
     }
 
     /// Adds the `notices` job `id` does not have yet, so a step that runs

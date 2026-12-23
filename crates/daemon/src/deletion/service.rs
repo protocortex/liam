@@ -15,11 +15,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use anyhow::Context;
 use liam_log::crypto::KeyRegistry;
 use liam_log::reader::LogReader;
 use liam_store::{Clock, DefaultGraph, DeletionRecord, LineageHits, LineageTarget};
 
 use super::batch_lineage::{BatchCanceller, NoProviderDelete};
+use super::daemon_log;
 use super::job::{job_file_path_for, DeadlineAlert, DeleteJob, Failure, JobState, JobStore};
 use super::memory::NodeState;
 use super::registry::LineageRegistry;
@@ -29,7 +31,8 @@ use super::target::DeleteTarget;
 use crate::config::Config;
 use crate::storelock::StoreLock;
 use liam_daemon::consolidation::probe_set::{forget_expected_ids, probe_set_path_for};
-use liam_daemon::models::resolve_snapshot_dir;
+use liam_daemon::consolidation::run::{end_unfinished_run, rollback_is_pending};
+use liam_daemon::models::{resolve_log_file, resolve_snapshot_dir};
 
 /// Where a job stops in a test, standing in for a crash. The step before it has
 /// been saved and the step after it has not started.
@@ -54,6 +57,9 @@ pub enum DeleteError {
     /// The target cannot be deleted as asked. Nothing was destroyed and the job
     /// is cancelled.
     Refused(ScanError),
+    /// A consolidation rollback is half done and needs a snapshot the delete
+    /// would remove. Nothing was changed.
+    RollbackPending,
     UnknownJob(String),
     /// The job has destroyed a key, or is past the point of destroying, so it
     /// can only be finished.
@@ -78,6 +84,12 @@ impl fmt::Display for DeleteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(error) => write!(f, "the delete was refused: {error}"),
+            Self::RollbackPending => write!(
+                f,
+                "a consolidation rollback was interrupted and still needs its snapshot, which a \
+                 delete removes; start liamd once to finish it, and the daemon then runs the \
+                 open delete jobs"
+            ),
             Self::UnknownJob(id) => write!(f, "there is no delete job {id}"),
             Self::CancelRefused { job_id, state } => write!(
                 f,
@@ -146,7 +158,9 @@ pub struct DeleteDeps {
     pub registry: LineageRegistry,
     /// A reader that opens sealed records.
     pub reader: Arc<dyn LogReader>,
-    pub probe_set: PathBuf,
+    pub database_path: PathBuf,
+    /// The daemon's log file, `None` when it logs to stderr.
+    pub daemon_log: Option<PathBuf>,
     pub clock: Arc<dyn Clock>,
     pub deadline_days: u32,
 }
@@ -227,7 +241,8 @@ impl DeleteService {
                 keys: parts.keys,
                 registry,
                 reader: parts.reader,
-                probe_set: probe_set_path_for(database_path),
+                database_path: database_path.to_path_buf(),
+                daemon_log: resolve_log_file(config, database_path)?,
                 clock: parts.clock,
                 deadline_days: config.deletion.deadline_days,
             },
@@ -285,6 +300,9 @@ impl DeleteService {
     /// step it failed at.
     pub async fn run(&self, id: &str) -> Result<RunOutcome, DeleteError> {
         let mut job = self.load(id)?;
+        if !job.state.is_final() && rollback_is_pending(&self.deps.database_path)? {
+            return Err(DeleteError::RollbackPending);
+        }
         if job.state == JobState::Failed {
             let failure = job.failure.take();
             job.state = failure.map_or(JobState::Requested, |failure| failure.at);
@@ -349,6 +367,7 @@ impl DeleteService {
             .await?;
         }
         job.state = JobState::Cancelled;
+        job.target.forget_subject();
         self.save(&job)?;
         tracing::info!(job = %job.id, "delete job cancelled");
         Ok(())
@@ -405,6 +424,7 @@ impl DeleteService {
                 Err(DeleteError::Step(error)) => return self.fail(job, &error),
                 Err(DeleteError::Refused(error)) => {
                     job.state = JobState::Cancelled;
+                    job.target.forget_subject();
                     job.failure = Some(Failure {
                         at: JobState::Requested,
                         reason: error.to_string(),
@@ -457,9 +477,24 @@ impl DeleteService {
     async fn start(&self, job: &mut DeleteJob) -> Result<Next, DeleteError> {
         let found = find(&self.deps.store, self.deps.reader.as_ref(), &job.target).await?;
         self.ensure_known(&found.key_ids)?;
+        if !found.shared_page_events.is_empty() {
+            return Err(DeleteError::Step(anyhow::anyhow!(
+                "{} entity pages that quote the target share a key with their entity; stop \
+                 liamd and run `liamd delete --resume`, which gives them keys of their own",
+                found.shared_page_events.len()
+            )));
+        }
+        // A page split off by a rewrite of the log has no key in the store yet.
+        self.deps
+            .store
+            .record_page_text_keys(&found.page_texts)
+            .await
+            .map_err(|error| DeleteError::Step(error.into()))?;
         job.event_ids = found.event_ids;
         job.key_ids = found.key_ids;
         job.node_ids = self.resolved(job).await?.node_ids;
+        self.forget_in_daemon_log(&job.target)?;
+        job.target.forget_subject();
         job.state = JobState::Destroying;
         self.save(job)?;
         tracing::info!(
@@ -470,6 +505,20 @@ impl DeleteService {
         );
         self.crash_at(CrashPoint::AfterScan)?;
         Ok(Next::Continue)
+    }
+
+    fn forget_in_daemon_log(&self, target: &DeleteTarget) -> anyhow::Result<()> {
+        let (Some(log), Some(subject)) = (&self.deps.daemon_log, target.subject()) else {
+            return Ok(());
+        };
+        let lines = daemon_log::forget_subject(log, subject).with_context(|| {
+            format!(
+                "could not take the subject out of the log {}",
+                log.display()
+            )
+        })?;
+        tracing::info!(lines, "log lines that named the subject removed");
+        Ok(())
     }
 
     async fn destroy(&self, job: &mut DeleteJob) -> Result<Next, DeleteError> {
@@ -526,6 +575,11 @@ impl DeleteService {
 
     async fn purge(&self, job: &mut DeleteJob) -> Result<Next, DeleteError> {
         let target = self.resolved(job).await?;
+        // Before its snapshot goes, so a run never outlives what it would
+        // restore from.
+        if let Some(run_id) = end_unfinished_run(&self.deps.database_path)? {
+            tracing::warn!(%run_id, "an unfinished consolidation run ended early, its snapshot goes with the delete");
+        }
         for index in 0..self.deps.registry.store_count() {
             self.deps.registry.purge_at(index, &target).await?;
             self.crash_at(CrashPoint::AfterStorePurged(index))?;
@@ -542,7 +596,7 @@ impl DeleteService {
         }
         self.crash_at(CrashPoint::AfterScrub)?;
         let nodes: HashSet<String> = job.node_ids.iter().cloned().collect();
-        forget_expected_ids(&self.deps.probe_set, &nodes)?;
+        forget_expected_ids(&probe_set_path_for(&self.deps.database_path), &nodes)?;
         let target = self.resolved(job).await?;
         let residuals = self.deps.registry.verify_all(&target).await?;
         if !residuals.is_empty() {
@@ -556,10 +610,30 @@ impl DeleteService {
                 stores.join(", ")
             )));
         }
+        // Redacting frees pages that hold the name, so they are scrubbed too.
+        let named = self.deps.store.redact_removal(&job.id).await;
+        let named = named.map_err(|error| DeleteError::Step(error.into()))?;
+        let named = forget_finished(&self.deps.jobs, &self.deps.store).await? || named;
+        if named && scrub_database(&self.deps.store).await? == ScrubOutcome::Incomplete {
+            return Ok(Next::Stop(RunOutcome::ScrubPending));
+        }
+        // A job that an earlier build scanned still names its subject here.
+        self.forget_in_daemon_log(&job.target)?;
+        job.target.forget_subject();
         self.crash_at(CrashPoint::BeforeDone)?;
         self.move_to(job, JobState::Done)?;
         Ok(Next::Stop(RunOutcome::Done))
     }
+}
+
+/// Drops the subject names earlier builds left behind for jobs that are over,
+/// and says whether the database held any.
+pub(super) async fn forget_finished(jobs: &JobStore, store: &DefaultGraph) -> anyhow::Result<bool> {
+    let mut named = false;
+    for job_id in jobs.forget_finished_subjects()? {
+        named |= store.redact_removal(&job_id).await?;
+    }
+    Ok(named)
 }
 
 /// What a delete of a target would do.

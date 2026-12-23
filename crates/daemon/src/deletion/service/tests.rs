@@ -99,7 +99,8 @@ impl Env {
             keys: parts.keys,
             registry,
             reader: parts.reader,
-            probe_set: probe_set_path_for(&self.database()),
+            database_path: self.database(),
+            daemon_log: None,
             clock: parts.clock,
             deadline_days: DEADLINE_DAYS,
         }

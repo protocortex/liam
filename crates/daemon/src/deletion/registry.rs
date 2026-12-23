@@ -66,8 +66,13 @@ impl LineageRegistry {
                 canceller,
             ));
         }
+        let snapshots = SnapshotLineage::new(snapshot_dir.to_path_buf());
+        let snapshots = match database_path.parent() {
+            Some(state_dir) if state_dir.is_dir() => snapshots.with_upgrades_in(state_dir),
+            _ => snapshots,
+        };
         Ok(registry
-            .with(SnapshotLineage::new(snapshot_dir.to_path_buf()))
+            .with(snapshots)
             .with(StateFileLineage::new(
                 manifest_path_for(database_path),
                 history_path_for(database_path),

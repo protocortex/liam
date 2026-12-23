@@ -6,10 +6,13 @@
 
 use std::fmt;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use liam_daemon::event_log;
+use liam_log::envelope::Sealer;
+use liam_log::migrate::{holds_sealed_records, split_page_texts};
 use liam_store::{validate_scope, Clock, SystemClock};
 
 use super::job::{job_file_path_for, DeadlineAlert, DeleteJob, JobStore};
@@ -66,6 +69,12 @@ pub async fn run(
     let log_dir = resolve_log_dir(config, &database_path)?;
     let lock = StoreLock::acquire(&database_path)
         .map_err(|source| anyhow::Error::new(StoreHeld).context(format!("{source:#}")))?;
+    if matches!(
+        action,
+        DeleteAction::Request { yes: true, .. } | DeleteAction::Resume(_)
+    ) {
+        split_page_keys(config, &log_dir).await?;
+    }
     let (store, keys) = open_store_for_delete(config, &database_path, &log_dir).await?;
     let keys = keys.context(
         "the log is plaintext, so nothing in it can be deleted by key; \
@@ -89,6 +98,29 @@ pub async fn run(
         }
         DeleteAction::Status => unreachable!("status returned before the store was opened"),
     }
+}
+
+/// Gives the text of each entity page a key of its own where an earlier build
+/// sealed it under the entity's, so a delete can destroy the text alone. It
+/// rewrites closed log files, so it runs before the store opens the log.
+async fn split_page_keys(config: &Config, log_dir: &Path) -> anyhow::Result<()> {
+    if !holds_sealed_records(log_dir)? {
+        return Ok(());
+    }
+    let Some(keys) = event_log::open_key_registry(log_dir, &config.encryption)? else {
+        return Ok(());
+    };
+    let (dir, level) = (log_dir.to_path_buf(), config.archive.zstd_level);
+    let split = tokio::task::spawn_blocking(move || {
+        split_page_texts(&dir, &Sealer::new(Arc::clone(&keys)), &keys, level)
+    })
+    .await
+    .context("the rewrite of the page texts did not finish")?
+    .context("the entity pages in the log could not be given keys of their own")?;
+    if split > 0 {
+        tracing::info!(pages = split, "entity pages sealed under keys of their own");
+    }
+    Ok(())
 }
 
 async fn request(

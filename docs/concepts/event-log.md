@@ -57,6 +57,14 @@ existed holds a plain `Voided` record instead, which has no reason, so a replay
 skips the event and recreates no row. Schema version 7 adds the record; a build
 that reads only version 6 refuses a log that holds one.
 
+## Entity pages
+
+An entity page quotes memories of other subjects. Its row is sealed under the key
+of its entity, and its text and the list of events it quotes are sealed as a second
+row under a key of their own. Deleting a quoted subject destroys that key, so the
+page reads back as an entity with no text. Schema version 8 adds the second row; a
+build that reads only version 7 refuses a log that holds one.
+
 ## Refused at open
 
 The database remembers which log it belongs to. If you delete the log directory

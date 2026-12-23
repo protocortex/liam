@@ -16,12 +16,13 @@ use legacy::{LegacyEvent, LegacyPayload};
 
 /// Schema version this build writes and the newest it can read. Version 2 adds
 /// the fact payloads, version 4 the derived artifacts and version 5 the usage,
-/// feedback and tier payloads, version 6 the sealed payload and version 7 the
-/// quarantined payload, which an older build cannot replay. Version 3 adds the derivation and basis of a node row, which
+/// feedback and tier payloads, version 6 the sealed payload, version 7 the
+/// quarantined payload and version 8 the page text row of a sealed payload,
+/// which an older build cannot replay. Version 3 adds the derivation and basis of a node row, which
 /// changes its layout, so frames of versions before it are read through
 /// [`legacy`]. Every frame comes back stamped with this version, since what
 /// is returned is the current representation of the event.
-pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+pub const CURRENT_SCHEMA_VERSION: u32 = 8;
 
 /// The first version whose node rows carry a derivation and a basis.
 pub(crate) const NODE_DERIVATION_SCHEMA_VERSION: u32 = 3;
@@ -984,9 +985,9 @@ mod tests {
         let decoded = LogEvent::decode(&frame);
         let encoded = event.encode().expect("encode event");
 
-        // Assert
+        // Assert: only the version byte moved on since this frame was written
         assert_eq!(decoded, Ok(event));
-        assert_eq!(encoded, frame);
+        assert_eq!(encoded[1..], frame[1..]);
     }
 
     #[test]
@@ -1359,8 +1360,8 @@ mod tests {
     }
 
     #[test]
-    fn this_build_writes_schema_version_seven() {
+    fn this_build_writes_schema_version_eight() {
         // Assert
-        assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 8);
     }
 }

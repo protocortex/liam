@@ -4,6 +4,7 @@
 //! control before it, and any residual left on purpose is caught by the one
 //! detector that watches its class.
 
+mod derived_text;
 mod detect;
 mod fixture;
 

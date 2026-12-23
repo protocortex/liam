@@ -1064,8 +1064,17 @@ impl MemoryServer {
             .store()
             .await
             .map_err(|e| format!("{}: {e}", entity_id.as_str()))?;
-        self.resynthesize_entity_as(&store, entity_id, deadline, None)
-            .await
+        let built = self
+            .resynthesize_entity_as(&store, entity_id.clone(), deadline, None)
+            .await;
+        let Err(error) = built else {
+            return Ok(());
+        };
+        let name = match store.get(&entity_id, liam_store::Millis::now()).await {
+            Ok(Some(entity)) => entity.label,
+            _ => entity_id.as_str().to_owned(),
+        };
+        Err(format!("{name}: {error}"))
     }
 
     /// `resynthesize_entity` with the new page written under `write_source`
@@ -1073,6 +1082,9 @@ impl MemoryServer {
     /// cancels the write and the supersession that comes with it. Works on the
     /// caller's `store`, never locking the slot again: a second read behind a
     /// queued restore would deadlock.
+    ///
+    /// An error does not name the entity, because the daemon logs it and a
+    /// delete must not leave a subject's name there.
     ///
     /// The steps: read the entity and its recorded mentions, give each a
     /// vector, build the page, embed it, write it. An entity with no mention
@@ -1087,22 +1099,14 @@ impl MemoryServer {
         let now = liam_store::Millis::now();
         let candidate = match store.get(&entity_id, now).await {
             Ok(Some(c)) => c,
-            Ok(None) => {
-                return Err(format!(
-                    "{}: entity vanished before its page could be built",
-                    entity_id.as_str()
-                ))
-            }
-            Err(e) => return Err(format!("{}: {e}", entity_id.as_str())),
+            Ok(None) => return Err("the entity vanished before its page could be built".to_owned()),
+            Err(e) => return Err(e.to_string()),
         };
-        let label = candidate.label.clone();
         self.write_page(store, candidate, deadline, write_source)
             .await
-            .map_err(|e| format!("{label}: {e}"))
     }
 
-    /// The steps after the entity is read; an error carries no entity label,
-    /// the caller adds it.
+    /// The steps after the entity is read.
     async fn write_page(
         &self,
         store: &DefaultGraph,
@@ -1110,7 +1114,7 @@ impl MemoryServer {
         deadline: tokio::time::Instant,
         write_source: Option<&str>,
     ) -> Result<(), String> {
-        let label = candidate.label.clone();
+        let entity = candidate.id.clone();
         let mut rows = store
             .mentions(
                 &candidate.id,
@@ -1131,7 +1135,11 @@ impl MemoryServer {
                     .is_some_and(|s| liam_store::scope_is_within(s, scope))
             });
         }
-        tracing::debug!(entity = %label, mentions = rows.len(), "building the entity page");
+        tracing::debug!(
+            entity = entity.as_str(),
+            mentions = rows.len(),
+            "building the entity page"
+        );
         let mentions = tokio::time::timeout_at(deadline, self.page_mentions(store, &rows))
             .await
             .map_err(|_| "timed out embedding the mentions".to_string())??;
@@ -1141,7 +1149,10 @@ impl MemoryServer {
         let legacy = candidate.retrieved.is_inferred()
             && entity_page::is_legacy_page(candidate.retrieved.as_text(), &candidate.attributes);
         if page.source_ids.is_empty() && !legacy {
-            tracing::debug!(entity = %label, "the entity has no mention, so it gets no page");
+            tracing::debug!(
+                entity = entity.as_str(),
+                "the entity has no mention, so it gets no page"
+            );
             return Ok(());
         }
         let sources: Vec<liam_store::Candidate> = rows

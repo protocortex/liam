@@ -150,26 +150,68 @@ impl<B: Backend> LineageStore for BloomLineage<B> {
     }
 }
 
-/// Snapshots of the database. Every one predates a delete, which runs with the
-/// daemon stopped, so a delete zeroes and unlinks them all.
+/// What the name of every folder `liam upgrade` keeps a store copy in starts
+/// with. Each holds a database copy, a log copy and the key registry of that
+/// moment, whose keys would open rows a delete shredded.
+const UPGRADE_SNAPSHOT_PREFIX: &str = "upgrade-snapshot";
+
+/// Snapshots of the database: the consolidation runs' and the ones an upgrade
+/// kept. Every one predates a delete, which runs with the daemon stopped, so a
+/// delete zeroes and unlinks them all.
 pub struct SnapshotLineage {
     dir: PathBuf,
+    /// Where the upgrade folders are looked for, `None` to leave them out.
+    state_dir: Option<PathBuf>,
 }
 
 impl SnapshotLineage {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            state_dir: None,
+        }
+    }
+
+    /// Also covers the folders an upgrade left in `state_dir`.
+    pub fn with_upgrades_in(mut self, state_dir: &Path) -> Self {
+        self.state_dir = Some(state_dir.to_path_buf());
+        self
+    }
+
+    fn upgrade_dirs(&self) -> io::Result<Vec<PathBuf>> {
+        let Some(state_dir) = &self.state_dir else {
+            return Ok(Vec::new());
+        };
+        let mut dirs = Vec::new();
+        for entry in fs::read_dir(state_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if entry.file_type()?.is_dir()
+                && name.to_string_lossy().starts_with(UPGRADE_SNAPSHOT_PREFIX)
+            {
+                dirs.push(entry.path());
+            }
+        }
+        Ok(dirs)
     }
 
     fn files(&self) -> Result<Vec<PathBuf>> {
         let mut found = Vec::new();
-        collect_files(&self.dir, &mut found).map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        let mut dirs = self
+            .upgrade_dirs()
+            .map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        dirs.push(self.dir.clone());
+        for dir in dirs {
+            collect_files(&dir, &mut found).map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        }
         found.sort();
+        found.dedup();
         Ok(found)
     }
 
     fn relative(&self, file: &Path) -> String {
         file.strip_prefix(&self.dir)
+            .or_else(|_| file.strip_prefix(self.state_dir.as_deref().unwrap_or(&self.dir)))
             .unwrap_or(file)
             .display()
             .to_string()
@@ -247,6 +289,14 @@ impl LineageStore for SnapshotLineage {
             }
         }
         remove_empty_dirs(&self.dir);
+        for dir in self
+            .upgrade_dirs()
+            .map_err(|error| failed(SNAPSHOT_STORE, error))?
+        {
+            remove_empty_dirs(&dir);
+            // Fails while the directory still holds a file, which is the point.
+            let _ = fs::remove_dir(&dir);
+        }
         Ok(PurgeReport { removed })
     }
 
@@ -470,6 +520,34 @@ mod tests {
                 "run-2/snapshot.db"
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn the_store_copies_an_upgrade_left_go_whole_and_nothing_beside_them_does() {
+        // Arrange
+        let state = TempDir::new().unwrap();
+        let kept = state.path().join("upgrade-snapshot-kept-1");
+        let current = state.path().join("upgrade-snapshot");
+        for dir in [&kept, &current] {
+            fs::create_dir_all(dir.join("log")).unwrap();
+            fs::write(dir.join("snapshot.db"), b"text").unwrap();
+            fs::write(dir.join("log/keys.registry"), b"keys").unwrap();
+        }
+        fs::write(state.path().join("liam.db"), b"live").unwrap();
+        let none = SnapshotLineage::new(state.path().join("snapshots"));
+        let store =
+            SnapshotLineage::new(state.path().join("snapshots")).with_upgrades_in(state.path());
+
+        // Act
+        let without = none.find(&target(&[], &[])).await.unwrap();
+        let found = store.find(&target(&[], &[])).await.unwrap();
+        let report = store.purge(&target(&[], &[])).await.unwrap();
+
+        // Assert
+        assert_eq!((without.total(), found.total(), report.removed), (0, 4, 4));
+        assert!(!kept.exists() && !current.exists());
+        assert!(state.path().join("liam.db").exists());
+        assert!(store.verify(&target(&[], &[])).await.unwrap().is_empty());
     }
 
     #[tokio::test]

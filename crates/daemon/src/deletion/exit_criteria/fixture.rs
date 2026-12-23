@@ -28,7 +28,7 @@ use crate::deletion::target::DeleteTarget;
 use crate::deletion::test_support::{sealed_subjects_with, Subjects};
 use crate::extraction::cache::cache_path;
 use crate::extraction::cache::fixture::plant;
-use crate::log_startup::test_support::{database_in, log_dir_in, DIMS};
+use crate::log_startup::test_support::{daemon_log_in, database_in, log_dir_in, DIMS};
 use crate::metrics::alerts::state_path_for;
 use crate::storelock::StoreLock;
 use crate::tiering::usage::UsageRecorder;
@@ -125,6 +125,10 @@ impl Fixture {
 
     pub fn snapshot_dir(&self) -> PathBuf {
         resolve_snapshot_dir(&self.subjects.config, &self.database()).unwrap()
+    }
+
+    pub fn daemon_log_file(&self) -> PathBuf {
+        daemon_log_in(self.dir.path())
     }
 
     pub fn archive_dir(&self) -> PathBuf {

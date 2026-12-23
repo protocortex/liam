@@ -5,6 +5,7 @@
 pub(crate) mod batch_lineage;
 pub(crate) mod batch_store;
 mod command;
+mod daemon_log;
 #[cfg(test)]
 mod exit_criteria;
 mod files;
@@ -39,6 +40,7 @@ use job::{DeadlineAlert, JobStore};
 pub use memory::NodeState;
 pub use preview::DeletePreview;
 pub use scan::ScanError;
+use scrub::{scrub_database, ScrubOutcome};
 pub use service::DeleteError;
 use service::{DeleteJobPending, DeleteService, StoreParts};
 pub use target::DeleteTarget;
@@ -87,12 +89,20 @@ pub async fn resume_pending(
     states: Vec<Arc<dyn NodeState>>,
     lock: &storelock::StoreLock,
 ) -> anyhow::Result<()> {
-    let open = JobStore::new(job_file_path_for(database_path))
+    let jobs = JobStore::new(job_file_path_for(database_path));
+    let open = jobs
         .load()?
         .iter()
         .filter(|job| !job.state.is_final())
         .count();
     if open == 0 {
+        if service::forget_finished(&jobs, &store).await?
+            && scrub_database(&store).await? == ScrubOutcome::Incomplete
+        {
+            tracing::warn!(
+                "names of deleted subjects may stay in the database until its next scrub"
+            );
+        }
         return Ok(());
     }
     let keys =
