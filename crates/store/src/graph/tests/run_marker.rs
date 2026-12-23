@@ -3,6 +3,7 @@
 //! run whatever its payload, and leaves other runs and client writes alone. Each
 //! test uses a real WAL and database file in its own temp directory.
 
+use super::fact_log::replica;
 use super::support::{capture_logs, captured_logs, count, fact, fact_at, Env};
 use super::*;
 use crate::types::relation;
@@ -431,6 +432,40 @@ async fn a_replay_resumed_after_a_skipped_run_write_still_moves_the_client_write
         .unwrap()
         .len();
     assert_eq!(edge_count, 1);
+}
+
+#[tokio::test]
+async fn a_replay_resumed_on_the_unrestored_store_applies_a_client_page_as_logged() {
+    // Arrange: the store holds the run's page and dies before it applies the
+    // client's page, which the log has after the marker.
+    let env = Env::new();
+    let (live, log) = env.open::<DefaultBackend>("live.db", clock()).await;
+    let original = live.upsert_by(page("client")).await.unwrap();
+    let rewritten = live.upsert_by(page(RUN_SOURCE)).await.unwrap();
+    let unrestored = replica(&env, &log, "unrestored.db").await;
+    unrestored.catch_up().await.unwrap();
+    live.mark_run_rolled_back(RUN).await.unwrap();
+    let renewed = live.upsert_by(page("client")).await.unwrap();
+    drop((live, log));
+
+    // Act
+    let report = unrestored.catch_up().await.unwrap();
+
+    // Assert
+    assert_eq!(report.quarantined, 0);
+    let mut expected = [
+        version(&original, false),
+        version(&rewritten, false),
+        version(&renewed, true),
+    ];
+    expected.sort();
+    assert_eq!(versions(&unrestored).await, expected);
+    drop(unrestored);
+    let (rebuilt, report) = rebuild_fresh(&env).await;
+    assert_eq!(report.replayed.quarantined, 0);
+    let mut expected = [version(&original, false), version(&renewed, true)];
+    expected.sort();
+    assert_eq!(versions(&rebuilt).await, expected);
 }
 
 #[tokio::test]

@@ -137,11 +137,13 @@ impl<B: Backend> Graph<B> {
         // before the first record is applied.
         let mut ahead = scan_ahead(reader.scan_through(cursor, head)).await?;
         // A write past the cursor can build on a run's write behind it, so what
-        // was rolled back is read from the whole log.
+        // was rolled back is read from the whole log. The marker can be behind
+        // the cursor too, so its absence past it does not make the scan needless.
         if cursor.is_some() {
             ahead.rolled_back = scan_ahead(reader.scan_through(None, head))
                 .await?
                 .rolled_back;
+            self.forget_held_rows(&mut ahead.rolled_back).await?;
         }
         tracing::debug!(
             voided = ahead.voided.len(),
@@ -212,6 +214,42 @@ impl<B: Backend> Graph<B> {
             );
         }
         Ok(report)
+    }
+
+    /// Keeps as missing only the run rows the store does not hold. A process
+    /// that died between the marker and the restore left the run's rows in
+    /// place, and the client writes that follow apply to them as logged.
+    async fn forget_held_rows(&self, rolled_back: &mut RolledBack) -> Result<()> {
+        let mut nodes = Vec::new();
+        for id in rolled_back.missing_nodes() {
+            if self.holds(&WrittenRow::Node(id)).await? {
+                nodes.push(id.to_owned());
+            }
+        }
+        let mut facts = Vec::new();
+        for id in rolled_back.missing_facts() {
+            if self.holds(&WrittenRow::Fact(id)).await? {
+                facts.push(id.to_owned());
+            }
+        }
+        if !nodes.is_empty() || !facts.is_empty() {
+            tracing::info!(
+                nodes = nodes.len(),
+                facts = facts.len(),
+                "replay: the store still holds rows of a rolled-back run"
+            );
+        }
+        rolled_back.forget_held(&nodes, &facts);
+        Ok(())
+    }
+
+    async fn holds(&self, row: &WrittenRow<'_>) -> Result<bool> {
+        let (sql, id) = row.exists_query_and_id();
+        Ok(!self
+            .backend
+            .query(sql, &[Value::from(id)])
+            .await?
+            .is_empty())
     }
 
     async fn replay_event(

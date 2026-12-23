@@ -118,8 +118,9 @@ pub(super) struct RolledBack {
     /// Fact versions that skipped writes would have inserted, with the
     /// versions each of those writes closed.
     missing: HashMap<String, Vec<String>>,
-    /// Lineages that skipped writes would have created.
-    lineages: HashSet<String>,
+    /// Lineages that skipped writes would have created, each with the later
+    /// versions that are missing only because the lineage is.
+    lineages: HashMap<String, Vec<String>>,
     /// Nodes that skipped writes would have inserted, with the nodes each of
     /// them would have superseded.
     missing_nodes: HashMap<String, Vec<String>>,
@@ -176,17 +177,44 @@ impl RolledBack {
                 rolled_back.missing.insert(id.clone(), closed);
                 // A version is the first of its lineage when it names itself.
                 if id == lineage {
-                    rolled_back.lineages.insert(lineage.clone());
+                    rolled_back.lineages.insert(lineage.clone(), Vec::new());
                 }
             }
         }
         // A later version of a lineage a run created is dropped as well.
         for (id, lineage, _) in fact_writes.iter().flat_map(|write| &write.inserted) {
-            if rolled_back.lineages.contains(lineage) {
-                rolled_back.missing.entry(id.clone()).or_default();
+            if let Some(dropped) = rolled_back.lineages.get_mut(lineage) {
+                if !rolled_back.missing.contains_key(id) {
+                    rolled_back.missing.insert(id.clone(), Vec::new());
+                    dropped.push(id.clone());
+                }
             }
         }
         rolled_back
+    }
+
+    /// The nodes that count as missing.
+    pub(super) fn missing_nodes(&self) -> impl Iterator<Item = &str> {
+        self.missing_nodes.keys().map(String::as_str)
+    }
+
+    /// The fact versions that count as missing.
+    pub(super) fn missing_facts(&self) -> impl Iterator<Item = &str> {
+        self.missing.keys().map(String::as_str)
+    }
+
+    /// Stops counting rows as missing that the store holds, as it does when it
+    /// applied the run before the marker and no snapshot was restored since.
+    pub(super) fn forget_held(&mut self, nodes: &[String], facts: &[String]) {
+        for id in nodes {
+            self.missing_nodes.remove(id);
+        }
+        for id in facts {
+            self.missing.remove(id);
+            for dropped in self.lineages.remove(id).unwrap_or_default() {
+                self.missing.remove(&dropped);
+            }
+        }
     }
 
     fn owns(&self, source: &str) -> bool {
@@ -355,11 +383,11 @@ impl RolledBack {
         let closed_version_ids = surviving(&self.missing, closed_version_ids);
         let inserted: Vec<FactRowEffect> = inserted
             .into_iter()
-            .filter(|row| !self.lineages.contains(&row.lineage_id))
+            .filter(|row| !self.lineages.contains_key(&row.lineage_id))
             .collect();
         let source_links = source_links
             .into_iter()
-            .filter(|(lineage, _)| !self.lineages.contains(lineage))
+            .filter(|(lineage, _)| !self.lineages.contains_key(lineage))
             .collect();
         LogPayload::FactWrite {
             at,
@@ -424,5 +452,26 @@ mod tests {
             panic!("a fact write stays one");
         };
         assert!(closed_version_ids.is_empty(), "{closed_version_ids:?}");
+    }
+
+    #[test]
+    fn a_client_version_in_a_run_lineage_the_store_holds_is_not_missing() {
+        // Arrange: the store holds the run's "v1" but not yet the client's "v2".
+        let write = |source: &str, id: &str| SeenFactWrite {
+            event_id: id.to_owned(),
+            source: source.to_owned(),
+            closed: Vec::new(),
+            inserted: vec![(id.to_owned(), "v1".to_owned(), "key".to_owned())],
+        };
+        let writes = [write("consolidation:7", "v1"), write("client", "v2")];
+        let runs = HashSet::from(["7".to_owned()]);
+        let mut rolled_back = RolledBack::new(runs, &writes, Vec::new(), &HashSet::new());
+
+        // Act
+        rolled_back.forget_held(&[], &["v1".to_owned()]);
+
+        // Assert
+        assert_eq!(rolled_back.missing_facts().count(), 0);
+        assert!(rolled_back.lineages.is_empty());
     }
 }
