@@ -8,7 +8,10 @@ use liam_store::types::EpisodeRef;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{attributes_problem, confidence_problem, content_problem, MemoryServer};
+use super::{
+    attributes_problem, confidence_problem, content_problem, fact_names_problem, name_problem,
+    MemoryServer,
+};
 
 /// One nested fact inside `RememberArgs.episode.facts`. Same shape as
 /// `RememberArgs`'s own fact fields, minus `scope` (an episode's facts share
@@ -128,9 +131,23 @@ pub(super) fn validate_episode(
         if let Some(problem) = attributes_problem(&fact.attributes) {
             problems.push(format!("fact:{}: {problem}", i + 1));
         }
+        if let Some(problem) = fact_names_problem(&fact.kind, &fact.label, fact.subject.as_deref())
+        {
+            problems.push(format!("fact:{}: {problem}", i + 1));
+        }
+    }
+    for (j, entity) in episode.entities.iter().enumerate() {
+        if let Some(problem) = name_problem("entity_type", &entity.entity_type)
+            .or_else(|| name_problem("name", &entity.name))
+        {
+            problems.push(format!("entity:{j}: {problem}"));
+        }
     }
     for (j, edge) in episode.edges.iter().enumerate() {
         let kind = edge.kind.trim().to_lowercase();
+        if let Some(problem) = name_problem("type", &kind) {
+            problems.push(format!("edge {j}: {problem}"));
+        }
         if kind.is_empty() {
             problems.push(format!("edge {j}: type must not be empty"));
         } else if kind == relation::SUPERSEDES {
