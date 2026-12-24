@@ -417,9 +417,8 @@ async fn a_rolled_back_run_undoes_its_sweep_and_the_server_keeps_serving() {
     // Arrange: an old episode the run's sweep would remove, and probes that
     // fail the run after the sweep
     let harness = Harness::new();
-    let (store, clock) = harness.store_at(Millis(100 * DAY)).await;
-    let old =
-        NewNode::now("episode", "old", "kept by the rollback").with_valid_from(Millis(10 * DAY));
+    let (store, clock) = harness.store_at(Millis(10 * DAY)).await;
+    let old = NewNode::now("episode", "old", "kept by the rollback");
     let old = store.insert(old).await.unwrap();
     store
         .insert(NewNode::now("fact", "f", "a live fact"))
@@ -446,9 +445,10 @@ async fn a_rolled_back_run_undoes_its_sweep_and_the_server_keeps_serving() {
 async fn a_committed_run_keeps_its_sweep() {
     // Arrange
     let harness = Harness::new();
-    let (store, _clock) = harness.store_at(Millis(100 * DAY)).await;
-    let old = NewNode::now("episode", "old", "past retention").with_valid_from(Millis(10 * DAY));
+    let (store, clock) = harness.store_at(Millis(10 * DAY)).await;
+    let old = NewNode::now("episode", "old", "past retention");
     let old = store.insert(old).await.unwrap();
+    clock.set(Millis(100 * DAY));
     store
         .insert(NewNode::now("fact", "f", "a live fact"))
         .await

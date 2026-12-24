@@ -22,6 +22,7 @@ read_pool_size = 4                # independent read connections liam-store hold
 max_connections = 16              # cap on concurrent socket connections liamd serve holds open
 
 [gc]
+expire_episodes = true
 episode_retention_days = 30
 interval_hours         = 6
 reclaim                = true
