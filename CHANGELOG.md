@@ -6,6 +6,8 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-25
+
 ### Added
 
 - `gc.expire_episodes = false` keeps every episode. See [Configuration](docs/reference/configuration.md).
