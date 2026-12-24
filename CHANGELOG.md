@@ -15,13 +15,14 @@ All notable changes to LIAM are recorded here. The format follows
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 
 ### Fixed
 
+- Archiving never replaces a file in `archive.dir`. When another file holds a partition's name, the partition is archived under a numbered name, so two logs can share the directory.
 - `liam setup` looks for the event log where `database_path` and `log.dir` put it. With a custom path it no longer refuses a good key and advises `liam uninstall --purge`, or makes a new key over an existing log.
 - `liam stats`, `rebuild`, `consolidate` and `key` no longer start a daemon you stopped.
 - Running `liam setup` again restarts the daemon, so re-running `install.sh` no longer leaves the old one running.
-- Archiving never replaces a file in `archive.dir`. When another file holds a partition's name, the partition is archived under a numbered name, so two logs can share the directory.
 - Consolidation and `liamd delete` remove only snapshot files in run folders that belong to their database, so other files in `consolidation.snapshot_dir` stay. Run folders that 0.2.0 or earlier left are removed only from the default snapshot directory. In another directory, `liamd delete` keeps and names them.
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
