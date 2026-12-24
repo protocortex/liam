@@ -488,6 +488,7 @@ First release with a published artifact. macOS on Apple Silicon only.
 - The database defaults to `~/.liam` instead of the working directory.
 - Declared license corrected to AGPL-3.0-only.
 - The daemon refuses to start when the config names a provider the binary lacks,
+- The default `read_pool_size` is 2, not 4, and each database connection keeps at most 512 KiB of page cache, so `liamd` holds less memory.
   rather than falling back to a mock and logging to a stderr nobody reads.
 
 ### Fixed

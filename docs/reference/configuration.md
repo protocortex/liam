@@ -29,7 +29,7 @@ unknown key fails loudly.
 | `embedder.cache_dir` | `~/.liam/models` | Files for the embedder, each model under its own `models--Org--Name` subdirectory. |
 | `socket_path` | `~/.liam/liamd.sock` | Where `serve` listens and `proxy` connects. |
 | `max_connections` | `16` | Concurrent socket sessions. A client over the cap gets an error that names `max_connections` and is closed. `0` is treated as `1`. |
-| `read_pool_size` | `4` | Read connections. Ignored for an in-memory database. |
+| `read_pool_size` | `2` | Read connections. Ignored for an in-memory database. |
 | `log.dir` | `<database stem>.log` beside the database | The event log directory. `~` is expanded, and a relative path is taken from the database's directory. Must not be empty. An existing directory must be empty or already a log. |
 | `log.wal_segment_max_bytes` | `8388608` | The open WAL segment is closed by the first write after it reaches this size, then compacted to Parquet. Must be at least 1. |
 | `log.wal_rotate_interval_secs` | `300` | The open WAL segment is closed by the first write after it reaches this age, then compacted to Parquet. Must be at least 1. |

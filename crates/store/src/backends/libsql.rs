@@ -43,6 +43,10 @@ const BUSY_TIMEOUT_MS: i64 = 5000;
 /// one large burst of writes does not leave a file that size on disk for good.
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 
+/// Page cache per connection, as SQLite reads a negative `cache_size`: a limit
+/// in KiB, here 512 KiB, not a page count.
+const PAGE_CACHE_SIZE: i64 = -512;
+
 /// What `PRAGMA auto_vacuum` reads back for incremental mode.
 const AUTO_VACUUM_INCREMENTAL: i64 = 2;
 
@@ -401,6 +405,9 @@ async fn configure_connection(conn: &Connection) -> Result<()> {
     )
     .await
     .map_err(err)?;
+    conn.query(&format!("PRAGMA cache_size = {PAGE_CACHE_SIZE}"), ())
+        .await
+        .map_err(err)?;
     Ok(())
 }
 
@@ -1663,6 +1670,30 @@ mod tests {
 
         // Then the pool actually has that many connections
         assert_eq!(backend.read_pool.len(), 7);
+    }
+
+    async fn cache_size_of(conn: &Connection) -> i64 {
+        let mut rows = conn.query("PRAGMA cache_size", ()).await.unwrap();
+        rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_connection_caps_its_page_cache() {
+        // Arrange
+        let (_dir, backend) = file_backend_at("cache_cap.db", 2).await;
+        let first = backend.read_pool.checkout().await.unwrap();
+        let second = backend.read_pool.checkout().await.unwrap();
+
+        // Act
+        let write = cache_size_of(&*backend.write.lock().await).await;
+        let reads = [
+            cache_size_of(first.conn()).await,
+            cache_size_of(second.conn()).await,
+        ];
+
+        // Assert
+        assert_eq!(write, PAGE_CACHE_SIZE);
+        assert_eq!(reads, [PAGE_CACHE_SIZE; 2]);
     }
 
     #[tokio::test]
