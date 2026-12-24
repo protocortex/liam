@@ -81,7 +81,7 @@ impl DiskSpace for SystemDisk {
     fn available(&self, path: &Path) -> anyhow::Result<u64> {
         let path = std::fs::canonicalize(path.parent().unwrap_or(path))?;
         Disks::new_with_refreshed_list()
-            .list()
+            .with_context(|| "could not read the list of volumes")?
             .iter()
             .filter(|disk| path.starts_with(disk.mount_point()))
             .max_by_key(|disk| disk.mount_point().as_os_str().len())

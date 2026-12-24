@@ -172,7 +172,7 @@ impl<B: Backend> Graph<B> {
             for old in closes {
                 require_open(&mut tx, old).await?;
             }
-            Ok(PutOutcome::Inserted(ulid::Ulid::gen().to_string()))
+            Ok(PutOutcome::Inserted(ulid::Ulid::generate().to_string()))
         }
         .await;
         let id = match decided {

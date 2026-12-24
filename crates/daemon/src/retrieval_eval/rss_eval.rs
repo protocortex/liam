@@ -34,7 +34,7 @@ const MAXRSS_UNIT_BYTES: u64 = 1_024;
 /// Resident memory of this process now, in bytes.
 fn current_rss_bytes() -> u64 {
     let pid = get_current_pid().expect("the platform reports the current pid");
-    let mut system = System::new();
+    let mut system = System::new().expect("the platform reports system information");
     system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
     system
         .process(pid)
