@@ -916,3 +916,39 @@ fn a_similarity_that_is_not_finite_is_negative_infinity_so_it_never_ranks() {
     assert_eq!(against_itself, f32::NEG_INFINITY);
     assert_eq!(sound.similarity(&sound), 1.0);
 }
+
+mod allocation {
+    use crate::alloc_count::bytes_allocated;
+
+    use super::*;
+
+    fn bytes_allocated_by(work: impl FnOnce()) -> usize {
+        let before = bytes_allocated();
+        work();
+        bytes_allocated() - before
+    }
+
+    const POINTS: usize = 500;
+    /// Room for the edge set and one scoring buffer, far below what a buffer
+    /// built anew for every point costs.
+    const BYTES_PER_POINT_BOUND: usize = 2 * 1024;
+
+    #[test]
+    fn linking_the_items_reuses_one_scoring_buffer_instead_of_one_per_item() {
+        // Arrange
+        let points: Vec<Point> = (0..POINTS)
+            .map(|n| point(&format!("p{n:04}"), axis(n % DIMS), 0))
+            .collect();
+
+        // Act
+        let bytes = bytes_allocated_by(|| {
+            build_graph(&points, 8, 0.5, WINDOW);
+        });
+
+        // Assert
+        assert!(
+            bytes < POINTS * BYTES_PER_POINT_BOUND,
+            "build_graph allocated {bytes} bytes for {POINTS} items"
+        );
+    }
+}

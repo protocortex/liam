@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::log_cursor::{offset_from_columns, offset_to_columns};
 use super::Graph;
-use crate::backend::Backend;
+use crate::backend::{Backend, BackendTx};
 use crate::error::{Error, Result};
 use crate::types::ExtractorName;
 use crate::value::{Row, Value};

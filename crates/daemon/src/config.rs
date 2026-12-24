@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use liam_log::dedup::BloomConfig;
 use liam_log::wal::WalConfig;
-use liam_store::{Millis, RetentionPolicy};
+use liam_store::{Millis, RetentionPolicy, DEFAULT_READ_POOL_SIZE};
 use serde::Deserialize;
 
 mod admin;
@@ -255,7 +255,7 @@ impl Default for Config {
             recall_timeout_secs: DEFAULT_RECALL_TIMEOUT_SECS,
             ask_sufficiency_check: None,
             socket_path: "~/.liam/liamd.sock".into(),
-            read_pool_size: 4,
+            read_pool_size: DEFAULT_READ_POOL_SIZE,
             max_connections: 16,
             producers: ProducersConfig::default(),
             log: LogConfig::default(),
@@ -1160,7 +1160,7 @@ mod tests {
         assert!(c.removed_ask_sufficiency_check_warning().is_none());
         assert_eq!(c.socket_path, "~/.liam/liamd.sock");
         assert_eq!(c.database_path, DEFAULT_DATABASE_PATH);
-        assert_eq!(c.read_pool_size, 4);
+        assert_eq!(c.read_pool_size, 2);
         assert_eq!(c.max_connections, 16);
         assert_eq!(c.producers.unknown_id, "unknown");
         assert_eq!(

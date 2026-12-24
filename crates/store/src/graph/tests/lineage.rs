@@ -10,6 +10,7 @@ use tokio::sync::Barrier;
 use super::quant::{signed, DIMS};
 use super::support::{count, key_registry, Env, StubEmbedder};
 use super::*;
+use crate::backend::BackendTx;
 use crate::graph::lineage::{exempt_tables, target_tables, LineageStore, PurgeInput};
 use crate::types::{
     ChildKind, EventRef, LineageTarget, NewSummary, PutOutcome, Residual, SummaryChild,
@@ -739,7 +740,7 @@ async fn replaying_a_removal_twice_changes_nothing() {
         key_ids: vec![ALICE_KEY.to_owned()],
     };
     let mut tx = g.backend.begin().await.unwrap();
-    crate::graph::lineage::purge_in_tx(&mut *tx, &input, g.backend.vector_delete_sql())
+    crate::graph::lineage::purge_in_tx(&mut tx, &input, g.backend.vector_delete_sql())
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -747,7 +748,7 @@ async fn replaying_a_removal_twice_changes_nothing() {
 
     // Act
     let mut tx = g.backend.begin().await.unwrap();
-    let again = crate::graph::lineage::purge_in_tx(&mut *tx, &input, g.backend.vector_delete_sql())
+    let again = crate::graph::lineage::purge_in_tx(&mut tx, &input, g.backend.vector_delete_sql())
         .await
         .unwrap();
     tx.commit().await.unwrap();

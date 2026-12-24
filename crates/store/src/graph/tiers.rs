@@ -52,7 +52,7 @@ fn quant_params(node_id: &str, quantized: &Quantized) -> Vec<Value> {
 
 /// Stores the forms of a node's embedding, failing when it already has them.
 pub(super) async fn insert_quant(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     node_id: &str,
     quantized: &Quantized,
 ) -> Result<()> {
@@ -63,7 +63,7 @@ pub(super) async fn insert_quant(
 
 /// Stores the forms of a node's embedding over any it already has.
 pub(super) async fn replace_quant(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     node_id: &str,
     quantized: &Quantized,
 ) -> Result<()> {

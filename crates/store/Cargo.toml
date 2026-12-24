@@ -1,6 +1,6 @@
 [package]
 name = "liam-store"
-version = "0.2.0"
+version = "0.2.1"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
@@ -66,6 +66,8 @@ test-support = []
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 tempfile = "3"
 liam-log = { path = "../log", features = ["test-support"] }
+# A file size limit stands in for a full disk and for a killed process.
+libc = "0.2"
 # Backfill progress is only observable in the log lines it writes.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 

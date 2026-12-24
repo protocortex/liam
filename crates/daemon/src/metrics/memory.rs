@@ -10,14 +10,15 @@ pub trait ProcessMemory {
 
 /// Reads the current process.
 pub struct SystemMemory {
-    system: System,
+    /// None when the platform cannot report system information.
+    system: Option<System>,
     root: Pid,
 }
 
 impl SystemMemory {
     pub fn new() -> Self {
         Self {
-            system: System::new(),
+            system: System::new().ok(),
             root: Pid::from_u32(std::process::id()),
         }
     }
@@ -25,7 +26,10 @@ impl SystemMemory {
 
 impl ProcessMemory for SystemMemory {
     fn resident_bytes(&mut self) -> Vec<u64> {
-        process_rss(&mut self.system, self.root)
+        self.system
+            .as_mut()
+            .map(|system| process_rss(system, self.root))
+            .unwrap_or_default()
     }
 }
 

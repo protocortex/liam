@@ -399,10 +399,10 @@ impl<B: Backend> Rows for Pool<'_, B> {
     }
 }
 
-struct InTx<'a>(&'a mut dyn BackendTx);
+struct InTx<'a, T>(&'a mut T);
 
 #[async_trait]
-impl Rows for InTx<'_> {
+impl<T: BackendTx> Rows for InTx<'_, T> {
     async fn rows(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
         self.0.query(sql, params).await
     }
@@ -578,7 +578,7 @@ async fn dangling_closers(reader: &mut dyn Rows, doomed: &Doomed) -> Result<BTre
 /// Deletes the rows of `input` inside `tx` and returns how many it removed. A
 /// live purge and a replay of its record run this one function.
 pub(super) async fn purge_in_tx(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     input: &PurgeInput,
     vector_delete: Option<&str>,
 ) -> Result<usize> {
@@ -606,7 +606,7 @@ pub(super) async fn purge_in_tx(
 
 /// Takes the text out of `pages` and forgets when their entities were last
 /// written up, so the next resynthesis builds each page from the mentions left.
-async fn blank_pages(tx: &mut dyn BackendTx, pages: &[String]) -> Result<usize> {
+async fn blank_pages(tx: &mut impl BackendTx, pages: &[String]) -> Result<usize> {
     let mut blanked = 0;
     for chunk in pages.chunks(CHUNK) {
         let bound = placeholders(chunk.len());
@@ -634,7 +634,7 @@ async fn written_pages(reader: &mut dyn Rows, doomed: &Doomed) -> Result<BTreeSe
 }
 
 /// A fact version that a deleted one had replaced is current again.
-async fn reopen_closed(tx: &mut dyn BackendTx, closers: &[String]) -> Result<()> {
+async fn reopen_closed(tx: &mut impl BackendTx, closers: &[String]) -> Result<()> {
     for chunk in closers.chunks(CHUNK) {
         let sql = format!(
             "UPDATE facts SET tx_to = {}, closed_by = '' WHERE closed_by IN ({})",
@@ -818,7 +818,7 @@ impl<B: Backend> Graph<B> {
             Some(held) => self.append_and_commit(tx, held, removal, &steps).await,
             None => {
                 let vector_delete = self.backend.vector_delete_sql();
-                let applied = apply_steps(&mut *tx, &steps, vector_delete).await;
+                let applied = apply_steps(&mut tx, &steps, vector_delete).await;
                 commit_or_abandon(tx, applied).await
             }
         }
@@ -894,8 +894,7 @@ impl<B: Backend> Graph<B> {
                 continue;
             }
             let mut tx = self.backend.begin().await?;
-            let recorded =
-                record_row_keys(&mut *tx, &record.event.event_id, &record.row_keys).await;
+            let recorded = record_row_keys(&mut tx, &record.event.event_id, &record.row_keys).await;
             commit_or_abandon(tx, recorded).await?;
             sealed += 1;
         }

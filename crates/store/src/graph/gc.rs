@@ -8,6 +8,7 @@
 //! chunking bounds each event and transaction, not the wait.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use liam_log::event::{TombstoneTable, TombstoneTarget};
 
@@ -15,7 +16,7 @@ use super::logged_plan::{edges_of_node, tombstone_event, STORE_SOURCE};
 use super::logged_write::{abandon, commit_or_abandon, HeldLog};
 use super::projection::{apply_steps, steps_for};
 use super::Graph;
-use crate::backend::{Backend, BackendTx};
+use crate::backend::{Backend, BackendTx, CheckpointMode};
 use crate::error::{Error, Result};
 use crate::ids::Millis;
 use crate::types::{GcReport, RetentionPolicy, RetentionRule};
@@ -97,12 +98,23 @@ impl<B: Backend> Graph<B> {
         self.backend.vector_sweep_orphans().await?;
         self.prune_tier_state().await?;
         if policy.reclaim {
-            self.backend
-                .execute("PRAGMA incremental_vacuum", &[])
-                .await?;
+            self.reclaim_free_pages().await?;
         }
         tracing::info!(?report, "gc swept");
         Ok(report)
+    }
+
+    /// The file itself shrinks at a checkpoint, so one follows the vacuum. It
+    /// does not wait for a reader: a later checkpoint finishes what it leaves.
+    async fn reclaim_free_pages(&self) -> Result<()> {
+        // A batch steps the pragma to its end, which frees every page.
+        self.backend
+            .execute_batch("PRAGMA incremental_vacuum")
+            .await?;
+        self.backend
+            .wal_checkpoint(CheckpointMode::Passive, Duration::ZERO)
+            .await?;
+        Ok(())
     }
 
     async fn doomed_nodes(
@@ -172,7 +184,7 @@ impl<B: Backend> Graph<B> {
         let steps = steps_for(&event.payload);
         let mut tx = self.backend.begin().await?;
         let edges = match table {
-            TombstoneTable::Nodes => edges_of_nodes(&mut *tx, ids).await,
+            TombstoneTable::Nodes => edges_of_nodes(&mut tx, ids).await,
             TombstoneTable::Edges => Ok(ids.len() as u64),
             TombstoneTable::NodeCommunity => Ok(0),
         };
@@ -186,7 +198,7 @@ impl<B: Backend> Graph<B> {
         match held {
             Some(held) => self.append_and_commit(tx, held, event, &steps).await?,
             None => {
-                let applied = apply_steps(&mut *tx, &steps, self.backend.vector_delete_sql()).await;
+                let applied = apply_steps(&mut tx, &steps, self.backend.vector_delete_sql()).await;
                 commit_or_abandon(tx, applied).await?;
                 self.sync_quant(&steps).await;
             }
@@ -198,7 +210,7 @@ impl<B: Backend> Graph<B> {
 
 /// How many edges have an end in `ids`, each counted once even when both ends
 /// are in `ids`.
-async fn edges_of_nodes(tx: &mut dyn BackendTx, ids: &[String]) -> Result<u64> {
+async fn edges_of_nodes(tx: &mut impl BackendTx, ids: &[String]) -> Result<u64> {
     let mut edges = HashSet::new();
     for id in ids {
         for row in tx.query(NODE_EDGE_IDS, &[id.as_str().into()]).await? {

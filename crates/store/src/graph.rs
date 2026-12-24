@@ -1269,7 +1269,7 @@ impl<B: Backend> Graph<B> {
             .collect();
         for seed_id in &seed_ids {
             for n in self
-                .neighbors_where(seed_id, now, q.include_inferred)
+                .recent_neighbors(seed_id, now, q.include_inferred)
                 .await?
             {
                 expanded.insert(n.as_str().to_string());
@@ -1347,6 +1347,29 @@ impl<B: Backend> Graph<B> {
             .query_owned(
                 &neighbors_sql(include_inferred),
                 vec![seed.as_str().into(), as_of.into()],
+            )
+            .await?;
+        ids_from(&rows)
+    }
+
+    /// The `RECALL_NEIGHBORS_PER_SEED` neighbours of `seed` on the most
+    /// recently written live edges, so a popular entity cannot load every
+    /// edge it has into one recall.
+    async fn recent_neighbors(
+        &self,
+        seed: &NodeId,
+        as_of: Millis,
+        include_inferred: bool,
+    ) -> Result<Vec<NodeId>> {
+        let rows = self
+            .backend
+            .query_owned(
+                &recent_neighbors_sql(include_inferred),
+                vec![
+                    seed.as_str().into(),
+                    as_of.into(),
+                    RECALL_NEIGHBORS_PER_SEED.into(),
+                ],
             )
             .await?;
         ids_from(&rows)
@@ -2510,6 +2533,23 @@ fn neighbors_sql(include_inferred: bool) -> String {
     push_not_inferred(&mut sql, "edges.dst", include_inferred);
     sql.push_str(" UNION SELECT src FROM edges WHERE dst = ?1 AND tx_from <= ?2 AND tx_to > ?2");
     push_not_inferred(&mut sql, "edges.src", include_inferred);
+    sql
+}
+
+/// Most neighbours one recall seed contributes. The newest edges win, and the
+/// result matches an uncapped expansion for any seed under the cap.
+const RECALL_NEIGHBORS_PER_SEED: i64 = 200;
+
+/// `neighbors_sql` for recall: the `?3` neighbours on the newest edges. A node
+/// linked more than once ranks by its newest edge. `id` breaks ties so the
+/// cut is stable.
+fn recent_neighbors_sql(include_inferred: bool) -> String {
+    let mut sql = String::with_capacity(NEIGHBORS_SQL_CAPACITY);
+    sql.push_str("SELECT id FROM (SELECT dst AS id, tx_from FROM edges WHERE src = ?1 AND tx_from <= ?2 AND tx_to > ?2");
+    push_not_inferred(&mut sql, "edges.dst", include_inferred);
+    sql.push_str(" UNION ALL SELECT src AS id, tx_from FROM edges WHERE dst = ?1 AND tx_from <= ?2 AND tx_to > ?2");
+    push_not_inferred(&mut sql, "edges.src", include_inferred);
+    sql.push_str(") GROUP BY id ORDER BY MAX(tx_from) DESC, id LIMIT ?3");
     sql
 }
 

@@ -141,7 +141,7 @@ fn version_effect(version: &Fact) -> FactRowEffect {
     }
 }
 
-async fn current_versions(tx: &mut dyn BackendTx, key: &Key) -> Result<Vec<Fact>> {
+async fn current_versions(tx: &mut impl BackendTx, key: &Key) -> Result<Vec<Fact>> {
     let sql = format!(
         "SELECT {FACT_COLUMNS} FROM facts WHERE {KEY_FILTER} AND tx_to = ?4
          ORDER BY valid_from, id"
@@ -153,7 +153,7 @@ async fn current_versions(tx: &mut dyn BackendTx, key: &Key) -> Result<Vec<Fact>
     rows.iter().map(version_from_row).collect()
 }
 
-async fn read_state(tx: &mut dyn BackendTx, key: &Key) -> Result<KeyState> {
+async fn read_state(tx: &mut impl BackendTx, key: &Key) -> Result<KeyState> {
     let mut versions = current_versions(tx, key).await?;
     let [subject, predicate, scope] = key.params();
     let linked = tx
@@ -208,9 +208,9 @@ async fn read_state(tx: &mut dyn BackendTx, key: &Key) -> Result<KeyState> {
 }
 
 /// A fact write between its open and its finish: the log lock and the transaction.
-pub(super) struct OpenWrite<'a> {
+pub(super) struct OpenWrite<'a, B: Backend + 'a> {
     pub(super) held: Option<HeldLog>,
-    pub(super) tx: Box<dyn BackendTx + 'a>,
+    pub(super) tx: B::Tx<'a>,
 }
 
 /// The log event for a decision, or `None` when it changes nothing. It is
@@ -333,7 +333,7 @@ impl<B: Backend> Graph<B> {
         write_source: &str,
     ) -> Result<RetractOutcome> {
         let mut write = self.open_write().await?;
-        let tx = &mut *write.tx;
+        let tx = &mut write.tx;
         let decided = async {
             let Some(target) = lineage_head(tx, lineage_id).await? else {
                 let unchanged = Decision {
@@ -372,7 +372,7 @@ impl<B: Backend> Graph<B> {
         decide: impl FnOnce(&KeyState, &Rules) -> Result<Decision<T>>,
     ) -> Result<T> {
         let mut write = self.open_write().await?;
-        let tx = &mut *write.tx;
+        let tx = &mut write.tx;
         let decided = async {
             let state = read_state(tx, key).await?;
             let at = self.transaction_time(tx, key).await?;
@@ -390,7 +390,7 @@ impl<B: Backend> Graph<B> {
     /// Takes the log lock, when there is a log, and opens the transaction. The
     /// lock is held until `finish_write`, so the reads a decision makes cannot
     /// go stale before it is appended.
-    pub(super) async fn open_write(&self) -> Result<OpenWrite<'_>> {
+    pub(super) async fn open_write(&self) -> Result<OpenWrite<'_, B>> {
         let held = match &self.log {
             Some(log) => Some(HeldLog::acquire_for_write(log).await?),
             None => None,
@@ -404,7 +404,7 @@ impl<B: Backend> Graph<B> {
     /// changes nothing appends nothing.
     async fn finish_write<T>(
         &self,
-        write: OpenWrite<'_>,
+        write: OpenWrite<'_, B>,
         decided: Result<(Decision<T>, Millis)>,
         write_source: &str,
     ) -> Result<T> {
@@ -439,7 +439,7 @@ impl<B: Backend> Graph<B> {
 
     /// The time a write to `key` is stamped with: now, but never before the
     /// key's latest version, so a clock that stepped back cannot overlap history.
-    async fn transaction_time(&self, tx: &mut dyn BackendTx, key: &Key) -> Result<Millis> {
+    async fn transaction_time(&self, tx: &mut impl BackendTx, key: &Key) -> Result<Millis> {
         let rows = tx.query(LATEST_TX_SQL, &key.params()).await?;
         let latest = match rows.first().and_then(|row| row.0.first()) {
             Some(Value::Int(latest)) => Some(Millis(*latest)),
@@ -450,7 +450,7 @@ impl<B: Backend> Graph<B> {
     }
 }
 
-async fn lineage_head(tx: &mut dyn BackendTx, lineage_id: &FactId) -> Result<Option<Fact>> {
+async fn lineage_head(tx: &mut impl BackendTx, lineage_id: &FactId) -> Result<Option<Fact>> {
     let rows = tx
         .query(
             &format!("SELECT {FACT_COLUMNS} FROM facts WHERE lineage_id = ?1 AND tx_to = ?2"),
@@ -462,7 +462,7 @@ async fn lineage_head(tx: &mut dyn BackendTx, lineage_id: &FactId) -> Result<Opt
 
 /// The valid-time closed versions the target replaced, paired with the version
 /// each had before the replacement closed it.
-async fn restorable_versions(tx: &mut dyn BackendTx, target: &Fact) -> Result<Vec<(Fact, Fact)>> {
+async fn restorable_versions(tx: &mut impl BackendTx, target: &Fact) -> Result<Vec<(Fact, Fact)>> {
     let [subject, predicate, scope] = Key::of(target).params();
     let closed = tx
         .query(
@@ -508,7 +508,7 @@ async fn restorable_versions(tx: &mut dyn BackendTx, target: &Fact) -> Result<Ve
 /// Whether a live fact other than the target, and than the versions a restore
 /// would reopen, holds the key.
 async fn key_is_taken(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     key: &Key,
     target: &Fact,
     restorable: &[(Fact, Fact)],
