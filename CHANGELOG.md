@@ -13,7 +13,7 @@ All notable changes to LIAM are recorded here. The format follows
 ### Changed
 
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
-- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+- `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
 
 ### Fixed
@@ -54,6 +54,7 @@ All notable changes to LIAM are recorded here. The format follows
 ### Security
 
 - Expanded AES-GCM keys are wiped from memory when the cipher is dropped.
+- A line break in stored text can no longer make it look like a separate memory in a reply. Kinds, labels and page headers print on one line, and every line of a text with more than one line is indented by two spaces.
 
 ## [0.2.0] - 2026-12-12
 

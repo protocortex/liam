@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use liam_store::NodeId;
 use serde_json::{Map, Value};
 
-use crate::render::fmt_millis;
+use crate::render::{fmt_millis, one_line};
 use crate::summary::tree::cosine;
 use liam_daemon::lexical::{self, SparseVector, WordVectors};
 
@@ -173,16 +173,14 @@ fn cut_to(text: &str, limit: usize) -> String {
     text.chars().take(room).collect::<String>() + CUT_MARKER
 }
 
-/// The dated line a mention takes on the page. Whitespace runs, newlines
-/// included, become one space so a mention stays on its own line and cannot
-/// pose as another dated line.
+/// The dated line a mention takes on the page. The mention is kept to one line
+/// so it cannot pose as another dated line.
 fn line(mention: &Mention) -> String {
-    let text = mention
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{}: {text}", fmt_millis(mention.valid_from_ms))
+    format!(
+        "{}: {}",
+        fmt_millis(mention.valid_from_ms),
+        one_line(&mention.text)
+    )
 }
 
 /// The mentions to show, newest first, then the most central of the rest.
@@ -212,7 +210,7 @@ pub fn build_page(kind: &str, name: &str, mentions: &[Mention]) -> EntityPage {
             source_ids: Vec::new(),
         };
     }
-    let header = cut_to(&format!("{name} ({kind})"), MAX_HEADER_CHARS);
+    let header = cut_to(&one_line(&format!("{name} ({kind})")), MAX_HEADER_CHARS);
     let mut used = header.chars().count();
     let mut shown: Vec<&Mention> = Vec::new();
     let mut lines: Vec<String> = Vec::new();

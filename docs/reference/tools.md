@@ -34,7 +34,7 @@ documented in the pages linked here:
 | `confidence` | no | A number from 0.0 to 1.0. Omitted means 1.0. |
 | `episode` | no | More facts and the edges between them, written in one step with this fact. |
 
-`kind`, `label`, `subject`, an entity's `name` and `entity_type`, and an edge's `kind` each take up to 500 characters.
+`kind`, `label`, `subject`, an entity's `name` and `entity_type`, and an edge's `kind` each take up to 500 characters. So does the `type` of `relate`.
 
 `recall` retrieves the best matches in store order.
 
