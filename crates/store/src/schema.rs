@@ -34,9 +34,7 @@ pub(crate) fn text_index_triggers(guard: &str) -> Vec<String> {
 
 pub fn schema(_config: &GraphConfig) -> String {
     let mut sql = String::from(
-        "PRAGMA auto_vacuum = INCREMENTAL;
-
-CREATE TABLE IF NOT EXISTS nodes (
+        "CREATE TABLE IF NOT EXISTS nodes (
   rowid       INTEGER PRIMARY KEY,
   id          TEXT    NOT NULL UNIQUE,
   kind        TEXT    NOT NULL,

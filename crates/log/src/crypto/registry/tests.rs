@@ -562,6 +562,76 @@ fn a_thousand_keys_grow_the_file_by_appended_records_only() {
     ));
 }
 
+/// A registry and destroyed index written by the 0.2.0 release under the test
+/// master: one subject key, one event key, and one destroyed subject key.
+const V0_2_0_ACTIVE_SUBJECT_KEY: &str = "01a2a72f-972c-7460-8055-d3e5ede90b64";
+const V0_2_0_ACTIVE_EVENT_KEY: &str = "01a2a72f-9738-72c9-bfe5-ebe5195ffd78";
+const V0_2_0_DESTROYED_KEY: &str = "01a2a72f-974a-716a-8bef-75864910cc14";
+
+fn copy_v0_2_0_fixture(dir: &Path) {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crypto/registry/tests/fixtures/v0_2_0");
+    for name in [REGISTRY_FILE, DESTROYED_INDEX_FILE] {
+        fs::copy(fixture.join(name), dir.join(name)).expect("copy fixture");
+    }
+}
+
+#[test]
+fn a_registry_written_by_v0_2_0_opens_with_every_key_in_its_state() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("temp dir");
+    copy_v0_2_0_fixture(dir.path());
+
+    // Act
+    let registry = open(dir.path());
+
+    // Assert
+    active(&registry, V0_2_0_ACTIVE_SUBJECT_KEY);
+    active(&registry, V0_2_0_ACTIVE_EVENT_KEY);
+    assert_eq!(
+        registry.state(V0_2_0_DESTROYED_KEY),
+        Some(KeyState::Destroyed)
+    );
+    assert!(matches!(
+        registry.open_key(V0_2_0_DESTROYED_KEY).unwrap(),
+        KeyLookup::Destroyed
+    ));
+}
+
+#[test]
+fn a_subject_key_from_v0_2_0_is_found_again_by_its_subject() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("temp dir");
+    copy_v0_2_0_fixture(dir.path());
+    let registry = open(dir.path());
+
+    // Act
+    let found = registry.key_for_subject(None, "alice").unwrap();
+
+    // Assert
+    assert_eq!(found, V0_2_0_ACTIVE_SUBJECT_KEY);
+}
+
+#[test]
+fn an_id_that_is_not_in_canonical_text_form_is_missing() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("temp dir");
+    copy_v0_2_0_fixture(dir.path());
+    let registry = open(dir.path());
+
+    // Act
+    let upper = registry
+        .open_key(&V0_2_0_ACTIVE_SUBJECT_KEY.to_uppercase())
+        .unwrap();
+    let unhyphenated = registry
+        .open_key(&V0_2_0_ACTIVE_SUBJECT_KEY.replace('-', ""))
+        .unwrap();
+
+    // Assert
+    assert!(matches!(upper, KeyLookup::Missing));
+    assert!(matches!(unhyphenated, KeyLookup::Missing));
+}
+
 /// Length of the secret record that follows the file header.
 fn secret_record_len(bytes: &[u8]) -> usize {
     let header_len = u32::from_le_bytes(

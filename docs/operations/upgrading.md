@@ -240,6 +240,18 @@ not protect against a compromised release: the archive and `SHA256SUMS` both
 come from the same GitHub release, so someone who controls the release controls
 both.
 
+To check that a release was built by this repository's release workflow, verify
+its build provenance with the GitHub CLI:
+
+```sh
+gh attestation verify liam-<version>-aarch64-apple-darwin-netinstall.tar.gz --repo protocortex/liam
+gh attestation verify SHA256SUMS --repo protocortex/liam
+```
+
+The attestation is stored apart from the release, so editing the release assets
+does not change it. `liam upgrade` does not run this check. It still verifies
+the archive against `SHA256SUMS`.
+
 Back up the master key before an upgrade: `liam key export PATH`. See
 [Backing up the key](backup.md).
 

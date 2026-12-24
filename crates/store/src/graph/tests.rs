@@ -64,6 +64,7 @@ mod tier_verify;
 mod tiers;
 mod typed_retrieval;
 mod upsert_and_scope;
+mod vacuum;
 mod vector_reads;
 
 /// A graph whose clock starts at 1000, with a handle to move it.
