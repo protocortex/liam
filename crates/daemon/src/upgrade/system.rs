@@ -483,6 +483,7 @@ impl Migrator for ProcessMigrator {
 fn with_system_env<T>(
     home: &Path,
     config_path: &Path,
+    out: &Mutex<dyn Write + Send>,
     then: impl FnOnce(&UpgradeEnv<'_>) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let exe = std::env::current_exe()
@@ -496,7 +497,6 @@ fn with_system_env<T>(
         .map_or_else(|| exe.clone(), |receipt| receipt.bin_dir.join("liam"));
     let store = LiveStore::new(config_path.to_path_buf());
     let migrator = ProcessMigrator::new(liam, config_path.to_path_buf());
-    let out = Mutex::new(std::io::stdout());
     let env = UpgradeEnv {
         home,
         exe: &exe,
@@ -510,7 +510,7 @@ fn with_system_env<T>(
         readiness: &ProbeReadiness,
         locker: &SystemLocker,
         disk: &SystemDisk,
-        out: &out,
+        out,
         lock_wait: SETUP_LOCK_WAIT,
     };
     then(&env)
@@ -522,7 +522,14 @@ pub fn run_upgrade(
     config_path: &Path,
     options: UpgradeOptions,
 ) -> anyhow::Result<Outcome> {
-    with_system_env(home, config_path, |env| upgrade(env, options))
+    let out = Mutex::new(std::io::stdout());
+    with_system_env(home, config_path, &out, |env| upgrade(env, options))
+}
+
+/// Where recovery reports progress. Not stdout: setup runs it as a step, and
+/// its stdout can be a pipe that carries another program's data.
+fn recovery_out() -> Mutex<std::io::Stderr> {
+    Mutex::new(std::io::stderr())
 }
 
 /// Recovers an interrupted upgrade with the real daemon, store and releases.
@@ -531,7 +538,7 @@ pub struct SystemRecovery;
 impl InterruptedUpgrade for SystemRecovery {
     fn recover(&self, home: &Path) -> anyhow::Result<()> {
         let config_path = home.join(LIAM_DIR).join(DEFAULT_CONFIG);
-        with_system_env(home, &config_path, |env| {
+        with_system_env(home, &config_path, &recovery_out(), |env| {
             recover_interrupted_upgrade(env).map(|_| ())
         })
     }
@@ -551,6 +558,47 @@ mod tests {
     use liam_store::NewNode;
 
     use super::*;
+
+    const REPORT_CHILD_MARKER: &str = "LIAM_RECOVERY_OUT_CHILD";
+    const REPORT_CHILD_TEST: &str =
+        "upgrade::system::tests::recovery_progress_is_written_by_the_child";
+    const PROGRESS_LINE: &str = "recovery progress line";
+
+    /// Run only inside the child process of the test below, which can see
+    /// which stream the process wrote to.
+    #[test]
+    fn recovery_progress_is_written_by_the_child() {
+        if std::env::var_os(REPORT_CHILD_MARKER).is_none() {
+            return;
+        }
+
+        let out = recovery_out();
+        writeln!(out.lock().unwrap(), "{PROGRESS_LINE}").expect("write progress");
+    }
+
+    #[test]
+    fn recovery_progress_does_not_touch_stdout() {
+        // Arrange
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args([
+                REPORT_CHILD_TEST,
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(REPORT_CHILD_MARKER, "1");
+
+        // Act
+        let output = command.output().expect("run the child test");
+
+        // Assert
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}{stderr}");
+        assert!(!stdout.contains(PROGRESS_LINE), "{stdout}");
+        assert!(stderr.contains(PROGRESS_LINE), "{stderr}");
+    }
 
     #[test]
     fn the_locker_retries_until_a_held_lock_is_released() {
