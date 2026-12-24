@@ -83,7 +83,7 @@ impl<B: Backend> Graph<B> {
         let log = self.log.as_ref().ok_or(Error::NoEventLog)?;
         let log = log.lock().await;
         let rebuilt = rebuild_bloom(&self.backend, log.bloom_config()).await?;
-        let loaded = HashBloom::load(path, log.bloom_config(), log.log_id(), log.head());
+        let loaded = HashBloom::load(path, rebuilt.config(), log.log_id(), log.head());
         Ok(matches!(loaded, FilterLoad::Fresh(saved) if saved == rebuilt))
     }
 
