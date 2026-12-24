@@ -40,6 +40,7 @@ mod ranking_ties;
 mod reads_by_id_and_time;
 mod rebuild;
 mod rebuild_time;
+mod recall_neighbour_cap;
 mod recompute_refresh;
 mod reembed;
 mod relate_and_handles;

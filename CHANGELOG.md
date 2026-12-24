@@ -15,6 +15,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 - A scan of the event log holds one batch of a Parquet segment in memory at a time, not the whole segment.
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
+- Recall expands at most 200 neighbours per seed, taking those on the newest edges, so a popular entity no longer loads every edge it has. A seed with 200 or fewer neighbours recalls as before.
 - The key registry opens by reading its file in a stream and keys its ids by their 16 bytes, not by text. On a registry of 10,000 keys it holds 0.98 MB less (2.33 MB down to 1.34 MB) and uses 2.0 MB less extra memory while it opens (2.28 MB down to 0.28 MB). Registry files from 0.2.0 open as before.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The near-duplicate pass reads at most 500 nodes from the database instead of loading every change, and does not scan when no embedder is configured.
