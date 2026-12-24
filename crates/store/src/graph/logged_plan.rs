@@ -17,10 +17,12 @@ use liam_log::hash::{edge_row_hash, node_row_hash};
 use uuid::Uuid;
 
 use super::logged_write::{ready, WriteOutcome};
-use super::projection::{edge_guards, origin_steps, state_steps, steps_for, Step};
+use super::projection::{
+    edge_guards, origin_steps, state_steps, steps_for, Step, MOVES_MENTIONS_ATTRIBUTES,
+};
 use super::{
     collision_producer, edge_exists_message, edge_refusal, open_by_subject_query, open_node_query,
-    resolve_episode_ref, resolve_node_row, Graph, EMPTY_ATTRIBUTES,
+    resolve_episode_ref, resolve_node_row, Graph,
 };
 use crate::backend::{Backend, BackendTx};
 use crate::error::{Error, Result};
@@ -338,7 +340,7 @@ fn supersedes_edge(row: &NodeRow, old: &OpenRow) -> EdgeRow {
         src: row.id.clone(),
         dst: old.id.clone(),
         edge_type: relation::SUPERSEDES.to_string(),
-        attributes: EMPTY_ATTRIBUTES.to_string(),
+        attributes: MOVES_MENTIONS_ATTRIBUTES.to_string(),
         tx_from: row.tx_from,
         tx_to: FOREVER.0,
     }
