@@ -31,8 +31,8 @@ use super::JobState;
 
 /// Text in a node nobody owns, deleted by its event.
 const FREE_CANARY: &str = "pwhe6120freecanary";
-const LEFTOVER_DIR: &str = "restore-leftover";
-const LEFTOVER_FILE: &str = "snapshot.db";
+const LEFTOVER_DIR: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
+const LEFTOVER_FILE: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV.db";
 
 fn job_named(fixture: &Fixture, id: &str) -> DeleteJob {
     JobStore::new(super::job_file_path_for(&fixture.database()))
@@ -246,12 +246,7 @@ async fn plant_residual(fixture: &Fixture, class: FileClass) {
         }
         FileClass::Snapshots => {
             insert_free(fixture, CANARY).await;
-            fixture
-                .subjects
-                .store
-                .snapshot(&fixture.snapshot_dir())
-                .await
-                .unwrap();
+            fixture.take_run_snapshot().await;
         }
         FileClass::Cache => {
             crate::extraction::cache::fixture::plant(

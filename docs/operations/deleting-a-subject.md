@@ -52,7 +52,11 @@ deleted rows:
   ends that run where it stopped. The steps it finished stay, and the next run
   starts fresh. If a rollback was interrupted, the delete refuses, because the
   rollback needs its snapshot. Start `liamd` once: it finishes the rollback, then
-  runs the open delete job.
+  runs the open delete job. Only folders of the database you delete from go, and only
+  the snapshot files in them. A folder that 0.2.0 or earlier made outside the default
+  snapshot directory, or one that names a database that is no longer there, is kept
+  and named like an upgrade copy of unknown origin. Delete it yourself if it is a copy
+  of this database.
 - **Upgrade copies.** The `upgrade-snapshot*` and `upgrade-failed*` folders in
   `~/.liam` go too, when they are copies of the database you delete from. After a
   delete you cannot go back to the older version by hand. A copy names its database

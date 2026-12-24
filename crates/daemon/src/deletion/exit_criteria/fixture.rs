@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use liam_daemon::consolidation::manifest::{manifest_path_for, RunManifest};
+use liam_daemon::consolidation::run_dirs;
 use liam_daemon::consolidation::tier_history::{self, history_path_for, Cooldown, TierHistory};
 use liam_daemon::embedder_fingerprint::EmbedderFingerprint;
 use liam_daemon::event_log;
@@ -41,6 +42,7 @@ pub const EDGE_CANARY: &str = "yqnc3307edgecanary";
 pub const ROLLED_BACK_CANARY: &str = "hsvt9042rolledcanary";
 /// Bob's content, which a delete of alice must leave readable.
 pub const BOB_CANARY: &str = "kdwm2958survivor";
+const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 const ROLLED_BACK_RUN: &str = "run-rolled-back";
 pub const HOSTED_PROVIDER: &str = "anthropic";
 pub const HOSTED_BATCH: &str = "msgbatch_pending";
@@ -221,7 +223,14 @@ impl Fixture {
         self.plant_derived(&alice_events, &bob_events).await;
         self.plant_rolled_back_run(&alice_events, &bob_events).await;
         self.plant_rows_beside_the_database(&alice_events).await;
-        store.snapshot(&self.snapshot_dir()).await.unwrap();
+        self.take_run_snapshot().await;
+    }
+
+    /// Snapshots the store into a run folder, as a consolidation run does.
+    pub async fn take_run_snapshot(&self) {
+        let run = self.snapshot_dir().join(RUN);
+        run_dirs::claim(&run, &self.database()).unwrap();
+        self.subjects.store.snapshot(&run).await.unwrap();
     }
 
     /// A batch still with its provider, holding a request for alice and one for
