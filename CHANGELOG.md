@@ -12,6 +12,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- `liamd` runs 2 async worker threads and at most 6 blocking threads, which cuts its idle thread count from about 12 to about 4. Recall and write latency are unchanged within noise.
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
