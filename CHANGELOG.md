@@ -24,6 +24,7 @@ All notable changes to LIAM are recorded here. The format follows
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
+- `liam uninstall` stops with an error, and removes nothing, when launchd cannot stop the job and it is still loaded. A purge keeps the setup lock until the folder is gone.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
 - `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.

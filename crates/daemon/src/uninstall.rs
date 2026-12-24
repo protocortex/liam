@@ -117,8 +117,7 @@ pub fn uninstall(env: &UninstallEnv<'_>, options: UninstallOptions) -> anyhow::R
         remove_key_copy(key, env.keychain)?;
     }
     tracing::info!("uninstall step: purge folder");
-    drop(lock);
-    remove_path(&liam)?;
+    remove_folder_holding(lock, &liam, remove_path)?;
     if kept.is_empty() {
         say(
             env,
@@ -131,6 +130,19 @@ pub fn uninstall(env: &UninstallEnv<'_>, options: UninstallOptions) -> anyhow::R
         }
     }
     Ok(())
+}
+
+/// Removes the folder with `remove` and only then releases the setup lock, so
+/// a setup that starts meanwhile waits instead of writing into a folder that is
+/// being deleted.
+fn remove_folder_holding(
+    lock: SetupLock,
+    liam: &Path,
+    remove: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let result = remove(liam);
+    drop(lock);
+    result
 }
 
 /// Uninstall when `~/.liam` is gone: the job and the Keychain key can outlive

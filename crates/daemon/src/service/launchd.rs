@@ -221,7 +221,14 @@ impl<R: CommandRunner> ServiceManager for Launchd<R> {
     }
 
     fn remove(&self) -> anyhow::Result<()> {
-        let _ = self.bootout();
+        // A failed bootout is normal when no job is loaded; it only blocks the
+        // removal when the job is still there, since its daemon may be running.
+        if self.bootout()? == Some(false) {
+            anyhow::ensure!(
+                !self.is_loaded()?,
+                "launchctl could not stop {LABEL} and it is still loaded; stop liamd, then rerun"
+            );
+        }
         let path = self.plist_path();
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -487,8 +494,41 @@ mod tests {
         launchd(&runner, agents.path()).remove().unwrap();
 
         // Assert
-        assert_eq!(verbs(&runner), ["bootout"]);
+        assert_eq!(verbs(&runner), ["bootout", "print"]);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn remove_refuses_and_keeps_the_plist_when_bootout_fails_and_the_job_is_still_loaded() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let path = agents.path().join("dev.protocortex.liamd.plist");
+        std::fs::write(&path, "x").unwrap();
+        let runner = FakeRunner::new(|args| Ok(args[0] == "print"));
+
+        // Act
+        let error = launchd(&runner, agents.path()).remove().unwrap_err();
+
+        // Assert
+        let message = format!("{error:#}");
+        assert!(message.contains("still loaded"), "{message}");
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn remove_refuses_when_bootout_fails_and_the_job_state_cannot_be_read() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let runner = FakeRunner::new(|args| match args[0] {
+            "print" => Err(io::Error::new(io::ErrorKind::TimedOut, "slow")),
+            _ => Ok(false),
+        });
+
+        // Act
+        let result = launchd(&runner, agents.path()).remove();
+
+        // Assert
+        assert!(result.is_err());
     }
 
     #[test]
