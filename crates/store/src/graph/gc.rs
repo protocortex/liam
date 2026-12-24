@@ -184,7 +184,7 @@ impl<B: Backend> Graph<B> {
         let steps = steps_for(&event.payload);
         let mut tx = self.backend.begin().await?;
         let edges = match table {
-            TombstoneTable::Nodes => edges_of_nodes(&mut *tx, ids).await,
+            TombstoneTable::Nodes => edges_of_nodes(&mut tx, ids).await,
             TombstoneTable::Edges => Ok(ids.len() as u64),
             TombstoneTable::NodeCommunity => Ok(0),
         };
@@ -198,7 +198,7 @@ impl<B: Backend> Graph<B> {
         match held {
             Some(held) => self.append_and_commit(tx, held, event, &steps).await?,
             None => {
-                let applied = apply_steps(&mut *tx, &steps, self.backend.vector_delete_sql()).await;
+                let applied = apply_steps(&mut tx, &steps, self.backend.vector_delete_sql()).await;
                 commit_or_abandon(tx, applied).await?;
                 self.sync_quant(&steps).await;
             }
@@ -210,7 +210,7 @@ impl<B: Backend> Graph<B> {
 
 /// How many edges have an end in `ids`, each counted once even when both ends
 /// are in `ids`.
-async fn edges_of_nodes(tx: &mut dyn BackendTx, ids: &[String]) -> Result<u64> {
+async fn edges_of_nodes(tx: &mut impl BackendTx, ids: &[String]) -> Result<u64> {
     let mut edges = HashSet::new();
     for id in ids {
         for row in tx.query(NODE_EDGE_IDS, &[id.as_str().into()]).await? {

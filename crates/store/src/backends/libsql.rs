@@ -17,7 +17,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use async_trait::async_trait;
 use libsql::{Builder, Connection, Database, OpenFlags};
 use tokio::runtime::Handle;
 use tokio::sync::{Mutex, MutexGuard, OwnedSemaphorePermit, Semaphore};
@@ -599,8 +598,9 @@ fn vector_literal(embedding: &[f32]) -> String {
     out
 }
 
-#[async_trait]
 impl Backend for LibsqlBackend {
+    type Tx<'a> = LibsqlTx<'a>;
+
     async fn open(path: &str, read_pool_size: usize) -> Result<Self> {
         let db = Builder::new_local(path).build().await.map_err(err)?;
         let write_conn = db.connect().map_err(err)?;
@@ -949,10 +949,10 @@ impl Backend for LibsqlBackend {
         .map_err(err)
     }
 
-    async fn begin(&self) -> Result<Box<dyn BackendTx + '_>> {
+    async fn begin(&self) -> Result<LibsqlTx<'_>> {
         let guard = self.write.lock().await;
         let transaction = guard.transaction().await.map_err(err)?;
-        Ok(Box::new(LibsqlTx { transaction, guard }))
+        Ok(LibsqlTx { transaction, guard })
     }
 }
 
@@ -966,7 +966,7 @@ impl Backend for LibsqlBackend {
 /// connection while that rollback is still in flight. Declaring `guard`
 /// first would let the lock release while the transaction is still rolling
 /// back underneath it.
-struct LibsqlTx<'a> {
+pub struct LibsqlTx<'a> {
     transaction: libsql::Transaction,
     // Never read directly: held purely so the write lock stays taken for
     // this transaction's whole lifetime and releases, via `Drop`, exactly
@@ -975,7 +975,6 @@ struct LibsqlTx<'a> {
     guard: MutexGuard<'a, Connection>,
 }
 
-#[async_trait]
 impl<'a> BackendTx for LibsqlTx<'a> {
     async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64> {
         // `Transaction` derefs to `Connection`, so this is the same call
@@ -996,13 +995,13 @@ impl<'a> BackendTx for LibsqlTx<'a> {
         read_rows(rows, &ReadHooks::none()).await
     }
 
-    async fn commit(self: Box<Self>) -> Result<()> {
+    async fn commit(self) -> Result<()> {
         // `self` (and with it `self.guard`) drops when this returns,
         // releasing the write lock exactly once, on completion.
         self.transaction.commit().await.map_err(err)
     }
 
-    async fn rollback(self: Box<Self>) -> Result<()> {
+    async fn rollback(self) -> Result<()> {
         self.transaction.rollback().await.map_err(err)
     }
 }

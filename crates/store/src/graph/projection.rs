@@ -366,7 +366,7 @@ fn edge_steps(row: &EdgeRow) -> Vec<Step> {
 /// `vector_delete` is the backend's statement for removing a node's vector, as
 /// `Backend::vector_delete_sql` returns it.
 pub(super) async fn apply_steps(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     steps: &[Step],
     vector_delete: Option<&str>,
 ) -> Result<()> {
@@ -437,7 +437,7 @@ pub(super) async fn apply_steps(
 
 /// A mention of a node that is itself closed still moves, so that the repair of
 /// that node's supersession can find it under `to`.
-async fn move_mentions(tx: &mut dyn BackendTx, from: &str, to: &str, at: i64) -> Result<()> {
+async fn move_mentions(tx: &mut impl BackendTx, from: &str, to: &str, at: i64) -> Result<()> {
     let rows = tx
         .query(
             "SELECT id, src, dst, type, attributes, tx_from, tx_to FROM edges
@@ -466,7 +466,7 @@ async fn move_mentions(tx: &mut dyn BackendTx, from: &str, to: &str, at: i64) ->
 /// cascade where foreign keys are enforced; `Table::removal_sql` deletes them
 /// explicitly for a backend that does not enforce them.
 async fn remove_row(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     target: &TombstoneTarget,
     vector_delete: Option<&str>,
 ) -> Result<()> {
@@ -506,7 +506,7 @@ fn edge_row_params(row: &EdgeRow) -> Vec<Value> {
 /// The three flags of `src -> dst` as `tx` sees them: source live, target live,
 /// edge of `kind` already exists.
 pub(super) async fn edge_guards(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     src: &str,
     dst: &str,
     kind: &str,
@@ -524,7 +524,7 @@ pub(super) async fn edge_guards(
 }
 
 /// Inserts the edge where the guard allows it, returning the rows written.
-async fn execute_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<u64> {
+async fn execute_guarded_edge(tx: &mut impl BackendTx, row: &EdgeRow) -> Result<u64> {
     let mut params = edge_row_params(row);
     params.push(FOREVER.into());
     tx.execute(EDGE_INSERT_SQL, &params).await
@@ -532,7 +532,7 @@ async fn execute_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<u
 
 /// Inserts a moved edge where the guard allows it. A live link with other
 /// attributes that keeps it out is logged, as the caller's attributes are lost.
-async fn insert_moved_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> {
+async fn insert_moved_edge(tx: &mut impl BackendTx, row: &EdgeRow) -> Result<()> {
     if execute_guarded_edge(tx, row).await? == 1 {
         return Ok(());
     }
@@ -561,7 +561,7 @@ async fn insert_moved_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> 
     Ok(())
 }
 
-async fn insert_guarded_edge(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<()> {
+async fn insert_guarded_edge(tx: &mut impl BackendTx, row: &EdgeRow) -> Result<()> {
     if execute_guarded_edge(tx, row).await? == 1 {
         return Ok(());
     }

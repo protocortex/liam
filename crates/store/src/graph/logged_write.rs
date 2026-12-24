@@ -244,9 +244,9 @@ impl<B: Backend> Graph<B> {
     /// the write's `Plan` and may refuse the write before anything changes. It
     /// is given the write's timestamp, read once the transaction is open, so no
     /// write is stamped earlier than a commit it follows.
-    pub(super) async fn project<F>(&self, prepare: F) -> Result<WriteOutcome>
+    pub(super) async fn project<'b, F>(&'b self, prepare: F) -> Result<WriteOutcome>
     where
-        F: for<'t> FnOnce(&'t mut dyn BackendTx, Millis) -> BoxFuture<'t, Result<Plan>> + Send,
+        F: for<'t> FnOnce(&'t mut B::Tx<'b>, Millis) -> BoxFuture<'t, Result<Plan>> + Send,
     {
         match &self.log {
             Some(log) => self.transact(log, prepare).await,
@@ -256,14 +256,14 @@ impl<B: Backend> Graph<B> {
 
     /// The same plan and projection without a log: nothing is recorded, indexed,
     /// or deduplicated, so a live twin the plan found is always a refusal.
-    async fn apply_unlogged<F>(&self, prepare: F) -> Result<WriteOutcome>
+    async fn apply_unlogged<'b, F>(&'b self, prepare: F) -> Result<WriteOutcome>
     where
-        F: for<'t> FnOnce(&'t mut dyn BackendTx, Millis) -> BoxFuture<'t, Result<Plan>> + Send,
+        F: for<'t> FnOnce(&'t mut B::Tx<'b>, Millis) -> BoxFuture<'t, Result<Plan>> + Send,
     {
         let mut tx = self.backend.begin().await?;
         let now = self.clock.now();
         let planned = async {
-            let plan = prepare(&mut *tx, now).await?;
+            let plan = prepare(&mut tx, now).await?;
             match plan.dedup.and_then(|dedup| dedup.refusal_if_absent) {
                 Some(refusal) => Err(refusal),
                 None => Ok(unlogged(plan.steps)),
@@ -283,10 +283,10 @@ impl<B: Backend> Graph<B> {
     /// Projects `steps` and commits, with no log involved.
     pub(super) async fn apply_and_commit(
         &self,
-        mut tx: Box<dyn BackendTx + '_>,
+        mut tx: impl BackendTx,
         steps: &[Step],
     ) -> Result<()> {
-        let applied = apply_steps(&mut *tx, steps, self.backend.vector_delete_sql()).await;
+        let applied = apply_steps(&mut tx, steps, self.backend.vector_delete_sql()).await;
         commit_or_abandon(tx, applied).await?;
         self.sync_quant(steps).await;
         Ok(())
@@ -294,17 +294,17 @@ impl<B: Backend> Graph<B> {
 
     /// The logged path: poison check, log lock, `begin`, then plan, deduplicate,
     /// append, project, and commit.
-    async fn transact<F>(&self, log: &SharedLog, prepare: F) -> Result<WriteOutcome>
+    async fn transact<'b, F>(&'b self, log: &SharedLog, prepare: F) -> Result<WriteOutcome>
     where
-        F: for<'t> FnOnce(&'t mut dyn BackendTx, Millis) -> BoxFuture<'t, Result<Plan>> + Send,
+        F: for<'t> FnOnce(&'t mut B::Tx<'b>, Millis) -> BoxFuture<'t, Result<Plan>> + Send,
     {
         let mut held = HeldLog::acquire_for_write(log).await?;
         let mut tx = self.backend.begin().await?;
         let now = self.clock.now();
-        let resolved = match prepare(&mut *tx, now).await {
+        let resolved = match prepare(&mut tx, now).await {
             Ok(plan) => {
                 let bloom_hit = held.might_contain(&plan.event.content_hash);
-                resolve_plan(&mut *tx, plan, bloom_hit, &self.bloom_counters).await
+                resolve_plan(&mut tx, plan, bloom_hit, &self.bloom_counters).await
             }
             Err(error) => Err(error),
         };
@@ -325,7 +325,7 @@ impl<B: Backend> Graph<B> {
 
     pub(super) async fn append_and_commit(
         &self,
-        mut tx: Box<dyn BackendTx + '_>,
+        mut tx: impl BackendTx,
         held: &mut HeldLog,
         event: LogEvent,
         steps: &[Step],
@@ -338,7 +338,7 @@ impl<B: Backend> Graph<B> {
                 target_event_id: event_id.clone(),
             },
         );
-        let appended = match self.append_event(&mut *tx, held, event).await {
+        let appended = match self.append_event(&mut tx, held, event).await {
             Ok(appended) => appended,
             Err(error) => {
                 abandon(tx).await;
@@ -348,9 +348,9 @@ impl<B: Backend> Graph<B> {
         tracing::debug!(%event_id, "event appended to the log");
         let vector_delete = self.backend.vector_delete_sql();
         let projected = async {
-            record_row_keys(&mut *tx, &event_id, &appended.row_keys).await?;
+            record_row_keys(&mut tx, &event_id, &appended.row_keys).await?;
             project_logged(
-                &mut *tx,
+                &mut tx,
                 steps,
                 &carried,
                 &event_id,
@@ -379,7 +379,7 @@ impl<B: Backend> Graph<B> {
     /// appends.
     async fn append_event(
         &self,
-        tx: &mut dyn BackendTx,
+        tx: &mut impl BackendTx,
         held: &mut HeldLog,
         event: LogEvent,
     ) -> Result<Appended> {
@@ -414,7 +414,7 @@ impl<B: Backend> Graph<B> {
 /// hash index entries that point at them, and the cursor move onto its record.
 /// A live write and a replay run this one sequence.
 pub(super) async fn project_logged(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     steps: &[Step],
     carried: &[([u8; 32], String)],
     event_id: &str,
@@ -589,7 +589,7 @@ enum Resolved {
 /// Checks a plan against the live carrier of its content, which is read in the
 /// same transaction the write commits in.
 async fn resolve_plan(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     plan: Plan,
     bloom_hit: bool,
     counters: &BloomCounters,
@@ -643,7 +643,7 @@ struct Carrier {
 /// superseded or garbage-collected carrier is not a duplicate, and the write
 /// that follows repoints the index at itself.
 async fn live_duplicate(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     bloom_hit: bool,
     hash: &[u8; 32],
     table: Table,
@@ -671,18 +671,18 @@ async fn live_duplicate(
     Ok(None)
 }
 
-async fn is_live(tx: &mut dyn BackendTx, table: Table, row_id: &str) -> Result<bool> {
+async fn is_live(tx: &mut impl BackendTx, table: Table, row_id: &str) -> Result<bool> {
     let (sql, params) = table.live_query(row_id);
     Ok(!tx.query(sql, &params).await?.is_empty())
 }
 
 /// The `log_hash_index` table, read inside the write transaction.
-struct TxHashIndex<'a> {
-    tx: &'a mut dyn BackendTx,
+struct TxHashIndex<'a, T> {
+    tx: &'a mut T,
 }
 
 #[async_trait]
-impl HashIndex for TxHashIndex<'_> {
+impl<T: BackendTx> HashIndex for TxHashIndex<'_, T> {
     type Error = Error;
 
     async fn lookup(&mut self, hash: &[u8; 32]) -> Result<Option<IndexedWrite>> {
@@ -706,7 +706,7 @@ impl HashIndex for TxHashIndex<'_> {
 /// Points each carried hash at the rows that carry it, in write order, so the
 /// first carrier of a hash repeated within one event stays first.
 async fn index_rows(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     carried: &[([u8; 32], String)],
     event_id: &str,
 ) -> Result<()> {
@@ -725,10 +725,7 @@ async fn index_rows(
     Ok(())
 }
 
-pub(super) async fn commit_or_abandon<T>(
-    tx: Box<dyn BackendTx + '_>,
-    applied: Result<T>,
-) -> Result<T> {
+pub(super) async fn commit_or_abandon<T>(tx: impl BackendTx, applied: Result<T>) -> Result<T> {
     match applied {
         Ok(applied) => tx.commit().await.map(|()| applied),
         Err(error) => {
@@ -738,7 +735,7 @@ pub(super) async fn commit_or_abandon<T>(
     }
 }
 
-pub(super) async fn abandon(tx: Box<dyn BackendTx + '_>) {
+pub(super) async fn abandon(tx: impl BackendTx) {
     if let Err(error) = tx.rollback().await {
         tracing::warn!(%error, "rollback of an abandoned write failed");
     }

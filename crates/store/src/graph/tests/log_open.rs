@@ -423,8 +423,9 @@ struct Probed {
     rival_log: StdMutex<Option<Uuid>>,
 }
 
-#[async_trait::async_trait]
 impl Backend for Probed {
+    type Tx<'a> = <crate::backends::DefaultBackend as Backend>::Tx<'a>;
+
     async fn open(path: &str, read_pool_size: usize) -> Result<Self> {
         Ok(Self {
             inner: crate::backends::DefaultBackend::open(path, read_pool_size).await?,
@@ -505,7 +506,7 @@ impl Backend for Probed {
     async fn set_secure_delete(&self, on: bool) -> Result<bool> {
         self.inner.set_secure_delete(on).await
     }
-    async fn begin(&self) -> Result<Box<dyn crate::backend::BackendTx + '_>> {
+    async fn begin(&self) -> Result<Self::Tx<'_>> {
         self.inner.begin().await
     }
 }

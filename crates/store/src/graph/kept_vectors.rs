@@ -9,7 +9,7 @@ use liam_log::LogOffset;
 
 use super::logged_write::commit_or_abandon;
 use super::Graph;
-use crate::backend::{Backend, KEPT_VECTORS_TABLE};
+use crate::backend::{Backend, BackendTx, KEPT_VECTORS_TABLE};
 use crate::error::{Error, Result};
 
 const KEPT_QUANT_TABLE: &str = "rebuild_kept_quant";
