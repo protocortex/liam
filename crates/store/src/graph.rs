@@ -1611,6 +1611,43 @@ impl<B: Backend> Graph<B> {
         }
         Ok(out)
     }
+
+    /// Up to `limit` open nodes in `(tx_from, rowid)` order, strictly after
+    /// `after` when one is given. The limit is applied in the query, so a large
+    /// store never loads more than a page of rows.
+    pub async fn open_changes_after(
+        &self,
+        after: Option<(Millis, i64)>,
+        limit: usize,
+    ) -> Result<Vec<Change>> {
+        // Without a position, a rowid no row can exceed leaves `tx_from > BEGINNING`
+        // as the only way in, the same start `changes_since(BEGINNING)` has.
+        let (tx_from, rowid) = after.unwrap_or((crate::ids::BEGINNING, i64::MAX));
+        let rows = self
+            .backend
+            .query(
+                "SELECT id, tx_from, rowid FROM nodes
+                 WHERE tx_to = ?1 AND (tx_from > ?2 OR (tx_from = ?2 AND rowid > ?3))
+                 ORDER BY tx_from, rowid LIMIT ?4",
+                &[
+                    FOREVER.into(),
+                    tx_from.into(),
+                    rowid.into(),
+                    (limit as i64).into(),
+                ],
+            )
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(Change {
+                id: NodeId::from_raw(row.get_string(0)?),
+                tx_from: Millis(row.get_i64(1)?),
+                rowid: row.get_i64(2)?,
+                closed: false,
+            });
+        }
+        Ok(out)
+    }
 }
 
 /// The live semantic edge set, as a `WHERE` clause shared by the fingerprint
@@ -1908,9 +1945,10 @@ impl<B: Backend> Graph<B> {
             .collect()
     }
 
-    /// Reattach mentions still pointing at a superseded node, and the
-    /// superseded node's own outgoing mentions, onto the node that now
-    /// stands in for it, walking a multi-hop chain to the terminal live node
+    /// Reattach mentions still pointing at a superseded node onto the node
+    /// that now stands in for it (a superseded node's own outgoing mentions
+    /// move when it is superseded, so only ones written before that was so are
+    /// left to reattach), walking a multi-hop chain to the terminal live node
     /// when more than one supersession landed before this ran, then advance
     /// a persisted watermark so a later run only scans supersessions this
     /// pass has not already seen. Returns the count of `mentions` edges
@@ -1986,12 +2024,8 @@ impl<B: Backend> Graph<B> {
             }
 
             // The original node's own outgoing mentions, not just mentions
-            // pointing at it: `supersede` never moves a node's own edges, so
-            // an entity superseded by resynthesis keeps these on the dead id
-            // forever unless repair moves them to the terminal node too. A
-            // no-op whenever `original` is a plain fact, since a `mentions`
-            // edge's `src` is always the entity end, never the fact end, so
-            // a fact has no live outgoing `mentions` edges to find here.
+            // pointing at it: a supersede recorded before it moved them left
+            // them on the dead id. A no-op for any later one.
             let own_mention_rows = self
                 .backend
                 .query(

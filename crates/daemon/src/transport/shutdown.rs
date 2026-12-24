@@ -6,6 +6,7 @@
 //!
 //! 1. Stop accepting. No new session can start once we are on the way out.
 //! 2. Drain: let live sessions finish, bounded by [`DEFAULT_DRAIN_DEADLINE`].
+//!    Once no session has a request in flight, idle clients no longer hold it.
 //! 3. Abort whatever is still running when that deadline passes, so a stuck
 //!    session cannot hold the process open forever.
 //! 4. Unlink the socket, and ONLY if this process bound it.
@@ -15,8 +16,10 @@
 //! holding a descriptor for a name that no longer exists, so on-demand start
 //! quietly stops working until the job is reloaded.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::transport::ListenerSource;
@@ -109,8 +112,47 @@ where
     Ok((signals, resolved))
 }
 
+/// How many requests are being served right now, across every session.
+/// Shared by the server and its clones, so the drain can tell a session
+/// that is working from one that only holds a connection open.
+pub struct InFlight {
+    count: watch::Sender<usize>,
+}
+
+/// Held for the length of one request; dropping it ends the request.
+pub struct InFlightGuard(Arc<InFlight>);
+
+impl InFlight {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            count: watch::Sender::new(0),
+        })
+    }
+
+    pub fn begin(self: &Arc<Self>) -> InFlightGuard {
+        self.count.send_modify(|count| *count += 1);
+        InFlightGuard(Arc::clone(self))
+    }
+
+    /// Resolves once no request is in flight.
+    async fn idle(&self) {
+        let mut count = self.count.subscribe();
+        let _ = count.wait_for(|count| *count == 0).await;
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.count.send_modify(|count| *count -= 1);
+    }
+}
+
 /// Waits for every live session to finish, then aborts whatever is left
 /// once `deadline` passes. Returns `true` if the drain completed on its own.
+///
+/// A session that has no request in flight is idle, and idle sessions are
+/// aborted as soon as the last request ends rather than waiting for their
+/// client to disconnect, which an idle client may never do.
 ///
 /// Sessions are NOT told to stop first. rmcp's own session cancellation
 /// drops the running service, which kills an in-flight tool call partway
@@ -118,7 +160,7 @@ where
 /// exists to perform. Instead a session ends the way it normally does, when
 /// its client disconnects or its work finishes, and the deadline is what
 /// bounds the wait.
-pub async fn drain(sessions: &mut JoinSet<()>, deadline: Duration) -> bool {
+pub async fn drain(sessions: &mut JoinSet<()>, in_flight: &InFlight, deadline: Duration) -> bool {
     if sessions.is_empty() {
         return true;
     }
@@ -131,16 +173,25 @@ pub async fn drain(sessions: &mut JoinSet<()>, deadline: Duration) -> bool {
     );
 
     let drained = tokio::time::timeout(deadline, async {
-        while sessions.join_next().await.is_some() {}
+        tokio::select! {
+            () = async { while sessions.join_next().await.is_some() {} } => true,
+            () = in_flight.idle() => false,
+        }
     })
     .await;
 
     match drained {
-        Ok(()) => {
+        Ok(true) => {
             tracing::info!(
                 sessions = live,
                 "all sessions finished before the drain deadline"
             );
+            true
+        }
+        Ok(false) => {
+            let idle = sessions.len();
+            sessions.shutdown().await;
+            tracing::info!(idle, "no request in flight; closed the idle sessions");
             true
         }
         Err(_) => {
@@ -336,13 +387,22 @@ mod tests {
         );
     }
 
+    /// An in-flight count held above zero by the returned guard, so a drain
+    /// waits on the sessions themselves.
+    fn busy() -> (Arc<InFlight>, InFlightGuard) {
+        let in_flight = InFlight::new();
+        let guard = in_flight.begin();
+        (in_flight, guard)
+    }
+
     #[tokio::test]
     async fn draining_with_no_sessions_returns_immediately() {
         // Given no live sessions
         let mut sessions: JoinSet<()> = JoinSet::new();
+        let (in_flight, _guard) = busy();
 
         // When drained
-        let completed = drain(&mut sessions, Duration::from_secs(30)).await;
+        let completed = drain(&mut sessions, &in_flight, Duration::from_secs(30)).await;
 
         // Then it reports a clean drain without waiting on the deadline
         assert!(completed);
@@ -358,8 +418,10 @@ mod tests {
             let _ = tx.send("finished");
         });
 
+        let (in_flight, _guard) = busy();
+
         // When drained with room to spare
-        let completed = drain(&mut sessions, Duration::from_secs(30)).await;
+        let completed = drain(&mut sessions, &in_flight, Duration::from_secs(30)).await;
 
         // Then it ran to completion rather than being cut off
         assert!(completed, "a short session must finish inside the deadline");
@@ -367,6 +429,47 @@ mod tests {
             rx.await.expect("the session must have completed its work"),
             "finished"
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_with_no_request_in_flight_does_not_hold_the_drain() {
+        // Given a client that stays connected and has no request running
+        let mut sessions = JoinSet::new();
+        sessions.spawn(std::future::pending::<()>());
+        let in_flight = InFlight::new();
+
+        // When drained with a deadline far longer than the test allows
+        let completed = tokio::time::timeout(
+            Duration::from_secs(5),
+            drain(&mut sessions, &in_flight, Duration::from_secs(3600)),
+        )
+        .await;
+
+        // Then the drain ends at once and the idle session is gone
+        assert_eq!(completed, Ok(true));
+        assert!(sessions.is_empty(), "the idle session must be closed");
+    }
+
+    #[tokio::test]
+    async fn a_request_in_flight_keeps_the_drain_waiting_until_it_ends() {
+        // Given a session with a request running
+        let mut sessions = JoinSet::new();
+        sessions.spawn(std::future::pending::<()>());
+        let (in_flight, guard) = busy();
+        let finishing = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(guard);
+        });
+
+        // When drained
+        let started = std::time::Instant::now();
+        let completed = drain(&mut sessions, &in_flight, Duration::from_secs(3600)).await;
+        finishing.await.expect("the request task");
+
+        // Then the drain waited for the request, then closed the session
+        assert!(completed);
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert!(sessions.is_empty());
     }
 
     #[tokio::test]
@@ -380,8 +483,10 @@ mod tests {
             let _ = tx.send(());
         });
 
+        let (in_flight, _guard) = busy();
+
         // When the deadline passes
-        let completed = drain(&mut sessions, Duration::from_millis(50)).await;
+        let completed = drain(&mut sessions, &in_flight, Duration::from_millis(50)).await;
 
         // Then drain reports the deadline was missed, returns instead of
         // hanging, and the task is genuinely gone rather than still running.
