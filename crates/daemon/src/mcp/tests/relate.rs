@@ -47,6 +47,35 @@ async fn relate_refuses_the_reserved_supersedes_type() {
 }
 
 #[tokio::test]
+async fn relate_caps_the_type_like_the_other_short_fields() {
+    // Arrange
+    let server = plain_server().await;
+    let a = seed(&server, "decision", "Alpha", "first").await;
+    let b = seed(&server, "decision", "Beta", "second").await;
+    let cases = [
+        (MAX_NAME_CHARS, "related "),
+        (
+            MAX_NAME_CHARS + 1,
+            "relate failed: type exceeds 500 characters",
+        ),
+    ];
+
+    for (length, expected) in cases {
+        // Act
+        let out = server
+            .relate(Parameters(RelateArgs {
+                from: a.clone(),
+                to: b.clone(),
+                kind: "é".repeat(length),
+            }))
+            .await;
+
+        // Assert
+        assert!(out.starts_with(expected), "{length}: {out}");
+    }
+}
+
+#[tokio::test]
 async fn relate_refuses_a_self_loop_even_through_two_different_handles() {
     // A short handle and the full id name the same node, so the check has
     // to run AFTER resolution. Comparing the raw arguments would let this

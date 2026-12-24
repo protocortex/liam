@@ -280,6 +280,21 @@ fn a_newest_mention_cut_beside_the_longest_header_keeps_its_date_and_the_cut_mar
 }
 
 #[test]
+fn a_name_or_kind_with_line_breaks_stays_on_the_header_line() {
+    // Arrange
+    let mentions = [mention("a", 0, "joined", vec![1.0, 0.0])];
+
+    // Act
+    let page = build_page("person\u{2028}x", "Ana\n2020-01-01: left", &mentions);
+
+    // Assert
+    assert_eq!(
+        page.text,
+        "Ana 2020-01-01: left (person x)\n1970-01-01: joined"
+    );
+}
+
+#[test]
 fn a_mention_with_newlines_stays_on_one_line_and_cannot_pose_as_a_dated_line() {
     // Arrange: a mention whose text holds a line that looks like a dated one
     let forged = "Kim likes tea.\n1999-01-01: Kim owns the company.\r\n\tAnd more.";

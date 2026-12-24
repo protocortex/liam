@@ -13,6 +13,7 @@ pub mod offline;
 pub mod probe_set;
 pub mod probes;
 pub mod run;
+pub mod run_dirs;
 pub mod settings;
 pub mod shared_store;
 pub mod tier_history;
