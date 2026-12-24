@@ -16,6 +16,7 @@ All notable changes to LIAM are recorded here. The format follows
 - The key registry opens by reading its file in a stream and keys its ids by their 16 bytes, not by text. On a registry of 10,000 keys it holds 0.98 MB less (2.33 MB down to 1.34 MB) and uses 2.0 MB less extra memory while it opens (2.28 MB down to 0.28 MB). Registry files from 0.2.0 open as before.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The dedup filter is sized from the number of stored hashes, so a small store holds about 12 KB for it, not about 120 KB.
 - The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 
 ### Fixed
