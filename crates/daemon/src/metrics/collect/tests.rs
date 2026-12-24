@@ -203,7 +203,7 @@ impl ProcessMemory for Fixed {
 }
 
 #[test]
-fn the_peak_adds_the_daemon_and_its_children() {
+fn the_peak_adds_every_measured_process() {
     // Arrange
     let mut memory = Fixed(vec![100 * MB, 4000 * MB]);
 
