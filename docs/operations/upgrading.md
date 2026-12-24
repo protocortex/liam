@@ -101,6 +101,9 @@ Release 0.2.0 does not record how far it got. When a newer liam finds the `.prev
 files of an unfinished 0.2.0 upgrade, it assumes that the daemon served, so it
 finishes the upgrade and keeps the snapshot.
 
+`liam upgrade` does not start while a delete job is open, because finishing that job
+removes the snapshot. Resume or cancel the job first.
+
 ### A kept snapshot
 
 A snapshot that may still matter stays in `~/.liam/upgrade-snapshot`. No later run
@@ -113,9 +116,9 @@ takes a new snapshot moves it to `~/.liam/upgrade-snapshot-kept-<time>`.
 | The store was put back, but the old daemon was not seen ready. | The same. |
 | Putting the old version back failed. | Do not delete it. It may be the only good copy. Check the store, or go back by hand. |
 
-After you delete the folder, the next `liam upgrade` forgets about it. Deleting a
-subject does not reach these folders, so delete them yourself if they may hold
-that subject's data.
+After you delete the folder, the next `liam upgrade` forgets about it. `liamd delete`
+removes these folders when they are copies of the database it deletes from. It keeps
+and names a folder when it cannot tell, and you delete that one yourself.
 
 ### The saved copy of a failed upgrade
 
@@ -123,8 +126,8 @@ that subject's data.
 database, the `event-log` folder with the key registry, and `upgrade-snapshot`, which is
 the store from before the upgrade. If the old event log went back too, a
 `before-old-log-<time>` folder in it holds the log as it was right before that. The log
-is sealed, so the copy is only readable with the same master key. Deleting a subject does
-not reach this folder, so delete it yourself if it may hold that subject's data.
+is sealed, so the copy is only readable with the same master key. `liamd delete`
+removes it in the same way as a kept snapshot.
 
 If the report says that the store lacks memories, only a release that reads the
 newer log can bring them back. This replaces the store, so what you wrote since the

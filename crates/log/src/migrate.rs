@@ -13,18 +13,30 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::compactor::{decode_parquet, segment_parquet_bytes, CompactError};
+use crate::archive::{read_manifest, ArchiveError};
+use crate::compactor::{
+    archived_parquet_bytes, decode_parquet, segment_parquet_bytes, CompactError,
+};
 use crate::crypto::KeyRegistry;
 use crate::envelope::{
     named_lineages, needs_sealing, open_record, outside_edge_sources, row_keys, KeyHints,
-    OpenError, RowKind, SealError, Sealer,
+    OpenError, RowKind, SealError, Sealer, SplitError,
 };
 use crate::event::{EventError, LogEvent};
 use crate::wal::frames::FrameReader;
 use crate::wal::{
     encode_frame, numbered_files, read_segment, record_length, segment_paths, sync_dir,
-    write_atomically, OsFileOps, WalError, PARQUET_EXTENSION,
+    sync_dir_for, WalError, PARQUET_EXTENSION,
 };
+
+impl From<SplitError> for MigrateError {
+    fn from(error: SplitError) -> Self {
+        match error {
+            SplitError::Seal(error) => error.into(),
+            SplitError::Open(error) => error.into(),
+        }
+    }
+}
 
 /// The file that names the partition whose plaintext may already be gone.
 pub const STATE_FILE: &str = "migration.state";
@@ -46,6 +58,8 @@ pub enum MigrateError {
     Seal(#[from] SealError),
     #[error(transparent)]
     Open(#[from] OpenError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
     #[error("the sealed copy of partition {sequence} does not match the original: {detail}")]
     Verify { sequence: u64, detail: String },
     #[error(
@@ -193,14 +207,86 @@ pub fn seal_log(
     Ok(report)
 }
 
-/// Whether any record of the log in `dir` is sealed. It reads the files as
-/// they are, so it needs no key.
-pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
+/// Moves the text of each entity page in the log to a key of its own, archived
+/// partitions included, for pages sealed under their entity's key by a build
+/// that had no page keys. A log with none left is not written to. Returns how
+/// many records were sealed again.
+pub fn split_page_texts(
+    dir: &Path,
+    sealer: &Sealer,
+    registry: &KeyRegistry,
+    archive_zstd_level: i32,
+) -> Result<u64, MigrateError> {
+    finish_interrupted(dir)?;
+    let mut split = 0;
     for partition in partitions(dir)? {
-        let sealed = any_event(&partition, |event| {
-            matches!(event.payload, crate::event::LogPayload::Sealed(_))
-        })?;
-        if sealed {
+        let events = read_events(&partition)?;
+        if let Some((rewritten, count)) = with_split_pages(&events, sealer)? {
+            rewrite(dir, &partition, &events, &rewritten, registry, &NoFault)?;
+            split += count;
+        }
+    }
+    for archived in read_manifest(dir)? {
+        let sequence = archived.sequence;
+        // The scan that follows reports an archive that cannot be reached.
+        if !archived.path.exists() {
+            continue;
+        }
+        let events = decode_parquet(File::open(&archived.path)?, sequence)?;
+        let Some((rewritten, count)) = with_split_pages(&events, sealer)? else {
+            continue;
+        };
+        let staged = temp_of(&archived.path);
+        write_synced(
+            &staged,
+            &archived_parquet_bytes(sequence, &rewritten, archive_zstd_level)?,
+        )?;
+        let copy = decode_parquet(File::open(&staged)?, sequence)?;
+        same_content(sequence, &events, &copy, registry)?;
+        fs::rename(&staged, &archived.path)?;
+        sync_dir(sync_dir_for(&archived.path))?;
+        split += count;
+    }
+    Ok(split)
+}
+
+/// `events` with their page texts split off and how many changed, `None` when
+/// none did.
+fn with_split_pages(
+    events: &[LogEvent],
+    sealer: &Sealer,
+) -> Result<Option<(Vec<LogEvent>, u64)>, MigrateError> {
+    let mut count = 0;
+    let mut rewritten = Vec::with_capacity(events.len());
+    for event in events {
+        match sealer.split_page_text(event)? {
+            Some(split) => {
+                count += 1;
+                rewritten.push(split);
+            }
+            None => rewritten.push(event.clone()),
+        }
+    }
+    Ok((count > 0).then_some((rewritten, count)))
+}
+
+/// Whether any record of the log in `dir` is sealed, archived partitions
+/// included. It reads the files as they are, so it needs no key. An archived
+/// file that cannot be reached is passed over, since only a reader of the whole
+/// log can say what its absence means.
+pub fn holds_sealed_records(dir: &Path) -> Result<bool, MigrateError> {
+    let is_sealed = |event: &LogEvent| matches!(event.payload, crate::event::LogPayload::Sealed(_));
+    for partition in partitions(dir)? {
+        if any_event(&partition, is_sealed)? {
+            return Ok(true);
+        }
+    }
+    for archived in read_manifest(dir)? {
+        if archived.path.exists()
+            && decode_parquet(File::open(&archived.path)?, archived.sequence)?
+                .iter()
+                .any(is_sealed)
+        {
             return Ok(true);
         }
     }
@@ -339,11 +425,7 @@ fn rewrite(
     sync_dir(dir)?;
     fault.reached(MigrateStep::Written, sequence)?;
     verify(partition, plain, registry)?;
-    write_atomically(
-        &dir.join(STATE_FILE),
-        sequence.to_string().as_bytes(),
-        &mut OsFileOps,
-    )?;
+    write_marker(dir, sequence)?;
     fault.reached(MigrateStep::Verified, sequence)?;
     install(dir, partition, Some(fault))
 }
@@ -365,24 +447,37 @@ fn verify(
         copies.push(decode_parquet(File::open(temp_of(parquet))?, sequence)?);
     }
     for copy in copies {
-        if copy.len() != plain.len() {
+        same_content(sequence, plain, &copy, registry)?;
+    }
+    Ok(())
+}
+
+/// Checks that `copy` opens to what `original` opens to, event by event.
+fn same_content(
+    sequence: u64,
+    original: &[LogEvent],
+    copy: &[LogEvent],
+    registry: &KeyRegistry,
+) -> Result<(), MigrateError> {
+    let mismatch = |detail: String| MigrateError::Verify { sequence, detail };
+    if copy.len() != original.len() {
+        return Err(mismatch(format!(
+            "{} events, expected {}",
+            copy.len(),
+            original.len()
+        )));
+    }
+    for (before, stored) in original.iter().zip(copy) {
+        let before = open_record(registry, before)?;
+        let after = open_record(registry, stored)?;
+        let same = after.shredded == before.shredded
+            && after.event.event_id == before.event.event_id
+            && after.event.payload == before.event.payload;
+        if !same {
             return Err(mismatch(format!(
-                "{} events, expected {}",
-                copy.len(),
-                plain.len()
+                "event {} reads back differently",
+                before.event.event_id
             )));
-        }
-        for (original, stored) in plain.iter().zip(&copy) {
-            let opened = open_record(registry, stored)?;
-            let same = opened.shredded.is_empty()
-                && opened.event.event_id == original.event_id
-                && opened.event.payload == original.payload;
-            if !same {
-                return Err(mismatch(format!(
-                    "event {} reads back differently",
-                    original.event_id
-                )));
-            }
         }
     }
     Ok(())
@@ -419,10 +514,19 @@ fn install(
 }
 
 /// Finishes a rewrite a crash cut short. Sealed copies that never verified are
-/// discarded, since their plaintext is still whole.
-fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
+/// discarded, since their plaintext is still whole. A caller that reads the log
+/// before it rewrites it runs this first: until then a file can be all zeros.
+pub fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
     let state = dir.join(STATE_FILE);
+    remove_if_present(&temp_of(&state))?;
     let verified = match fs::read_to_string(&state) {
+        // No plaintext is zeroed before the marker is whole and synced, so an
+        // empty one, left by a build that wrote it in place, verified nothing.
+        Ok(text) if text.is_empty() => {
+            fs::remove_file(&state)?;
+            sync_dir(dir)?;
+            None
+        }
         Ok(text) => Some(
             text.trim()
                 .parse::<u64>()
@@ -439,14 +543,27 @@ fn finish_interrupted(dir: &Path) -> Result<(), MigrateError> {
             continue;
         }
         for path in [&partition.wal, &partition.parquet].into_iter().flatten() {
-            match fs::remove_file(temp_of(path)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            remove_if_present(&temp_of(path))?;
         }
     }
     Ok(())
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Names partition `sequence` as verified. The marker appears whole or not at
+/// all, since a partial one would stop every later run.
+fn write_marker(dir: &Path, sequence: u64) -> io::Result<()> {
+    let state = dir.join(STATE_FILE);
+    let staged = temp_of(&state);
+    write_synced(&staged, sequence.to_string().as_bytes())?;
+    fs::rename(&staged, &state)?;
+    sync_dir(dir)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {

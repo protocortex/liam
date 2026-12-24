@@ -21,6 +21,7 @@ use crate::config::Config;
 pub struct DeletePreview {
     database_path: PathBuf,
     snapshot_dir: PathBuf,
+    state_dir: Option<PathBuf>,
     /// A reader that opens sealed records.
     reader: Arc<dyn LogReader>,
     keys: Arc<KeyRegistry>,
@@ -31,6 +32,7 @@ impl DeletePreview {
     pub fn new(
         config: &Config,
         database_path: &Path,
+        state_dir: Option<PathBuf>,
         reader: Arc<dyn LogReader>,
         keys: Arc<KeyRegistry>,
         states: Vec<Arc<dyn NodeState>>,
@@ -38,6 +40,7 @@ impl DeletePreview {
         Ok(Self {
             database_path: database_path.to_path_buf(),
             snapshot_dir: resolve_snapshot_dir(config, database_path)?,
+            state_dir,
             reader,
             keys,
             states,
@@ -57,6 +60,7 @@ impl DeletePreview {
         let registry = LineageRegistry::for_database(
             &self.database_path,
             &self.snapshot_dir,
+            self.state_dir.as_deref(),
             Arc::clone(&store),
             self.states.clone(),
             Arc::new(NoProviderDelete),

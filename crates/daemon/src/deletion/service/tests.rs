@@ -25,7 +25,10 @@ mod resume_tests;
 use super::*;
 use crate::deletion::job::MILLIS_PER_DAY;
 use crate::deletion::send_ledger::{send_ledger_path_for, SendLedger, SendRow};
-use crate::deletion::test_support::{sealed_subjects, Subjects};
+use crate::deletion::test_support::{
+    plant_upgrade_copies, record_source, sealed_subjects, upgrade_copies_in, Subjects,
+};
+use crate::deletion::StorePaths;
 use crate::log_startup::test_support::{database_in, log_dir_in};
 
 const START: i64 = 1_000;
@@ -73,6 +76,7 @@ impl Env {
 
     fn parts(&self) -> StoreParts {
         StoreParts {
+            state_dir: None,
             store: Arc::clone(&self.subjects.store),
             keys: Arc::clone(&self.subjects.keys),
             reader: self.reader(),
@@ -99,7 +103,8 @@ impl Env {
             keys: parts.keys,
             registry,
             reader: parts.reader,
-            probe_set: probe_set_path_for(&self.database()),
+            database_path: self.database(),
+            daemon_log: None,
             clock: parts.clock,
             deadline_days: DEADLINE_DAYS,
         }
@@ -837,6 +842,7 @@ async fn a_plain_row_of_the_subject_refuses_the_job_and_destroys_nothing() {
     let store = Arc::new(plain_store);
     let lock = StoreLock::acquire(&database_in(dir.path())).unwrap();
     let parts = StoreParts {
+        state_dir: None,
         store,
         keys,
         reader: event_log::log_reader(&log_dir_in(dir.path()), None).unwrap(),
@@ -889,10 +895,21 @@ async fn every_error_says_what_failed() {
 
 impl Env {
     async fn resume_pending(&self, keys: bool) -> anyhow::Result<()> {
+        self.resume_pending_in(keys, None).await
+    }
+
+    async fn resume_pending_in(
+        &self,
+        keys: bool,
+        state_dir: Option<&std::path::Path>,
+    ) -> anyhow::Result<()> {
         super::super::resume_pending(
             &self.subjects.config,
-            &self.database(),
-            &log_dir_in(self.dir.path()),
+            StorePaths {
+                database: &self.database(),
+                log_dir: &log_dir_in(self.dir.path()),
+                state_dir,
+            },
             Arc::clone(&self.subjects.store),
             keys.then(|| Arc::clone(&self.subjects.keys)),
             Vec::new(),
@@ -1046,4 +1063,23 @@ async fn a_delete_notices_the_provider_copy_of_a_synchronous_send_and_then_drops
         job.notices
     );
     assert!(ledger.load().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_start_that_resumes_a_delete_removes_the_store_copies_of_upgrades() {
+    // Arrange
+    let env = Env::new().await;
+    let liam_dir = TempDir::new().unwrap();
+    plant_upgrade_copies(liam_dir.path());
+    for name in upgrade_copies_in(liam_dir.path()) {
+        record_source(liam_dir.path(), &name, &env.database());
+    }
+    env.service().request(alice()).unwrap();
+
+    // Act
+    let started = env.resume_pending_in(true, Some(liam_dir.path())).await;
+
+    // Assert
+    started.expect("the job finishes");
+    assert_eq!(upgrade_copies_in(liam_dir.path()), Vec::<String>::new());
 }

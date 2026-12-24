@@ -31,7 +31,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::event::{decode_payload, LogEvent, CURRENT_SCHEMA_VERSION};
+use crate::event::{decode_payload, LogEvent, CURRENT_SCHEMA_VERSION, NEWEST_SCHEMA_VERSION};
 use crate::wal::{
     read_segment, segment_paths, segment_sequence, sequence_stem, sync_dir, sync_dir_for,
     SegmentSink, WalError, PARQUET_EXTENSION, SEGMENT_EXTENSION,
@@ -79,7 +79,7 @@ pub enum CompactError {
     PayloadTooLarge,
     #[error(
         "parquet schema version {found:?} is not supported, the newest known is {}",
-        CURRENT_SCHEMA_VERSION
+        NEWEST_SCHEMA_VERSION
     )]
     UnsupportedSchemaVersion { found: Option<String> },
     #[error("parquet metadata {key} is {found:?}, expected {expected}")]
@@ -115,7 +115,8 @@ pub(crate) fn parquet_name(sequence: u64) -> String {
     format!("{}.{PARQUET_EXTENSION}", sequence_stem(sequence))
 }
 
-pub(crate) fn arrow_schema() -> SchemaRef {
+/// The columns of a file whose newest row is stamped `version`.
+pub(crate) fn arrow_schema(version: u32) -> SchemaRef {
     let fields = vec![
         Field::new(column::EVENT_ID, DataType::Utf8, false),
         Field::new(
@@ -131,7 +132,7 @@ pub(crate) fn arrow_schema() -> SchemaRef {
         Field::new(column::SCHEMA_VERSION, DataType::UInt32, false),
         Field::new(column::PAYLOAD, DataType::LargeBinary, false),
     ];
-    let metadata = [(SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION.to_string())];
+    let metadata = [(SCHEMA_VERSION_KEY, version.to_string())];
     Arc::new(Schema::new_with_metadata(fields, metadata))
 }
 
@@ -183,7 +184,9 @@ pub(crate) fn events_to_batch(events: &[LogEvent]) -> Result<RecordBatch, Compac
         )),
         Arc::new(LargeBinaryArray::from_iter_values(payloads)),
     ];
-    Ok(RecordBatch::try_new(arrow_schema(), columns)?)
+    let newest = events.iter().map(|event| event.schema_version).max();
+    let schema = arrow_schema(newest.unwrap_or(CURRENT_SCHEMA_VERSION));
+    Ok(RecordBatch::try_new(schema, columns)?)
 }
 
 /// Rows come back in order; a row stamped with a newer schema is refused.
@@ -201,7 +204,7 @@ pub(crate) fn batch_to_events(batch: &RecordBatch) -> Result<Vec<LogEvent>, Comp
     (0..batch.num_rows())
         .map(|row| {
             let schema_version = versions.value(row);
-            if schema_version > CURRENT_SCHEMA_VERSION {
+            if schema_version > NEWEST_SCHEMA_VERSION {
                 return Err(CompactError::UnsupportedSchemaVersion {
                     found: Some(schema_version.to_string()),
                 });
@@ -221,7 +224,7 @@ pub(crate) fn batch_to_events(batch: &RecordBatch) -> Result<Vec<LogEvent>, Comp
                 ingested_at: ingested_at.value(row),
                 encryption_key_id: key_ids.is_valid(row).then(|| key_ids.value(row).to_owned()),
                 // An older payload comes back in the current layout.
-                schema_version: CURRENT_SCHEMA_VERSION,
+                schema_version: payload.schema_version(),
                 payload,
             })
         })
@@ -381,7 +384,7 @@ fn stamped_event_count(metadata: &Metadata) -> Result<u64, CompactError> {
 fn ensure_supported_version(metadata: &Metadata) -> Result<(), CompactError> {
     let found = metadata.get(SCHEMA_VERSION_KEY);
     match found.and_then(|version| version.parse::<u32>().ok()) {
-        Some(version) if version <= CURRENT_SCHEMA_VERSION => Ok(()),
+        Some(version) if version <= NEWEST_SCHEMA_VERSION => Ok(()),
         _ => Err(CompactError::UnsupportedSchemaVersion {
             found: found.cloned(),
         }),
@@ -847,7 +850,7 @@ impl SegmentSink for ChannelSink {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fmt;
     use std::ops::Range;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -894,6 +897,27 @@ mod tests {
             want.trust_score = 0.0;
             assert_eq!(got, want, "event {index}");
         }
+    }
+
+    /// The version in the footer of a Parquet file and of each of its rows.
+    pub(crate) fn stamped_versions(path: &Path) -> (u32, Vec<u32>) {
+        let builder = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(path).expect("open"))
+            .expect("a parquet file");
+        let file = builder.schema().metadata()[SCHEMA_VERSION_KEY]
+            .parse()
+            .expect("a number");
+        let rows = builder
+            .build()
+            .expect("reader")
+            .flat_map(|batch| {
+                let batch = batch.expect("batch");
+                typed_column::<UInt32Array>(&batch, column::SCHEMA_VERSION)
+                    .expect("versions")
+                    .values()
+                    .to_vec()
+            })
+            .collect();
+        (file, rows)
     }
 
     fn every_payload_variant() -> Vec<LogEvent> {
@@ -1027,7 +1051,7 @@ mod tests {
         ];
 
         // Act
-        let schema = arrow_schema();
+        let schema = arrow_schema(CURRENT_SCHEMA_VERSION);
 
         // Assert
         let actual: Vec<_> = schema
@@ -1060,7 +1084,7 @@ mod tests {
         // Assert
         let col = |name: &str| batch.column_by_name(name).expect("column").clone();
         assert_eq!(batch.num_rows(), 1);
-        assert_eq!(batch.schema(), arrow_schema());
+        assert_eq!(batch.schema(), arrow_schema(event.schema_version));
         let string = |name: &str| col(name).as_string::<i32>().value(0).to_owned();
         assert_eq!(string(column::EVENT_ID), event.event_id);
         assert_eq!(string(column::SOURCE), event.source);
@@ -1238,7 +1262,7 @@ mod tests {
     async fn reading_refuses_files_and_rows_from_a_newer_or_unknown_schema() {
         // Arrange
         let current = Some(CURRENT_SCHEMA_VERSION.to_string());
-        let newer = Some((CURRENT_SCHEMA_VERSION + 1).to_string());
+        let newer = Some((NEWEST_SCHEMA_VERSION + 1).to_string());
         let cases = [
             ("newer file version", vec![event(0)], newer),
             (

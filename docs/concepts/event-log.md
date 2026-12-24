@@ -65,6 +65,19 @@ existed holds a plain `Voided` record instead, which has no reason, so a replay
 skips the event and recreates no row. Schema version 7 adds the record; a build
 that reads only version 6 refuses a log that holds one.
 
+## Entity pages
+
+An entity page quotes memories of other subjects. Its row is sealed under the key
+of its entity, and its text and the list of events it quotes are sealed as a second
+row under a key of their own. Deleting a quoted subject destroys that key, so the
+page reads back as an entity with no text. Schema version 8 adds the second row; a
+build that reads only version 7 refuses a log that holds one.
+
+Each record is stored under the lowest version that can hold it, and it keeps that
+version when it is compacted or archived. Only a sealed entity page with text needs
+version 8. Every other new record is stored as version 7, so an older build can
+still read a log until the first such page is written to it.
+
 ## Refused at open
 
 The database remembers which log it belongs to. If you delete the log directory

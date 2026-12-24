@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use super::logged_plan::{event, STORE_SOURCE, STORE_TRUST};
 use super::logged_write::{abandon, commit_or_abandon, HeldLog};
 use super::projection::{apply_steps, steps_for};
-use super::row_keys::{record_row_keys, DERIVED_ARTIFACT, DERIVED_FACT};
+use super::row_keys::{
+    record_row_keys, DERIVED_ARTIFACT, DERIVED_FACT, DERIVED_KEY_INSERT_SQL, DERIVED_PAGE_TEXT,
+};
 use super::Graph;
 use crate::backend::{Backend, BackendTx};
 use crate::error::Result;
@@ -89,6 +91,11 @@ pub(super) struct PurgeInput {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Doomed {
     nodes: Vec<String>,
+    /// Pages of other entities that quote the target. They lose their text and
+    /// keep their row, so the entity, its edges and its versions stay. An
+    /// outbox row written before pages were purged has none.
+    #[serde(default)]
+    pages: Vec<String>,
     facts: Vec<String>,
     fact_lineages: Vec<String>,
     summaries: Vec<String>,
@@ -103,6 +110,7 @@ struct Doomed {
 #[derive(Clone, Copy)]
 enum Set {
     Nodes,
+    Pages,
     Facts,
     FactLineages,
     Summaries,
@@ -115,9 +123,24 @@ enum Set {
 }
 
 impl Doomed {
+    /// Drops the sets whose keys spell out a subject, and says whether there
+    /// were any.
+    fn redact(&mut self) -> bool {
+        let named = !(self.subjects.is_empty() && self.lineages.is_empty());
+        self.subjects.clear();
+        self.lineages.clear();
+        named
+    }
+
+    /// The nodes whose vectors go: an earlier version embedded page text.
+    fn vector_nodes(&self) -> Vec<String> {
+        self.nodes.iter().chain(&self.pages).cloned().collect()
+    }
+
     fn set(&self, set: Set) -> &[String] {
         match set {
             Set::Nodes => &self.nodes,
+            Set::Pages => &self.pages,
             Set::Facts => &self.facts,
             Set::FactLineages => &self.fact_lineages,
             Set::Summaries => &self.summaries,
@@ -152,7 +175,7 @@ const NO_FACT_IN_LINEAGE: &str = "NOT EXISTS (SELECT 1 FROM facts f
 /// The tables a purge deletes from, in the order it deletes: a row goes before
 /// the rows it points at, and a guard reads tables an earlier entry emptied.
 /// `INVENTORY_EXEMPT` names the tables that are not here and why.
-const TARGETS: [Target; 23] = [
+const TARGETS: [Target; 25] = [
     target(
         "summary_failures",
         "child_hash",
@@ -195,6 +218,13 @@ const TARGETS: [Target; 23] = [
     target("derived_keys", "row_id", "key_id IN ({in})", Set::Keys),
     target("edges", "id", "src IN ({in}) OR dst IN ({in})", Set::Nodes),
     target("node_community", "node_id", "node_id IN ({in})", Set::Nodes),
+    target(
+        "node_events",
+        "node_id",
+        "node_id IN ({in}) AND role = 'basis'",
+        Set::Pages,
+    ),
+    target("node_quant", "node_id", "node_id IN ({in})", Set::Pages),
     target("node_events", "node_id", "node_id IN ({in})", Set::Nodes),
     target("node_quant", "node_id", "node_id IN ({in})", Set::Nodes),
     target("node_lineage", "node_id", "node_id IN ({in})", Set::Nodes),
@@ -262,7 +292,10 @@ const INVENTORY_EXEMPT: [(&str, &str); 13] = [
         "node_keys",
         "ids only, and the key group still resolves to the nodes it sealed",
     ),
-    ("lineage_removals", "ids only, the purge's own record"),
+    (
+        "lineage_removals",
+        "the purge's own record, whose names go once it is verified",
+    ),
     ("log_cursor", "a log position"),
     ("log_backfill_state", "a log position"),
     ("extraction_cursor", "a log position"),
@@ -406,6 +439,12 @@ async fn resolve(reader: &mut dyn Rows, input: &PurgeInput) -> Result<Doomed> {
         &input.key_ids,
     )
     .await?;
+    let pages = column(
+        reader,
+        &format!("SELECT row_id FROM derived_keys WHERE row_kind = '{DERIVED_PAGE_TEXT}' AND key_id IN ({IN_LIST})"),
+        &input.key_ids,
+    )
+    .await?;
     let facts = listed(fact_ids);
     let fact_lineages = column(
         reader,
@@ -435,6 +474,7 @@ async fn resolve(reader: &mut dyn Rows, input: &PurgeInput) -> Result<Doomed> {
     .await?;
     Ok(Doomed {
         nodes: nodes.clone(),
+        pages: listed(pages),
         facts,
         fact_lineages: listed(fact_lineages),
         summaries,
@@ -509,7 +549,7 @@ async fn matching(
     doomed: &Doomed,
     guarded: bool,
 ) -> Result<Vec<(&'static str, BTreeSet<String>)>> {
-    let mut found = Vec::new();
+    let mut found: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
     for target in &TARGETS {
         let mut ids = BTreeSet::new();
         for chunk in doomed.set(target.set).chunks(CHUNK) {
@@ -519,10 +559,10 @@ async fn matching(
             }
         }
         if !ids.is_empty() {
-            found.push((target.table, ids));
+            found.entry(target.table).or_default().extend(ids);
         }
     }
-    Ok(found)
+    Ok(found.into_iter().collect())
 }
 
 /// The surviving fact versions that were closed by a deleted one.
@@ -543,11 +583,11 @@ pub(super) async fn purge_in_tx(
     vector_delete: Option<&str>,
 ) -> Result<usize> {
     let doomed = resolve(&mut InTx(&mut *tx), input).await?;
-    let mut removed = 0;
+    let mut removed = blank_pages(tx, &doomed.pages).await?;
     for target in &TARGETS {
         if target.table == "nodes" {
             if let Some(sql) = vector_delete {
-                for id in &doomed.nodes {
+                for id in doomed.nodes.iter().chain(&doomed.pages) {
                     tx.execute(sql, &[id.as_str().into()]).await?;
                 }
             }
@@ -562,6 +602,35 @@ pub(super) async fn purge_in_tx(
         }
     }
     Ok(removed)
+}
+
+/// Takes the text out of `pages` and forgets when their entities were last
+/// written up, so the next resynthesis builds each page from the mentions left.
+async fn blank_pages(tx: &mut dyn BackendTx, pages: &[String]) -> Result<usize> {
+    let mut blanked = 0;
+    for chunk in pages.chunks(CHUNK) {
+        let bound = placeholders(chunk.len());
+        let forget = format!(
+            "DELETE FROM entity_mention_state WHERE EXISTS (SELECT 1 FROM nodes n
+             WHERE n.id IN ({bound}) AND n.subject = entity_mention_state.subject
+               AND COALESCE(n.scope, '') = entity_mention_state.scope)"
+        );
+        tx.execute(&forget, &params(chunk)).await?;
+        let blank =
+            format!("UPDATE nodes SET content = '' WHERE id IN ({bound}) AND content != ''");
+        blanked += tx.execute(&blank, &params(chunk)).await? as usize;
+    }
+    Ok(blanked)
+}
+
+/// The pages of `doomed` that still have text.
+async fn written_pages(reader: &mut dyn Rows, doomed: &Doomed) -> Result<BTreeSet<String>> {
+    column(
+        reader,
+        "SELECT id FROM nodes WHERE id IN ({in}) AND content != ''",
+        &doomed.pages,
+    )
+    .await
 }
 
 /// A fact version that a deleted one had replaced is current again.
@@ -586,6 +655,9 @@ struct Outbox {
 
 const OUTBOX_INSERT_SQL: &str = "INSERT INTO lineage_removals (job_id, store, input, doomed)
      VALUES (?1, ?2, ?3, ?4) ON CONFLICT(job_id, store) DO NOTHING";
+const REMOVAL_SQL: &str = "SELECT store, doomed FROM lineage_removals WHERE job_id = ?1";
+const REDACT_REMOVAL_SQL: &str =
+    "UPDATE lineage_removals SET doomed = ?3 WHERE job_id = ?1 AND store = ?2";
 const OUTBOX_DONE_SQL: &str =
     "UPDATE lineage_removals SET done_at = ?3 WHERE job_id = ?1 AND store = ?2 AND done_at IS NULL";
 
@@ -676,6 +748,43 @@ impl<B: Backend> Graph<B> {
         let params = [job_id.into(), GRAPH_STORE.into(), self.clock.now().into()];
         self.backend.execute(OUTBOX_DONE_SQL, &params).await?;
         Ok(())
+    }
+
+    /// Records which key seals the text of each page, given as node and key. A
+    /// page already recorded is left as it is.
+    pub async fn record_page_text_keys(&self, texts: &[(String, String)]) -> Result<()> {
+        for (node_id, key_id) in texts {
+            let params = [
+                DERIVED_PAGE_TEXT.into(),
+                node_id.as_str().into(),
+                key_id.as_str().into(),
+            ];
+            self.backend
+                .execute(DERIVED_KEY_INSERT_SQL, &params)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Takes the subject names out of the outbox rows of `job_id` and says
+    /// whether there were any. Call it once the purge is verified: a verify
+    /// reads the names it redacts.
+    pub async fn redact_removal(&self, job_id: &str) -> Result<bool> {
+        let mut redacted = false;
+        for row in self.backend.query(REMOVAL_SQL, &[job_id.into()]).await? {
+            let mut doomed: Doomed = serde_json::from_str(&row.get_string(1)?)?;
+            if !doomed.redact() {
+                continue;
+            }
+            let params = [
+                job_id.into(),
+                row.get_string(0)?.as_str().into(),
+                serde_json::to_string(&doomed)?.into(),
+            ];
+            self.backend.execute(REDACT_REMOVAL_SQL, &params).await?;
+            redacted = true;
+        }
+        Ok(redacted)
     }
 
     /// Deletes the SQL rows in one transaction with the removal logged first.
@@ -824,7 +933,13 @@ impl<B: Backend> LineageStore for Graph<B> {
             .into_iter()
             .map(|(table, ids)| (table.to_owned(), ids.len()))
             .collect();
-        let vectors = self.vectors_of(&doomed.nodes).await?.len();
+        let pages = written_pages(&mut Pool(&self.backend), &doomed)
+            .await?
+            .len();
+        if pages > 0 {
+            rows.insert(PAGE_TEXT.to_owned(), pages);
+        }
+        let vectors = self.vectors_of(&doomed.vector_nodes()).await?.len();
         if vectors > 0 {
             rows.insert(VECTOR_TABLE.to_owned(), vectors);
         }
@@ -843,7 +958,7 @@ impl<B: Backend> LineageStore for Graph<B> {
         }
         // The vectors go first and on their own: the backend's delete takes the
         // write lock a transaction would already hold.
-        for id in &outbox.input.node_ids {
+        for id in &outbox.doomed.vector_nodes() {
             self.backend.vector_delete(id).await?;
         }
         self.commit_purge(&target.job_id, outbox.input).await?;
@@ -872,7 +987,13 @@ impl<B: Backend> LineageStore for Graph<B> {
                 .map(|id| (DANGLING_CLOSER.to_owned(), id)),
         );
         residuals.extend(
-            self.vectors_of(&doomed.nodes)
+            written_pages(&mut pool, &doomed)
+                .await?
+                .into_iter()
+                .map(|id| (PAGE_TEXT.to_owned(), id)),
+        );
+        residuals.extend(
+            self.vectors_of(&doomed.vector_nodes())
                 .await?
                 .into_iter()
                 .map(|id| (VECTOR_TABLE.to_owned(), id)),
@@ -887,6 +1008,9 @@ impl<B: Backend> LineageStore for Graph<B> {
             .collect())
     }
 }
+
+/// The text of a surviving page that quotes the target.
+const PAGE_TEXT: &str = "page_text";
 
 /// The backend's vector table, which the backend deletes from.
 const VECTOR_TABLE: &str = "node_vectors";

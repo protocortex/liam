@@ -134,6 +134,7 @@ async fn resuming_one_job_by_id_finishes_it_and_says_so() {
     let result = run(
         &config,
         DeleteAction::Resume(Some("job-one".into())),
+        None,
         &mut out,
     )
     .await;
@@ -155,6 +156,7 @@ async fn resuming_a_job_that_does_not_exist_is_an_error_naming_it() {
     let result = run(
         &config,
         DeleteAction::Resume(Some("job-ghost".into())),
+        None,
         &mut out,
     )
     .await;
@@ -187,7 +189,7 @@ async fn a_delete_on_a_plaintext_log_is_refused_and_names_the_encrypt_command() 
     let mut out = Vec::new();
 
     // Act
-    let result = run(&config, DeleteAction::Resume(None), &mut out).await;
+    let result = run(&config, DeleteAction::Resume(None), None, &mut out).await;
 
     // Assert
     let error = format!("{:#}", result.expect_err("no keys"));

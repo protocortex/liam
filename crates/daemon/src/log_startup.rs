@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use liam_log::compactor::{ChannelSink, Compactor, CompactorTask};
 use liam_log::crypto::KeyRegistry;
+use liam_log::migrate::finish_interrupted;
 use liam_model::Embedder;
 use liam_store::{DefaultGraph, SharedLog};
 
@@ -133,15 +134,31 @@ pub async fn migrate_unlogged_rows(
     backfill_if_needed(&store).await
 }
 
-/// Opens the database once the log directory is known to be usable. Both checks
-/// come before a writer creates anything, so a mistyped directory is refused
-/// instead of becoming a log.
+/// Puts the checked copy of a log file in place when a crash cut its rewrite
+/// short. Until then the file can be all zeros, which a writer would take for a
+/// torn tail and truncate. The caller holds the store lock.
+fn finish_interrupted_rewrite(log_dir: &Path) -> anyhow::Result<()> {
+    if !log_dir.is_dir() {
+        return Ok(());
+    }
+    finish_interrupted(log_dir).with_context(|| {
+        format!(
+            "an interrupted rewrite of the log in {} could not be finished",
+            log_dir.display()
+        )
+    })
+}
+
+/// Opens the database once the log directory is known to be usable and whole.
+/// Both checks come before a writer creates anything, so a mistyped directory
+/// is refused instead of becoming a log.
 async fn open_database_for_log(
     config: &Config,
     database_path: &Path,
     log_dir: &Path,
 ) -> anyhow::Result<DefaultGraph> {
     event_log::ensure_usable_as_log(log_dir)?;
+    finish_interrupted_rewrite(log_dir)?;
     let store = open_database(config, database_path).await?;
     refuse_a_new_log_for_a_logged_database(&store, database_path, log_dir).await?;
     Ok(store)
@@ -213,6 +230,7 @@ pub(crate) mod test_support {
             database_path: database_in(dir).to_str().unwrap().to_string(),
             socket_path: dir.join("liamd.sock").to_str().unwrap().to_string(),
             embedding_dims: DIMS,
+            log_file: daemon_log_in(dir).to_str().unwrap().to_string(),
             ..Config::default()
         };
         config.log.dir = Some(log_dir_in(dir).to_str().unwrap().to_string());
@@ -226,6 +244,11 @@ pub(crate) mod test_support {
             master_key: Some(crate::config::MasterKeySource::File),
             key_file: Some(dir.join("master.key").to_str().unwrap().to_string()),
         }
+    }
+
+    /// Inside `dir`, because a delete rewrites the daemon log.
+    pub(crate) fn daemon_log_in(dir: &Path) -> PathBuf {
+        dir.join("liamd.log")
     }
 
     pub(crate) fn log_dir_in(dir: &Path) -> PathBuf {
@@ -437,6 +460,24 @@ pub(crate) mod test_support {
                     .expect("open the key registry")
                     .expect("a registry")
             })
+    }
+
+    /// Leaves the log as a crash in the middle of a rewrite does: the first
+    /// segment is zeroed and its checked copy, returned, is not in place yet.
+    pub(crate) fn cut_a_rewrite_short(log_dir: &Path) -> PathBuf {
+        let segment = std::fs::read_dir(log_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|kind| kind == "wal"))
+            .expect("a segment");
+        let bytes = std::fs::read(&segment).unwrap();
+        let mut copy = segment.clone().into_os_string();
+        copy.push(".migrating");
+        std::fs::write(&copy, &bytes).unwrap();
+        std::fs::write(&segment, vec![0; bytes.len()]).unwrap();
+        let sequence = segment.file_stem().unwrap().to_str().unwrap();
+        std::fs::write(log_dir.join(liam_log::migrate::STATE_FILE), sequence).unwrap();
+        copy.into()
     }
 
     /// Every event as the log file holds it, sealed records included.
@@ -730,6 +771,27 @@ mod tests {
         let events = logged_events(&log_dir_in(dir.path())).await;
         assert_eq!(node_writes(&events), 2);
         assert_eq!(graph.needs_backfill().await.ok(), Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_start_finishes_a_rewrite_of_the_log_that_a_crash_cut_short() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = log_dir_in(dir.path());
+        let graph = start(dir.path()).await.expect("the first start");
+        let note = NewNode::now("fact", "label", "kept");
+        graph.insert(note).await.expect("insert");
+        drop(graph);
+        let before = raw_logged_events(&log_dir).await;
+        let copy = cut_a_rewrite_short(&log_dir);
+
+        // Act
+        start(dir.path()).await.expect("the start after the crash");
+
+        // Assert
+        assert_eq!(node_writes(&logged_events(&log_dir).await), 1);
+        assert_eq!(raw_logged_events(&log_dir).await, before);
+        assert!(!copy.exists());
     }
 
     #[tokio::test]
@@ -1284,6 +1346,7 @@ mod tests {
                 Mode::Serve,
                 config.clone(),
                 shutdown.clone(),
+                None,
             ));
             let socket = std::path::PathBuf::from(&config.socket_path);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -1426,7 +1489,7 @@ mod tests {
         // Act
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
-            crate::serve_with_store(Mode::Serve, config),
+            crate::serve_with_store(Mode::Serve, config, None),
         )
         .await
         .expect("serve_with_store must fail on the lock instead of serving");
@@ -1453,7 +1516,7 @@ mod tests {
         // Act
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
-            crate::serve_with_store(Mode::Serve, second),
+            crate::serve_with_store(Mode::Serve, second, None),
         )
         .await
         .expect("the second daemon must fail instead of serving");
@@ -1483,7 +1546,7 @@ mod tests {
         // Act: a daemon that went on to serve would never return
         let outcome = tokio::time::timeout(
             Duration::from_secs(5),
-            crate::serve_with_store(Mode::Serve, config),
+            crate::serve_with_store(Mode::Serve, config, None),
         )
         .await
         .expect("serve_with_store must fail at startup instead of serving");

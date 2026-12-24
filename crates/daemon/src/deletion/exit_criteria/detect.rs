@@ -13,6 +13,7 @@ use liam_log::crypto::KeyRegistry;
 
 use crate::deletion::batch_store::batch_store_path_for;
 use crate::deletion::send_ledger::send_ledger_path_for;
+use crate::deletion::test_support::JOB;
 
 use super::fixture::{files_under, Fixture, CANARY, ROLLED_BACK_CANARY};
 
@@ -173,7 +174,7 @@ const REFERENCING: [&str; 6] = [
 const EVENT_LISTS: [&str; 1] = ["event_ids"];
 /// Tables the scan leaves out, each with the reason: they hold no content, and
 /// an id they hold is not a way back to what was deleted.
-pub const EXEMPT: [(&str, &str); 12] = [
+pub const EXEMPT: [(&str, &str); 11] = [
     ("log_cursor", "a log position"),
     ("log_backfill_state", "a log position"),
     ("extraction_cursor", "a log position"),
@@ -184,7 +185,6 @@ pub const EXEMPT: [(&str, &str); 12] = [
     ("lineage_backfill_state", "a time and a count"),
     ("summary_tree_state", "counts per scope and level"),
     ("usage_epochs", "an event id and a day, no lineage"),
-    ("lineage_removals", "ids only, the purge's own record"),
     (
         "node_keys",
         "ids only, the key group still resolves to the nodes it sealed",
@@ -230,6 +230,12 @@ fn row_filters(deleted: &Deleted) -> Vec<(&'static str, String)> {
             orphan("summary_id", "SELECT id FROM summaries"),
         ),
         ("summary_failures", "1 = 1".to_owned()),
+        // The purge's own record keeps ids and no name. The row of the test
+        // helper belongs to no job, so no delete finishes it.
+        (
+            "lineage_removals",
+            format!("job_id != '{JOB}' AND lower(input || doomed) LIKE '%alice%'"),
+        ),
         (
             "derived_keys",
             orphan(

@@ -90,6 +90,12 @@ const LIVE_EDGES_OF_NODE_SQL: &str = concat!(
     "WHERE tx_to = ?1 AND (src = ?2 OR dst = ?2)"
 );
 
+const LIVE_PAGES_OF_KEY_SQL: &str =
+    "SELECT n.id, n.kind, n.label, n.content, n.producer, n.attributes, n.scope, n.subject,
+            n.confidence, n.valid_from, n.valid_until, n.tx_from, n.tx_to, n.derivation
+     FROM nodes n JOIN derived_keys d ON d.row_id = n.id AND d.row_kind = 'page_text'
+     WHERE n.tx_to = ?1 AND d.key_id = ?2";
+
 /// The columns `stored_node` and `stored_edge` read, in their order.
 pub(super) const NODE_COLUMNS: &str = "id, kind, label, content, producer, attributes, scope, \
      subject, confidence, valid_from, valid_until, tx_from, tx_to, derivation";
@@ -242,7 +248,9 @@ impl<B: Backend> Graph<B> {
     /// are found by the plain hash index, which a delete purges last.
     async fn stored_rows_outside_ledger(&self, held: &HeldLog) -> Result<LiveRows> {
         let mut rows = self.live_rows().await?;
-        for (event_id, key_ids) in deletion_ledger(held.reader()?, held.head()?).await? {
+        let ledger = deletion_ledger(held.reader()?, held.head()?).await?;
+        self.expect_blank_pages(&mut rows, &ledger).await?;
+        for (event_id, key_ids) in ledger {
             let nodes = self.recorded_nodes(&event_id, &key_ids).await?;
             let mut hashes = Vec::new();
             for indexed in self
@@ -269,6 +277,29 @@ impl<B: Backend> Graph<B> {
             }
         }
         Ok(rows)
+    }
+
+    /// Counts each live page whose text key a delete recorded as the log now
+    /// reads it: the entity's row with no text.
+    async fn expect_blank_pages(
+        &self,
+        rows: &mut LiveRows,
+        ledger: &HashMap<String, HashSet<String>>,
+    ) -> Result<()> {
+        let key_ids: HashSet<&String> = ledger.values().flatten().collect();
+        for key_id in key_ids {
+            let params = [FOREVER.into(), Value::from(key_id.as_str())];
+            for row in self.backend.query(LIVE_PAGES_OF_KEY_SQL, &params).await? {
+                let mut page = stored_node(&row)?;
+                if let Ok(at) = rows.hashes.binary_search(&node_row_hash(&page)) {
+                    rows.hashes.remove(at);
+                    page.content.clear();
+                    rows.hashes.push(node_row_hash(&page));
+                    rows.hashes.sort_unstable();
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The nodes an event wrote under the key groups a delete recorded.

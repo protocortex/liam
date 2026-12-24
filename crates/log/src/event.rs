@@ -14,14 +14,21 @@ mod legacy;
 
 use legacy::{LegacyEvent, LegacyPayload};
 
-/// Schema version this build writes and the newest it can read. Version 2 adds
-/// the fact payloads, version 4 the derived artifacts and version 5 the usage,
-/// feedback and tier payloads, version 6 the sealed payload and version 7 the
-/// quarantined payload, which an older build cannot replay. Version 3 adds the derivation and basis of a node row, which
+/// Schema version of a record that uses no newer shape, which is every record
+/// but the ones [`LogPayload::schema_version`] names. Version 2 adds the fact
+/// payloads, version 4 the derived artifacts, version 5 the usage, feedback and
+/// tier payloads, version 6 the sealed payload and version 7 the quarantined
+/// payload. Version 3 adds the derivation and basis of a node row, which
 /// changes its layout, so frames of versions before it are read through
-/// [`legacy`]. Every frame comes back stamped with this version, since what
-/// is returned is the current representation of the event.
+/// [`legacy`].
 pub const CURRENT_SCHEMA_VERSION: u32 = 7;
+
+/// Schema version of a sealed record with a page text row, which a build that
+/// reads up to version 7 cannot open.
+pub const PAGE_TEXT_SCHEMA_VERSION: u32 = 8;
+
+/// The newest version this build can read.
+pub const NEWEST_SCHEMA_VERSION: u32 = PAGE_TEXT_SCHEMA_VERSION;
 
 /// The first version whose node rows carry a derivation and a basis.
 pub(crate) const NODE_DERIVATION_SCHEMA_VERSION: u32 = 3;
@@ -41,10 +48,13 @@ pub enum EventError {
     /// A complete event was decoded and bytes were left over, so the frame is corrupt.
     #[error("{count} unexpected bytes after the event")]
     TrailingBytes { count: usize },
-    /// The event is stamped with an older version than the layout it would be
-    /// written in, so the frame's prefix would describe the wrong layout.
-    #[error("event is stamped schema version {found}, but this build writes version {current}")]
-    StaleSchemaVersion { found: u32, current: u32 },
+    /// The event is stamped with another version than its payload needs, so the
+    /// frame's prefix would describe the wrong layout, or lock out an older
+    /// build for nothing.
+    #[error(
+        "event is stamped schema version {found}, but its payload is written as version {needed}"
+    )]
+    MismatchedSchemaVersion { found: u32, needed: u32 },
 }
 
 /// A log event a node row rests on, as a node's basis lists it. `synthetic` is
@@ -345,18 +355,20 @@ impl LogEvent {
     /// Encodes the event with its schema version ahead of the body.
     ///
     /// Fails for a version newer than this build can read, since the log must
-    /// never hold a frame its own writer could not decode.
+    /// never hold a frame its own writer could not decode, and for any version
+    /// but the lowest that can express the payload.
     pub fn encode(&self) -> Result<Vec<u8>, EventError> {
-        if self.schema_version > CURRENT_SCHEMA_VERSION {
+        if self.schema_version > NEWEST_SCHEMA_VERSION {
             return Err(EventError::UnsupportedSchemaVersion {
                 found: self.schema_version,
-                supported: CURRENT_SCHEMA_VERSION,
+                supported: NEWEST_SCHEMA_VERSION,
             });
         }
-        if self.schema_version < CURRENT_SCHEMA_VERSION {
-            return Err(EventError::StaleSchemaVersion {
+        let needed = self.payload.schema_version();
+        if self.schema_version != needed {
+            return Err(EventError::MismatchedSchemaVersion {
                 found: self.schema_version,
-                current: CURRENT_SCHEMA_VERSION,
+                needed,
             });
         }
         let mut frame = postcard::to_stdvec(&self.schema_version).map_err(EventError::Encode)?;
@@ -367,14 +379,15 @@ impl LogEvent {
     /// Decodes bytes produced by [`LogEvent::encode`].
     ///
     /// The version prefix is checked before the body is touched, so a newer
-    /// layout is reported as such instead of being misread.
+    /// layout is reported as such instead of being misread. The event comes back
+    /// stamped with the version its payload is written as today.
     pub fn decode(bytes: &[u8]) -> Result<LogEvent, EventError> {
         let (version, body) =
             postcard::take_from_bytes::<u32>(bytes).map_err(EventError::Decode)?;
-        if version > CURRENT_SCHEMA_VERSION {
+        if version > NEWEST_SCHEMA_VERSION {
             return Err(EventError::UnsupportedSchemaVersion {
                 found: version,
-                supported: CURRENT_SCHEMA_VERSION,
+                supported: NEWEST_SCHEMA_VERSION,
             });
         }
         let (event, rest) = if version < NODE_DERIVATION_SCHEMA_VERSION {
@@ -384,13 +397,25 @@ impl LogEvent {
         } else {
             let (mut event, rest) =
                 postcard::take_from_bytes::<LogEvent>(body).map_err(EventError::Decode)?;
-            event.schema_version = CURRENT_SCHEMA_VERSION;
+            event.schema_version = event.payload.schema_version();
             (event, rest)
         };
         if !rest.is_empty() {
             return Err(EventError::TrailingBytes { count: rest.len() });
         }
         Ok(event)
+    }
+}
+
+impl LogPayload {
+    /// The lowest schema version that can express this payload. A record is
+    /// stored under it and no newer one, so an older build reads every record
+    /// it has a layout for.
+    pub fn schema_version(&self) -> u32 {
+        match self {
+            Self::Sealed(record) if record.has_page_text() => PAGE_TEXT_SCHEMA_VERSION,
+            _ => CURRENT_SCHEMA_VERSION,
+        }
     }
 }
 
@@ -643,22 +668,24 @@ mod tests {
     }
 
     #[test]
-    fn an_event_stamped_with_an_older_version_is_not_encoded() {
-        // Arrange
-        let mut event = event_with(LogPayload::NodeWrite(node_row()));
-        event.schema_version = CURRENT_SCHEMA_VERSION - 1;
+    fn an_event_stamped_with_another_version_than_it_needs_is_not_encoded() {
+        for stamped in [CURRENT_SCHEMA_VERSION - 1, PAGE_TEXT_SCHEMA_VERSION] {
+            // Arrange
+            let mut event = event_with(LogPayload::NodeWrite(node_row()));
+            event.schema_version = stamped;
 
-        // Act
-        let result = event.encode();
+            // Act
+            let result = event.encode();
 
-        // Assert
-        assert_eq!(
-            result,
-            Err(EventError::StaleSchemaVersion {
-                found: CURRENT_SCHEMA_VERSION - 1,
-                current: CURRENT_SCHEMA_VERSION,
-            })
-        );
+            // Assert
+            assert_eq!(
+                result,
+                Err(EventError::MismatchedSchemaVersion {
+                    found: stamped,
+                    needed: CURRENT_SCHEMA_VERSION,
+                })
+            );
+        }
     }
 
     fn versioned(version: u32, body: &[u8]) -> Vec<u8> {
@@ -670,7 +697,7 @@ mod tests {
     #[test]
     fn future_version_with_undecodable_payload_is_unsupported_version() {
         // Arrange
-        let future = CURRENT_SCHEMA_VERSION + 1;
+        let future = NEWEST_SCHEMA_VERSION + 1;
         let garbage = [0xFF; 8];
         assert!(
             postcard::from_bytes::<LogEvent>(&garbage).is_err(),
@@ -686,7 +713,7 @@ mod tests {
             result,
             Err(EventError::UnsupportedSchemaVersion {
                 found: future,
-                supported: CURRENT_SCHEMA_VERSION,
+                supported: NEWEST_SCHEMA_VERSION,
             })
         );
     }
@@ -694,7 +721,7 @@ mod tests {
     #[test]
     fn future_version_with_empty_payload_is_unsupported_version() {
         // Arrange
-        let future = CURRENT_SCHEMA_VERSION + 1;
+        let future = NEWEST_SCHEMA_VERSION + 1;
         let bytes = versioned(future, &[]);
 
         // Act
@@ -705,7 +732,7 @@ mod tests {
             result,
             Err(EventError::UnsupportedSchemaVersion {
                 found: future,
-                supported: CURRENT_SCHEMA_VERSION,
+                supported: NEWEST_SCHEMA_VERSION,
             })
         );
     }
@@ -725,7 +752,7 @@ mod tests {
             result,
             Err(EventError::UnsupportedSchemaVersion {
                 found: u32::MAX,
-                supported: CURRENT_SCHEMA_VERSION,
+                supported: NEWEST_SCHEMA_VERSION,
             })
         );
     }
@@ -787,7 +814,7 @@ mod tests {
     fn encode_rejects_a_version_newer_than_current() {
         // Arrange
         let mut event = event_with(LogPayload::NodeWrite(node_row()));
-        event.schema_version = CURRENT_SCHEMA_VERSION + 1;
+        event.schema_version = NEWEST_SCHEMA_VERSION + 1;
 
         // Act
         let result = event.encode();
@@ -796,8 +823,8 @@ mod tests {
         assert_eq!(
             result,
             Err(EventError::UnsupportedSchemaVersion {
-                found: CURRENT_SCHEMA_VERSION + 1,
-                supported: CURRENT_SCHEMA_VERSION,
+                found: NEWEST_SCHEMA_VERSION + 1,
+                supported: NEWEST_SCHEMA_VERSION,
             })
         );
     }
@@ -984,9 +1011,9 @@ mod tests {
         let decoded = LogEvent::decode(&frame);
         let encoded = event.encode().expect("encode event");
 
-        // Assert
+        // Assert: only the version byte moved on since this frame was written
         assert_eq!(decoded, Ok(event));
-        assert_eq!(encoded, frame);
+        assert_eq!(encoded[1..], frame[1..]);
     }
 
     #[test]
@@ -1359,8 +1386,11 @@ mod tests {
     }
 
     #[test]
-    fn this_build_writes_schema_version_seven() {
+    fn an_ordinary_event_is_framed_as_version_seven() {
+        // Act
+        let encoded = event_with(LogPayload::NodeWrite(node_row())).encode();
+
         // Assert
-        assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+        assert_eq!(encoded.expect("encode event")[0], 7);
     }
 }

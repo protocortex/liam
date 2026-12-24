@@ -310,6 +310,9 @@ impl Store for Effectful<'_> {
     fn restore_database(&self, dir: &Path) -> anyhow::Result<()> {
         self.effects.around(|| self.store.restore_database(dir))
     }
+    fn open_deletes(&self) -> anyhow::Result<Vec<String>> {
+        self.store.open_deletes()
+    }
     fn undone_deletes(&self, dir: &Path) -> anyhow::Result<UndoneJobs> {
         self.store.undone_deletes(dir)
     }
