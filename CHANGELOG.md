@@ -6,6 +6,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `gc.expire_episodes = false` keeps every episode. See [Configuration](docs/reference/configuration.md).
+
 ### Changed
 
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
@@ -21,6 +25,8 @@ All notable changes to LIAM are recorded here. The format follows
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
 - `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
 - `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
+- An episode is deleted only once it was also written longer ago than the retention time. A backdated episode now gets the full time.
+- The `remember` schema says that an `episode` expires.
 - The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
 - `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
 - An unreachable archived partition error names the path that was looked at.

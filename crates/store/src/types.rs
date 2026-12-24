@@ -950,6 +950,9 @@ pub struct RetentionRule {
 pub struct RetentionPolicy {
     pub rules: Vec<RetentionRule>,
     pub reclaim: bool,
+    /// Also spare a row written less than its rule's age ago, so a backdated
+    /// `valid_from` does not doom it at the next sweep.
+    pub from_write: bool,
 }
 
 impl RetentionPolicy {
@@ -960,7 +963,12 @@ impl RetentionPolicy {
                 max_age,
             }],
             reclaim: true,
+            from_write: false,
         }
+    }
+    pub fn sparing_recent_writes(mut self) -> Self {
+        self.from_write = true;
+        self
     }
     pub fn and_keep(mut self, kind: impl Into<String>, max_age: Millis) -> Self {
         self.rules.push(RetentionRule {

@@ -86,3 +86,22 @@ async fn gc_removes_an_edge_whose_endpoint_is_gone() {
     assert_eq!((report.nodes_removed, report.edges_removed), (0, 1));
     assert_eq!(support::count(&g, "edges").await, 0);
 }
+
+#[tokio::test]
+async fn gc_sparing_recent_writes_keeps_a_backdated_row_until_it_has_aged() {
+    // Arrange: written now, true since long before the retention age
+    let (g, clock) = gc_graph().await;
+    clock.set(Millis(100_000));
+    g.insert(NewNode::now("episode", "old", "x").with_valid_from(Millis(10)))
+        .await
+        .unwrap();
+    let policy = RetentionPolicy::keep("episode", Millis(1_000)).sparing_recent_writes();
+
+    // Act
+    let fresh = g.gc(&policy).await.unwrap().nodes_removed;
+    clock.set(Millis(101_001));
+    let aged = g.gc(&policy).await.unwrap().nodes_removed;
+
+    // Assert
+    assert_eq!((fresh, aged), (0, 1));
+}

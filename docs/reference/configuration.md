@@ -16,7 +16,8 @@ unknown key fails loudly.
 | `embedding_dims` | `384` | Vector width. Fixed when the DB is created; changing it needs `liam rebuild` (see [The embedder fingerprint](../concepts/embedder-fingerprint.md)). |
 | `recall_timeout_secs` | `10` | Seconds `recall` may spend retrieving (embedding and store query). Past it `recall` replies `retrieval took longer than N s`. A value of `0` is read as `1`. Under the `adaptive` profile it must be above 3, the seconds the first recall waits for the model to load, or the load stops and names both keys. |
 | `ask_timeout_secs` | `30` | Seconds one batch of entity-page builds may spend embedding the mentions and the page, which the `remember` call waits for. The key keeps the name it had when `ask` used it, so an existing `liam.toml` still loads. |
-| `gc.episode_retention_days` | `30` | Age out `episode` nodes older than this. Must be between `1` and `36500` (100 years): a value outside that range is refused at load, because `0` or less would delete every episode. For the longest retention set `36500`. |
+| `gc.expire_episodes` | `true` | Set `false` to keep every `episode` node. |
+| `gc.episode_retention_days` | `30` | Age out `episode` nodes once both their `valid_from` and the time they were written are older than this. Must be between `1` and `36500` (100 years): a value outside that range is refused at load, because `0` or less would delete every episode. For the longest retention set `36500`. |
 | `gc.interval_hours` | `6` | Sweep interval in hours, from `1` to `8760`. `0` and larger values are refused at load. |
 | `gc.reclaim` | `true` | Run incremental vacuum after a sweep. |
 | `gc.run_on_start` | `false` | Sweep once at boot. |

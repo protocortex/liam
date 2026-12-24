@@ -203,6 +203,8 @@ pub struct LogConfig {
 #[cfg_attr(test, derive(serde::Serialize))]
 #[serde(default, deny_unknown_fields)]
 pub struct GcConfig {
+    /// `false` keeps every episode, whatever `episode_retention_days` says.
+    pub expire_episodes: bool,
     pub episode_retention_days: i64,
     pub interval_hours: u64,
     pub reclaim: bool,
@@ -355,7 +357,7 @@ impl GcConfig {
             "gc.episode_retention_days must be between {MIN_EPISODE_RETENTION_DAYS} and \
              {MAX_EPISODE_RETENTION_DAYS}, got {}: a retention of 0 or less would delete every \
              episode. Set {MAX_EPISODE_RETENTION_DAYS} to keep episodes for the longest allowed \
-             time; there is no key that turns episode deletion off",
+             time, or `gc.expire_episodes = false` to keep every episode",
             self.episode_retention_days
         );
         anyhow::ensure!(
@@ -371,6 +373,7 @@ impl GcConfig {
 impl Default for GcConfig {
     fn default() -> Self {
         Self {
+            expire_episodes: true,
             episode_retention_days: 30,
             interval_hours: 6,
             reclaim: true,
@@ -657,8 +660,14 @@ impl Config {
     }
 
     pub fn gc_policy(&self) -> RetentionPolicy {
-        RetentionPolicy::keep("episode", Millis::days(self.gc.episode_retention_days))
-            .without_reclaim_unless(self.gc.reclaim)
+        let mut policy =
+            RetentionPolicy::keep("episode", Millis::days(self.gc.episode_retention_days))
+                .without_reclaim_unless(self.gc.reclaim)
+                .sparing_recent_writes();
+        if !self.gc.expire_episodes {
+            policy.rules.clear();
+        }
+        policy
     }
 
     pub fn gc_interval(&self) -> Duration {
@@ -807,6 +816,21 @@ mod tests {
 
         // Assert
         assert_eq!(config.gc.episode_retention_days, 1);
+    }
+
+    #[test]
+    fn expiry_is_on_unless_the_config_turns_it_off() {
+        // Arrange
+        let off: Config = toml::from_str("[gc]\nexpire_episodes = false\n").unwrap();
+
+        // Act
+        let (default_rules, off_rules) = (
+            Config::default().gc_policy().rules.len(),
+            off.gc_policy().rules.len(),
+        );
+
+        // Assert
+        assert_eq!((default_rules, off_rules), (1, 0));
     }
 
     #[test]
