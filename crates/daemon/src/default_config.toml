@@ -18,7 +18,7 @@ embedding_dims = 384              # MRL truncation length; fixed at DB creation
 ask_timeout_secs = 30             # one batch of entity-page builds stops past this; the name predates removing ask
 recall_timeout_secs = 10          # recall replies with a timeout if retrieval runs past this
 socket_path    = "~/.liam/liamd.sock"   # multi-client listener; ~ is expanded before binding
-read_pool_size = 4                # independent read connections liam-store holds open
+read_pool_size = 2                # independent read connections liam-store holds open
 max_connections = 16              # cap on concurrent socket connections liamd serve holds open
 
 [gc]

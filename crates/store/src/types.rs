@@ -73,13 +73,17 @@ pub struct GraphConfig {
 /// a rank.
 pub const DEFAULT_FEEDBACK_RANK_WEIGHT: f64 = 0.1;
 
+/// The default for `GraphConfig::read_pool_size`. Each read connection keeps its
+/// own page cache, so a small pool bounds memory.
+pub const DEFAULT_READ_POOL_SIZE: usize = 2;
+
 impl GraphConfig {
     pub fn new(embedding_dims: usize) -> Self {
         Self {
             embedding_dims,
             rrf_k: 60.0,
             expansion_weight: 0.5,
-            read_pool_size: 4,
+            read_pool_size: DEFAULT_READ_POOL_SIZE,
             cold_arm_weight: 0.5,
             cold_max_hamming_ratio: 0.35,
             cold_oversample: 4,

@@ -44,7 +44,7 @@ pub use types::{
     PurgeReport, PutOutcome, Query, ReconcileReport, RecordedHit, RecordedText, Residual,
     RetentionPolicy, RetentionRule, RetractOutcome, Retrieved, Summary, SummaryChild, SummaryEntry,
     SummaryFailure, SummaryInput, Tier, TierMove, TreeState, UsageEntry, UsageSnapshot, Vocabulary,
-    DEFAULT_FEEDBACK_RANK_WEIGHT,
+    DEFAULT_FEEDBACK_RANK_WEIGHT, DEFAULT_READ_POOL_SIZE,
 };
 pub use value::{Row, Value};
 
