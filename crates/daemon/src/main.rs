@@ -4,6 +4,8 @@
 //! A thin shell wiring `liam-store` (retrieval) and `liam-model`
 //! (embedding). `provider = "local"` loads the embedder in-process, no server.
 
+#[cfg(test)]
+mod alloc_count;
 mod cli;
 mod clusters;
 mod consolidation_job;
@@ -42,6 +44,10 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use liam_store::DefaultGraph;
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: alloc_count::CountingAlloc = alloc_count::CountingAlloc;
 
 // Re-exported at this crate's root, not merely imported, so the existing
 // `crate::config::...` paths keep resolving now that the module itself lives
