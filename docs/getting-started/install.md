@@ -54,12 +54,14 @@ what it created if a step fails. In order, it:
 2. makes the master key that encrypts the event log;
 3. downloads the arctic embedding model, only with `--with-model` or when your config already sets `provider = "local"` (never with `--no-model`);
 4. installs and starts the launchd job `dev.protocortex.liamd`, and waits until
-   the daemon answers;
+   the daemon answers. When you run `liam setup` again, it restarts the job, so
+   an upgraded binary takes over;
 5. adds the Claude Code plugin when the `claude` command is installed.
 
 You do not have to run it by hand. `liamd proxy`, which your MCP client starts,
 and the `liam` commands `stats`, `rebuild`, `consolidate` and `key` run a shorter setup
-first when liam is not set up yet. It creates `~/.liam`, the config, the key and the launchd job. It downloads no model and installs no plugin, and it runs only with the default config path. Run `liam setup` yourself to add the Claude Code plugin. Run `liam setup --with-model` to add the model.
+first when liam is not set up yet. For `liamd proxy` that means no config or no loaded job.
+The `liam` commands run it only when there is no config, so they leave a job you stopped alone. It creates `~/.liam`, the config, the key and the launchd job. It downloads no model and installs no plugin, and it runs only with the default config path. Run `liam setup` yourself to add the Claude Code plugin. Run `liam setup --with-model` to add the model.
 
 `liam setup` manages `~/.liam/liam.toml` only. It refuses `--config` and `LIAM_CONFIG`, so run it without them.
 
