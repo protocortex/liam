@@ -16,17 +16,18 @@ All notable changes to LIAM are recorded here. The format follows
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 
 ### Fixed
 
 - Archiving never replaces a file in `archive.dir`. When another file holds a partition's name, the partition is archived under a numbered name, so two logs can share the directory.
 - Consolidation and `liamd delete` remove only snapshot files in run folders that belong to their database, so other files in `consolidation.snapshot_dir` stay. Run folders that 0.2.0 or earlier left are removed only from the default snapshot directory. In another directory, `liamd delete` keeps and names them.
-- The database file now shrinks after a retention sweep and after a delete, as the docs say. Before, it never gave free space back.
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
+- The database file now shrinks after a retention sweep and after a delete, as the docs say. Before, it never gave free space back.
 - `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
 - `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
 - An episode is deleted only once it was also written longer ago than the retention time. A backdated episode now gets the full time.
