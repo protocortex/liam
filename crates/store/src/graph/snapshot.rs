@@ -158,7 +158,7 @@ impl<B: Backend> Graph<B> {
         F: Future<Output = ()>,
     {
         let _turn = SNAPSHOT_GATE.lock().await;
-        let snapshot_id = ulid::Ulid::gen().to_string();
+        let snapshot_id = ulid::Ulid::generate().to_string();
         let paths = SnapshotPaths::new(dir, &snapshot_id);
         tracing::debug!(%snapshot_id, "snapshot: copying the database under the log lock");
         create_private_dir_all(dir).map_err(snapshot_io("create the snapshot directory", dir))?;

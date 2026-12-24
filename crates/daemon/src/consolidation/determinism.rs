@@ -19,7 +19,7 @@ mod tests {
     use super::*;
     use crate::embedder_fingerprint::EmbedderFingerprint;
     use liam_store::Millis;
-    use rand_chacha::rand_core::RngCore;
+    use rand_chacha::rand_core::Rng;
 
     const DRAWS: usize = 8;
     /// Pinned so a changed algorithm, seeding rule or crate release fails here

@@ -320,7 +320,7 @@ impl Consolidator {
             return Ok((unfinished, refused));
         }
         self.sweep_dead_snapshots();
-        let id = ulid::Ulid::gen();
+        let id = ulid::Ulid::generate();
         let manifest = RunManifest::new(
             id.to_string(),
             self.seed.unwrap_or(id.random() as u64),

@@ -29,14 +29,15 @@ thiserror = "2"
 # In-process ONNX embedder. No server, offline after the model is present.
 # Defaults are off: they add the `image` codecs (image-models) and the
 # native-tls stack. rustls matches the TLS stack the daemon already links.
-fastembed = { version = "5", default-features = false, features = [
+fastembed = { version = "7", default-features = false, features = [
     "ort-download-binaries-rustls-tls",
+    "onig",
 ], optional = true }
 tokio = { version = "1", features = ["sync"], optional = true }
 tracing = { workspace = true, optional = true }
 
 # hf-hub downloads the pinned embedder files. Version
-# matches what fastembed 5.17 already pulls in (hf-hub 0.5), so it does not
+# matches what fastembed 7 already pulls in (hf-hub 0.5), so it does not
 # duplicate the dep tree.
 # Defaults are off to drop native-tls; only the sync (ureq) client is used.
 hf-hub = { version = "0.5", default-features = false, features = [

@@ -49,7 +49,7 @@ macro_rules! branded_id {
 
         impl $name {
             pub fn new() -> Self {
-                Self(ulid::Ulid::gen().to_string())
+                Self(ulid::Ulid::generate().to_string())
             }
             pub fn from_raw(raw: impl Into<String>) -> Self {
                 Self(raw.into())
