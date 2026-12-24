@@ -16,8 +16,10 @@ use fastbloom::BloomFilter;
 use crate::event::LogEvent;
 use crate::hash::content_hashes;
 
-/// A 100k-hash filter takes about 120 KB, so an empty store costs almost nothing.
-const DEFAULT_EXPECTED_ITEMS: usize = 100_000;
+/// The smallest filter, about 12 KB. A store sizes its filter from its own
+/// event count and only falls back to this floor, which leaves room for the
+/// writes of one session on a small store.
+const DEFAULT_EXPECTED_ITEMS: usize = 10_000;
 
 /// At 1% about 99 of 100 new hashes skip the index lookup, for roughly 10 bits per hash.
 const DEFAULT_FALSE_POSITIVE_RATE: f64 = 0.01;
@@ -581,6 +583,75 @@ mod tests {
 
         // Assert
         assert_eq!(validated, Ok(BloomConfig::default()));
+    }
+
+    /// Heap held by the filter's bit array.
+    fn held_bytes(filter: &HashBloom) -> usize {
+        filter.to_parts().0.len() * size_of::<u64>()
+    }
+
+    #[test]
+    fn a_small_store_holds_a_filter_far_below_the_old_fixed_size() {
+        // Arrange
+        let small_store_rows = 300;
+        let old_fixed_bytes = 110 * 1024;
+
+        // Act
+        let filter = HashBloom::new(BloomConfig::default().grown_to(small_store_rows));
+
+        // Assert
+        assert!(
+            held_bytes(&filter) * 5 < old_fixed_bytes,
+            "held {} bytes",
+            held_bytes(&filter)
+        );
+    }
+
+    #[test]
+    fn a_filter_sized_for_a_small_store_stays_within_the_target_false_positive_rate() {
+        // Arrange
+        let rows = 300;
+        let mut filter = HashBloom::new(BloomConfig::default().grown_to(rows));
+        for hash in sample_hashes(0..rows as u32) {
+            filter.insert(&hash);
+        }
+        let probes = sample_hashes(1_000_000..1_050_000);
+
+        // Act
+        let false_hits = probes
+            .iter()
+            .filter(|hash| filter.might_contain(hash))
+            .count();
+
+        // Assert
+        let rate = false_hits as f64 / probes.len() as f64;
+        assert!(rate <= DEFAULT_FALSE_POSITIVE_RATE, "rate {rate}");
+    }
+
+    #[tokio::test]
+    async fn a_store_that_grows_past_its_filter_size_still_dedups() {
+        // Arrange
+        let sized_for = 50;
+        let mut filter = HashBloom::new(BloomConfig::default().grown_to(sized_for));
+        let mut index = InMemoryHashIndex::new();
+        let hashes = sample_hashes(0..(sized_for * 100) as u32);
+        for (position, hash) in hashes.iter().enumerate() {
+            filter.insert(hash);
+            index.insert(entry(*hash, &format!("event-{position}"), &["row"]));
+        }
+        let counters = BloomCounters::default();
+
+        // Act
+        let mut found = 0;
+        for hash in &hashes {
+            let hit = find_first_write_counted(&filter, &mut index, hash, &counters)
+                .await
+                .expect("lookup");
+            found += usize::from(hit.is_some());
+        }
+
+        // Assert
+        assert_eq!(found, hashes.len());
     }
 
     #[test]
