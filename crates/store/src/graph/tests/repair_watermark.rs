@@ -414,22 +414,20 @@ async fn repair_does_nothing_for_a_mention_of_a_fact_that_was_never_superseded()
 
 #[tokio::test]
 async fn repair_moves_a_superseded_entitys_own_mention_to_the_terminal_entity() {
-    // Arrange: an entity mentions a fact, then the entity itself is
-    // superseded directly, standing in for what resynthesis does. Unlike
-    // `supersede`, this leaves the entity's own `mentions` edge attached
-    // to the now-dead original id.
+    // Arrange: a live `mentions` edge left on a superseded entity, as a store
+    // written before a supersede moved mentions holds it.
     let clock = Arc::new(FixedClock::new(Millis(1000)));
     let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
     let fact = g.insert(NewNode::now("fact", "first", "x")).await.unwrap();
-    g.relate(&entity, &fact, relation::MENTIONS).await.unwrap();
     clock.set(Millis(2000));
     let terminal_entity = g
         .supersede(&entity, NewNode::entity("person", "Ada"))
         .await
         .unwrap();
+    insert_edge_row(&g, &entity, &fact, relation::MENTIONS).await;
 
     // Act
     let repaired = g.repair_superseded_mentions().await.unwrap();

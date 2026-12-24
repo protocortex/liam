@@ -24,7 +24,7 @@ use object_store::local::LocalFileSystem;
 use object_store::ObjectStore;
 
 use crate::archive::{read_manifest, ArchiveError};
-use crate::compactor::{decode_parquet, read_event_count, read_parquet, CompactError};
+use crate::compactor::{open_parquet, read_event_count, read_parquet, CompactError, ParquetEvents};
 use crate::envelope::RowKeyRef;
 use crate::event::LogEvent;
 use crate::wal::frames::{count_frames, FrameReader, Next};
@@ -153,6 +153,7 @@ impl SequentialScanReader {
             segments: None,
             records: Vec::new().into_iter(),
             wal: None,
+            parquet: None,
             finished: false,
         };
         Box::pin(stream::unfold(scan, |mut scan| async move {
@@ -190,17 +191,19 @@ struct SegmentFiles {
 const SCAN_BATCH_RECORDS: usize = 64;
 
 /// The stream state behind `SequentialScanReader::scan`. The directory is
-/// listed on the first pull and at most one segment's records, or one batch of
-/// a WAL segment's, are resident at a time.
+/// listed on the first pull and at most one batch of a segment's records is
+/// resident at a time, except for the events of a damaged WAL's twin.
 struct Scan {
     reader: SequentialScanReader,
     from: Option<LogOffset>,
     through: Option<LogOffset>,
     segments: Option<vec::IntoIter<SegmentFiles>>,
-    /// The records ready to yield: a whole segment, or one WAL batch.
+    /// The records ready to yield: one batch of a segment.
     records: vec::IntoIter<LogRecord>,
     /// The WAL segment still being yielded, if any.
     wal: Option<WalCursor>,
+    /// The Parquet segment still being yielded, if any.
+    parquet: Option<ParquetCursor>,
     finished: bool,
 }
 
@@ -212,6 +215,23 @@ struct WalCursor {
     reader: FrameReader,
     next_index: u64,
     validated: u64,
+}
+
+/// A Parquet segment opened and verified, to be yielded batch by batch.
+struct ParquetCursor {
+    sequence: u64,
+    events: ParquetEvents,
+    next_index: u64,
+}
+
+impl ParquetCursor {
+    fn new(sequence: u64, events: ParquetEvents) -> Self {
+        Self {
+            sequence,
+            events,
+            next_index: 0,
+        }
+    }
 }
 
 /// Where a WAL segment sits in the log and which of its records a scan wants.
@@ -391,6 +411,10 @@ impl Scan {
                 self.pull_wal_batch(cursor).await?;
                 continue;
             }
+            if let Some(cursor) = self.parquet.take() {
+                self.pull_parquet_batch(cursor).await?;
+                continue;
+            }
             if self.segments.is_none() {
                 let listed = self.reader.list(self.from, self.through).await?;
                 self.segments = Some(listed.into_iter());
@@ -402,56 +426,17 @@ impl Scan {
         }
     }
 
-    /// Starts yielding one segment: a WAL one batch at a time, anything else
-    /// whole.
+    /// Starts yielding one segment, a batch at a time from its WAL or its
+    /// Parquet file.
     async fn enter(&mut self, files: &SegmentFiles) -> Result<(), ReaderError> {
-        let sequence = files.sequence;
-        let events = match self.open_wal(files).await? {
-            WalEntry::Cursor(cursor) => {
-                self.wal = Some(cursor);
-                return Ok(());
+        match self.reader.open_wal(files).await? {
+            WalEntry::Cursor(cursor) => self.wal = Some(cursor),
+            WalEntry::Events(events) => {
+                self.records = self.in_bounds(files.sequence, 0, events).into_iter();
             }
-            WalEntry::Events(events) => events,
-            WalEntry::Gone => self.reader.read_partition(files).await?,
-        };
-        self.records = self.in_bounds(sequence, events).into_iter();
-        Ok(())
-    }
-
-    /// The WAL wins while it exists: the compactor removes a WAL only after its
-    /// Parquet verified, so while the WAL exists it is the only copy known
-    /// good and a twin beside it may be partial or stale.
-    async fn open_wal(&self, files: &SegmentFiles) -> Result<WalEntry, ReaderError> {
-        let sequence = files.sequence;
-        let Some(wal) = files.wal.clone() else {
-            return Ok(WalEntry::Gone);
-        };
-        let closed = !files.open;
-        let opened = tokio::task::spawn_blocking(move || open_validated(&wal, closed))
-            .await
-            .map_err(io::Error::other)?;
-        match opened {
-            Ok(Some((reader, validated))) => {
-                if files.parquet {
-                    self.reader
-                        .ensure_twin_agrees(sequence, validated as usize)
-                        .await?;
-                }
-                Ok(WalEntry::Cursor(WalCursor {
-                    sequence,
-                    closed,
-                    reader,
-                    next_index: 0,
-                    validated,
-                }))
-            }
-            Ok(None) => Ok(WalEntry::Gone), // Compacted after the directory was listed.
-            Err(source) => self
-                .reader
-                .fall_back_to_twin(files, source)
-                .await
-                .map(WalEntry::Events),
+            WalEntry::Gone => self.parquet = Some(self.reader.open_partition(files).await?),
         }
+        Ok(())
     }
 
     /// Pulls the next batch of a WAL segment. Every failure here comes after
@@ -484,11 +469,44 @@ impl Scan {
         Ok(())
     }
 
-    /// The records of one whole segment inside the scan's bounds.
-    fn in_bounds(&self, segment: u64, events: Vec<LogEvent>) -> Vec<LogRecord> {
+    /// Pulls the next batch of a Parquet segment. A scan that has passed its
+    /// `through` bound leaves the rest of the segment unread.
+    async fn pull_parquet_batch(&mut self, mut cursor: ParquetCursor) -> Result<(), ReaderError> {
+        let sequence = cursor.sequence;
+        let (cursor, pulled) = tokio::task::spawn_blocking(move || {
+            let pulled = cursor.events.next_events();
+            (cursor, pulled)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        let Some(events) = pulled.map_err(|source| ReaderError::Parquet { sequence, source })?
+        else {
+            return Ok(());
+        };
+        let first_index = cursor.next_index;
+        let next_index = first_index + events.len() as u64;
+        self.records = self.in_bounds(sequence, first_index, events).into_iter();
+        let past_through = self.through.is_some_and(|through| {
+            (LogOffset {
+                segment: sequence,
+                index: next_index,
+            }) > through
+        });
+        if !past_through {
+            self.parquet = Some(ParquetCursor {
+                next_index,
+                ..cursor
+            });
+        }
+        Ok(())
+    }
+
+    /// The records of `events`, which start at record `first_index` of the
+    /// segment, that fall inside the scan's bounds.
+    fn in_bounds(&self, segment: u64, first_index: u64, events: Vec<LogEvent>) -> Vec<LogRecord> {
         events
             .into_iter()
-            .zip(0..)
+            .zip(first_index..)
             .map(|(event, index)| LogRecord::new(LogOffset { segment, index }, event))
             .filter(|record| {
                 self.from.is_none_or(|from| record.offset > from)
@@ -509,6 +527,40 @@ enum WalEntry {
 }
 
 impl SequentialScanReader {
+    /// The WAL wins while it exists: the compactor removes a WAL only after its
+    /// Parquet verified, so while the WAL exists it is the only copy known
+    /// good and a twin beside it may be partial or stale.
+    async fn open_wal(&self, files: &SegmentFiles) -> Result<WalEntry, ReaderError> {
+        let sequence = files.sequence;
+        let Some(wal) = files.wal.clone() else {
+            return Ok(WalEntry::Gone);
+        };
+        let closed = !files.open;
+        let opened = tokio::task::spawn_blocking(move || open_validated(&wal, closed))
+            .await
+            .map_err(io::Error::other)?;
+        match opened {
+            Ok(Some((reader, validated))) => {
+                if files.parquet {
+                    self.ensure_twin_agrees(sequence, validated as usize)
+                        .await?;
+                }
+                Ok(WalEntry::Cursor(WalCursor {
+                    sequence,
+                    closed,
+                    reader,
+                    next_index: 0,
+                    validated,
+                }))
+            }
+            Ok(None) => Ok(WalEntry::Gone), // Compacted after the directory was listed.
+            Err(source) => self
+                .fall_back_to_twin(files, source)
+                .await
+                .map(WalEntry::Events),
+        }
+    }
+
     async fn list(
         &self,
         from: Option<LogOffset>,
@@ -522,13 +574,13 @@ impl SequentialScanReader {
 
     /// A closed partition from the log directory, or from the archive when the
     /// directory no longer has it.
-    async fn read_partition(&self, files: &SegmentFiles) -> Result<Vec<LogEvent>, ReaderError> {
+    async fn open_partition(&self, files: &SegmentFiles) -> Result<ParquetCursor, ReaderError> {
         let sequence = files.sequence;
         let Some(archived) = &files.archived else {
-            return self.read_twin(sequence).await;
+            return self.open_twin(sequence).await;
         };
         if files.parquet {
-            match self.read_twin(sequence).await {
+            match self.open_twin(sequence).await {
                 Err(ReaderError::Parquet {
                     source: CompactError::Store(object_store::Error::NotFound { .. }),
                     ..
@@ -537,9 +589,16 @@ impl SequentialScanReader {
             }
         }
         let archived = archived.clone();
-        tokio::task::spawn_blocking(move || read_archived(sequence, &archived))
+        tokio::task::spawn_blocking(move || open_archived(sequence, &archived))
             .await
             .map_err(io::Error::other)?
+    }
+
+    async fn open_twin(&self, sequence: u64) -> Result<ParquetCursor, ReaderError> {
+        open_parquet(self.store.as_ref(), sequence)
+            .await
+            .map(|events| ParquetCursor::new(sequence, events))
+            .map_err(|source| ReaderError::Parquet { sequence, source })
     }
 
     async fn read_twin(&self, sequence: u64) -> Result<Vec<LogEvent>, ReaderError> {
@@ -600,7 +659,7 @@ impl SequentialScanReader {
 
 /// An archived partition. A file the manifest names but the disk lacks is an
 /// unreachable archive, which fails the scan instead of skipping events.
-fn read_archived(sequence: u64, path: &Path) -> Result<Vec<LogEvent>, ReaderError> {
+fn open_archived(sequence: u64, path: &Path) -> Result<ParquetCursor, ReaderError> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -612,7 +671,9 @@ fn read_archived(sequence: u64, path: &Path) -> Result<Vec<LogEvent>, ReaderErro
         }
         Err(error) => return Err(error.into()),
     };
-    decode_parquet(file, sequence).map_err(|source| ReaderError::Parquet { sequence, source })
+    ParquetEvents::open(file, sequence)
+        .map(|events| ParquetCursor::new(sequence, events))
+        .map_err(|source| ReaderError::Parquet { sequence, source })
 }
 
 /// The segments from `from` through `through`, after checking that none of
@@ -690,6 +751,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::compactor::PARQUET_PULL_ROWS;
     use crate::event::{LogPayload, TombstoneTable, TombstoneTarget};
     use crate::fixtures::{
         compact_segments, event, frame_len, parquet_path, put_parquet, rotating_config, snapshot,
@@ -1595,6 +1657,67 @@ mod tests {
             }
             assert_eq!(sizes, expected, "{count} records");
         }
+    }
+
+    #[tokio::test]
+    async fn a_parquet_segment_is_pulled_in_bounded_batches_without_reading_ahead() {
+        // Arrange
+        let cases = [
+            (PARQUET_PULL_ROWS - 1, vec![PARQUET_PULL_ROWS - 1]),
+            (PARQUET_PULL_ROWS, vec![PARQUET_PULL_ROWS]),
+            (PARQUET_PULL_ROWS + 1, vec![PARQUET_PULL_ROWS, 1]),
+            (
+                2 * PARQUET_PULL_ROWS + 5,
+                vec![PARQUET_PULL_ROWS, PARQUET_PULL_ROWS, 5],
+            ),
+        ];
+        for (count, expected) in cases {
+            let dir = tempfile::tempdir().expect("temp dir");
+            put_parquet(dir.path(), 0, &small_events(count)).await;
+            let file = fs::File::open(parquet_path(dir.path(), 0)).expect("open parquet");
+            let mut cursor = ParquetCursor::new(0, ParquetEvents::open(file, 0).expect("open"));
+            let mut sizes = Vec::new();
+
+            // Act
+            loop {
+                let rows = ParquetEvents::rows_decoded();
+                let pulled = cursor.events.next_events().expect("pull batch");
+
+                // Assert
+                let Some(events) = pulled else { break };
+                assert_eq!(
+                    ParquetEvents::rows_decoded() - rows,
+                    events.len(),
+                    "{count} records: rows decoded"
+                );
+                sizes.push(events.len());
+            }
+            assert_eq!(sizes, expected, "{count} records");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bounded_scan_of_a_long_parquet_segment_equals_the_reference_read() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("temp dir");
+        let events = small_events(3 * PARQUET_PULL_ROWS);
+        put_parquet(dir.path(), 0, &events).await;
+        let from = at(0, PARQUET_PULL_ROWS as u64 + 10);
+        let through = at(0, 2 * PARQUET_PULL_ROWS as u64 + 10);
+        let expected: Logged = events
+            .iter()
+            .zip(0..)
+            .map(|(event, index)| (at(0, index), event.clone()))
+            .filter(|(offset, _)| *offset > from && *offset <= through)
+            .collect();
+
+        // Act
+        let (scanned, error) =
+            drain(local_reader(dir.path()).scan_through(Some(from), through)).await;
+
+        // Assert
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(scanned, expected);
     }
 
     #[tokio::test]
