@@ -1908,9 +1908,10 @@ impl<B: Backend> Graph<B> {
             .collect()
     }
 
-    /// Reattach mentions still pointing at a superseded node, and the
-    /// superseded node's own outgoing mentions, onto the node that now
-    /// stands in for it, walking a multi-hop chain to the terminal live node
+    /// Reattach mentions still pointing at a superseded node onto the node
+    /// that now stands in for it (a superseded node's own outgoing mentions
+    /// move when it is superseded, so only ones written before that was so are
+    /// left to reattach), walking a multi-hop chain to the terminal live node
     /// when more than one supersession landed before this ran, then advance
     /// a persisted watermark so a later run only scans supersessions this
     /// pass has not already seen. Returns the count of `mentions` edges
@@ -1986,12 +1987,8 @@ impl<B: Backend> Graph<B> {
             }
 
             // The original node's own outgoing mentions, not just mentions
-            // pointing at it: `supersede` never moves a node's own edges, so
-            // an entity superseded by resynthesis keeps these on the dead id
-            // forever unless repair moves them to the terminal node too. A
-            // no-op whenever `original` is a plain fact, since a `mentions`
-            // edge's `src` is always the entity end, never the fact end, so
-            // a fact has no live outgoing `mentions` edges to find here.
+            // pointing at it: a supersede recorded before it moved them left
+            // them on the dead id. A no-op for any later one.
             let own_mention_rows = self
                 .backend
                 .query(

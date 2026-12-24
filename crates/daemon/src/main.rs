@@ -778,10 +778,9 @@ pub(crate) async fn maintenance_steps(
     !stopping.is_cancelled()
 }
 
-/// Writing a page supersedes the entity row, and the entity's own mentions stay
-/// on the closed row until repair moves them. Running repair here, before the
-/// fingerprint is recorded, lets the next tick see the mentions the page was
-/// built from instead of finding the entity stale again.
+/// Writing a page supersedes the entity row, which takes the entity's mentions
+/// with it. A mention left on a row superseded before that was so is moved by
+/// repair, which runs here so the fingerprint recorded next counts it.
 async fn carry_mentions_to_the_new_page(store: &DefaultGraph, write_source: Option<&str>) {
     let repaired = match write_source {
         Some(source) => store.repair_superseded_mentions_from(source).await,
