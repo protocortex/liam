@@ -280,11 +280,41 @@ fn a_second_run_changes_nothing() {
     // Assert
     assert_eq!(snapshot(&home.path().join(".liam")), before);
     assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 1);
-    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
     assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 1);
     assert!(!report.created.contains(&Step::Config));
     assert!(!report.created.contains(&Step::Key));
     assert!(!report.created.contains(&Step::JobInstall));
+}
+
+#[test]
+fn an_explicit_rerun_restarts_the_loaded_job() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
+    assert!(output(&fakes).contains("Restarted liamd."));
+}
+
+#[test]
+fn a_rerun_that_fails_after_the_restart_keeps_the_job() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let mut fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    fakes.readiness.fail = true;
+
+    // Act
+    let result = run(home.path(), &fakes, &options());
+
+    // Assert
+    assert!(result.is_err());
+    assert_eq!(fakes.service.removes.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -575,11 +605,14 @@ fn failing_keychain() -> Arc<FakeKeychain> {
 /// Seeds the registry in `data/log` with the key in `keychain`, as a daemon
 /// that ran earlier would have.
 fn seed_registry(home: &Path, keychain: &Arc<dyn KeychainItems>) {
-    let log_dir = home.join(".liam/data/log");
-    std::fs::create_dir_all(&log_dir).unwrap();
+    seed_registry_in(&home.join(".liam/data/log"), keychain);
+}
+
+fn seed_registry_in(log_dir: &Path, keychain: &Arc<dyn KeychainItems>) {
+    std::fs::create_dir_all(log_dir).unwrap();
     let master =
         KeychainMaster::open_or_create(keychain, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
-    liam_log::crypto::KeyRegistry::open(&log_dir, Arc::new(master)).unwrap();
+    liam_log::crypto::KeyRegistry::open(log_dir, Arc::new(master)).unwrap();
 }
 
 fn stored_key(fakes: &Fakes) -> Option<Vec<u8>> {
@@ -608,6 +641,54 @@ fn an_existing_keychain_item_that_matches_the_registry_is_adopted() {
     assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), adds);
     let config = std::fs::read_to_string(home.path().join(".liam/liam.toml")).unwrap();
     assert!(config.contains("master_key = \"keychain\""), "{config}");
+}
+
+/// Configs that move the log, each with where it then lives under the home.
+const MOVED_LOGS: [(&str, &str); 4] = [
+    ("[log]\ndir = \"~/custom-log\"\n", "custom-log"),
+    ("[log]\ndir = \"wal\"\n", ".liam/data/wal"),
+    ("database_path = \"store/a.db\"\n", ".liam/store/a.log"),
+    ("", ".liam/data/liam.log"),
+];
+
+#[test]
+fn a_key_that_matches_the_log_where_the_config_puts_it_is_adopted() {
+    for (config, log_dir) in MOVED_LOGS {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        let fakes = Fakes::default();
+        let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
+        write_config(home.path(), config);
+        seed_registry_in(&home.path().join(log_dir), &keychain);
+        let before = stored_key(&fakes);
+
+        // Act
+        let result = run(home.path(), &fakes, &options());
+
+        // Assert
+        assert!(result.is_ok(), "{config:?}: {result:?}");
+        assert_eq!(stored_key(&fakes), before, "{config:?}");
+    }
+}
+
+#[test]
+fn a_moved_log_with_no_key_is_refused_and_no_new_key_is_made() {
+    for (config, log_dir) in MOVED_LOGS {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        let fakes = Fakes::default();
+        write_config(home.path(), config);
+        let log_dir = home.path().join(log_dir);
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join(REGISTRY_FILE), "").unwrap();
+
+        // Act
+        let result = run(home.path(), &fakes, &options());
+
+        // Assert
+        assert!(result.is_err(), "{config:?}");
+        assert!(stored_key(&fakes).is_none(), "{config:?}");
+    }
 }
 
 #[test]
@@ -793,7 +874,13 @@ fn two_threads_setting_up_at_once_make_one_key_and_one_config() {
     // Assert
     assert!(results.iter().all(Result::is_ok), "{results:?}");
     assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 1);
-    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    // The second run restarts the job the first one installed.
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
+    let created_jobs = results
+        .iter()
+        .filter(|r| r.as_ref().unwrap().created.contains(&Step::JobInstall))
+        .count();
+    assert_eq!(created_jobs, 1);
     let created_configs = results
         .iter()
         .filter(|r| r.as_ref().unwrap().created.contains(&Step::Config))
@@ -858,6 +945,16 @@ fn automatic(
     service: &dyn ServiceManager,
     err: &Mutex<Vec<u8>>,
 ) -> anyhow::Result<Option<SetupReport>> {
+    automatic_for(Need::Daemon, home, fakes, service, err)
+}
+
+fn automatic_for(
+    need: Need,
+    home: &Path,
+    fakes: &Fakes,
+    service: &dyn ServiceManager,
+    err: &Mutex<Vec<u8>>,
+) -> anyhow::Result<Option<SetupReport>> {
     let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
     let exe = PathBuf::from("/home/ada/.local/bin/liam");
     let out: &Mutex<dyn Write + Send> = &fakes.out;
@@ -882,7 +979,7 @@ fn automatic(
         out,
         lock_wait: Duration::from_secs(20),
     };
-    ensure_set_up(&env, err)
+    ensure_set_up(&env, need, err)
 }
 
 fn text(buffer: &Mutex<Vec<u8>>) -> String {
@@ -943,6 +1040,39 @@ fn a_job_that_is_not_loaded_triggers_setup() {
     assert!(report.is_some());
     assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
     assert!(text(&err).contains(NOT_SET_UP_NOTICE));
+}
+
+#[test]
+fn a_command_that_needs_only_the_install_leaves_a_stopped_job_stopped() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    *fakes.service.loaded.lock().unwrap() = false;
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let report = automatic_for(Need::Install, home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(report.is_none());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(text(&err), "");
+}
+
+#[test]
+fn a_command_that_needs_only_the_install_sets_up_a_missing_config() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let report = automatic_for(Need::Install, home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(report.is_some());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -1445,7 +1575,10 @@ fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
     let mut fakes = Fakes::default();
     let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
     seed_registry(home.path(), &keychain);
-    let config = write_config(home.path(), "[embedder]\nprovider = \"local\"\n");
+    let config = write_config(
+        home.path(),
+        "[embedder]\nprovider = \"local\"\n[log]\ndir = \"~/.liam/data/log\"\n",
+    );
     fakes.readiness.fail = true;
 
     // Act
@@ -1459,7 +1592,7 @@ fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
     );
     assert_eq!(
         std::fs::read_to_string(config).unwrap(),
-        "[embedder]\nprovider = \"local\"\n"
+        "[embedder]\nprovider = \"local\"\n[log]\ndir = \"~/.liam/data/log\"\n"
     );
 }
 

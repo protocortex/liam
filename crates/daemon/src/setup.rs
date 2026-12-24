@@ -24,7 +24,9 @@ use crate::config::{
 };
 use crate::event_log::{check_master_key, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::health::{probe_health, Health};
-use crate::models::{resolve_path_with_home, EmbedderLoader, LOCAL_PROVIDER};
+use crate::models::{
+    resolve_log_dir_with_home, resolve_path_with_home, EmbedderLoader, LOCAL_PROVIDER,
+};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::launchd::{CommandRunner, Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
@@ -41,8 +43,6 @@ const DEFAULT_CACHE_DIR: &str = "~/.liam/models";
 const DEFAULT_PROVIDER_LINE: &str = "provider  = \"none\"";
 const LOCAL_PROVIDER_LINE: &str = "provider  = \"local\"";
 pub(crate) const SOCKET_FILE: &str = "liamd.sock";
-/// Where the log, and so its key registry, lives under `~/.liam`.
-const LOG_DIR: &str = "data/log";
 
 /// How long setup waits for the daemon to answer after the job is installed.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -332,24 +332,38 @@ pub fn passwd_home() -> Option<PathBuf> {
     )))
 }
 
-/// Runs setup when `~/.liam/liam.toml` is missing or the job is not loaded,
+/// What the calling command needs before it can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// The config and key only, so a job the user stopped stays stopped.
+    Install,
+    /// A loaded job too, because the command talks to the daemon.
+    Daemon,
+}
+
+/// Runs setup when `~/.liam/liam.toml` is missing, or when `need` is the daemon
+/// and the job is not loaded,
 /// after printing the notice to `err`. Everything setup prints goes to `err`,
 /// never to `env.out`, so a caller whose stdout is a data stream stays clean.
 /// Returns `None` when nothing was needed.
 pub fn ensure_set_up(
     env: &SetupEnv<'_>,
+    need: Need,
     err: &Mutex<dyn Write + Send>,
 ) -> anyhow::Result<Option<SetupReport>> {
     let config = env.home.join(LIAM_DIR).join(DEFAULT_CONFIG);
     let config_exists = config
         .try_exists()
         .with_context(|| format!("could not check whether {} exists", config.display()))?;
-    let loaded = config_exists
-        && env
-            .service
-            .is_loaded()
-            .context("could not ask whether the liam job is loaded")?;
-    if loaded {
+    let ready = config_exists
+        && match need {
+            Need::Install => true,
+            Need::Daemon => env
+                .service
+                .is_loaded()
+                .context("could not ask whether the liam job is loaded")?,
+        };
+    if ready {
         return Ok(None);
     }
     tracing::info!(config_exists, "automatic setup starting");
@@ -400,13 +414,16 @@ pub fn system_launchd(home: &Path) -> anyhow::Result<Launchd<SystemRunner>> {
     ))
 }
 
-/// Sets liam up on the real machine when it is not, for the commands that need
-/// it. Does nothing when `--config` or `LIAM_CONFIG` names another config, and
+/// Sets liam up on the real machine when it is not, as far as `need` asks. Does nothing when `--config` or `LIAM_CONFIG` names another config, and
 /// skips with a notice when `HOME` is not the user's own home folder, so a
 /// borrowed `HOME` never reaches the real Keychain or launchd.
 /// Every external call has its own timeout, so a stuck `launchctl` or Keychain
 /// fails this instead of blocking the caller.
-pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow::Result<()> {
+pub fn automatic_setup(
+    need: Need,
+    flag: Option<&Path>,
+    env_config: Option<&str>,
+) -> anyhow::Result<()> {
     if !uses_default_config(flag, env_config) {
         return Ok(());
     }
@@ -438,7 +455,7 @@ pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow:
         out: &err,
         lock_wait: LOCK_WAIT,
     };
-    ensure_set_up(&env, &err)?;
+    ensure_set_up(&env, need, &err)?;
     Ok(())
 }
 
@@ -668,7 +685,7 @@ impl<'a> Run<'a> {
         let configured = encryption.master_key;
         let key_file = key_file_of(&encryption, self.env.home);
         let source = configured.unwrap_or(self.options.key_source);
-        let log_dir = self.liam_dir().join(LOG_DIR);
+        let log_dir = self.log_dir(&text, &config_path, home)?;
 
         if self.key_exists(source, &key_file)? {
             self.adopt_key(source, &key_file, &log_dir, configured.is_some())?;
@@ -683,13 +700,28 @@ impl<'a> Run<'a> {
                 "a log already exists in {} but its key is missing, so no new key is made for it",
                 log_dir.display()
             );
-            self.create_key(source, &key_file, &config_path, text, configured)?;
+            self.create_key(source, &key_file, &registry, &config_path, text, configured)?;
         }
         self.say(&format!(
             "Any process running as your user can read the master key, in the keychain or in {}.",
             key_file.display()
         ));
         Ok(())
+    }
+
+    /// Where the daemon keeps the log, and so its key registry, under the
+    /// config in `text`.
+    fn log_dir(&self, text: &str, config_path: &Path, home: &str) -> anyhow::Result<PathBuf> {
+        let mut table: toml::Table = toml::from_str(text)
+            .with_context(|| format!("could not parse {}", config_path.display()))?;
+        // The key step completes this section, so it may not load as it stands.
+        table.remove("encryption");
+        let config = Config::from_value(toml::Value::Table(table), home)
+            .with_context(|| format!("could not load {}", config_path.display()))?;
+        let database = resolve_path_with_home("database_path", &config.database_path, home)?;
+        // A relative path is taken from the daemon's working directory.
+        let database = self.liam_dir().join(database);
+        resolve_log_dir_with_home(&config, &database, home)
     }
 
     fn key_exists(&self, source: MasterKeySource, key_file: &Path) -> anyhow::Result<bool> {
@@ -748,6 +780,7 @@ impl<'a> Run<'a> {
         &mut self,
         source: MasterKeySource,
         key_file: &Path,
+        registry: &Path,
         config_path: &Path,
         text: String,
         configured: Option<MasterKeySource>,
@@ -780,7 +813,7 @@ impl<'a> Run<'a> {
             }
         }
         let config_path = config_path.to_path_buf();
-        let registry = self.liam_dir().join(LOG_DIR).join(REGISTRY_FILE);
+        let registry = registry.to_path_buf();
         let out = self.env.out;
         let location = match source {
             MasterKeySource::Keychain => source.describe().to_owned(),
@@ -951,8 +984,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// An explicit run reinstalls a loaded job, so a daemon still running an
+    /// older binary is replaced.
     fn job_install(&mut self) -> anyhow::Result<()> {
-        if self.env.service.is_loaded()? {
+        let loaded = self.env.service.is_loaded()?;
+        if loaded && !self.options.explicit {
             return Ok(());
         }
         let plist = match &self.receipt {
@@ -963,6 +999,12 @@ impl<'a> Run<'a> {
             None => Plist::for_home(self.env.home, self.env.exe.parent().unwrap_or(self.env.exe)),
         };
         self.env.service.install(&plist)?;
+        if loaded {
+            // The job was there before this run, so a rollback keeps it.
+            tracing::info!("setup step: restarted the loaded job");
+            self.say("Restarted liamd.");
+            return Ok(());
+        }
         let service = self.env.service;
         self.record(Step::JobInstall, Box::new(move || service.remove()));
         Ok(())

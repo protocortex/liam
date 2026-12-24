@@ -31,6 +31,8 @@ pub const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const LAUNCHCTL: &str = "/bin/launchctl";
 /// How often a running command is checked against its deadline.
 const POLL: Duration = Duration::from_millis(25);
+/// Longer than launchd gives the daemon to exit before it kills it.
+const UNLOAD_TIMEOUT: Duration = Duration::from_secs(EXIT_TIMEOUT_SECS as u64 + 5);
 
 impl Plist {
     /// The job for a script install: `liamd` in `bin_dir`, everything else
@@ -177,6 +179,16 @@ impl<R: CommandRunner> Launchd<R> {
         self.launchctl(&["bootout", &self.target()])
     }
 
+    /// `bootout` can return while the old daemon still drains, and `bootstrap`
+    /// fails until the job is gone.
+    fn wait_unloaded(&self) -> anyhow::Result<()> {
+        let deadline = Instant::now() + UNLOAD_TIMEOUT;
+        while self.is_loaded()? && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
     /// Loads the already installed plist.
     pub fn load(&self) -> anyhow::Result<()> {
         let plist = self.plist_path();
@@ -211,7 +223,9 @@ impl<R: CommandRunner> ServiceManager for Launchd<R> {
             .with_context(|| format!("could not write {}", path.display()))?;
         // A stale job from an earlier install would make bootstrap fail; no
         // job loaded is the usual case, so a bootout failure is not an error.
-        let _ = self.bootout();
+        if matches!(self.bootout(), Ok(Some(true))) {
+            self.wait_unloaded()?;
+        }
         if let Err(error) = self.load() {
             // A plist left behind would be loaded by launchd at the next login.
             let _ = std::fs::remove_file(&path);
@@ -422,6 +436,30 @@ mod tests {
         );
         assert_eq!(calls.len(), 2);
         assert_eq!(std::fs::read_to_string(plist_path).unwrap(), render(&plist));
+    }
+
+    #[test]
+    fn install_bootstraps_only_after_the_old_job_is_gone() {
+        // Arrange
+        let agents = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let plist = Plist::for_home(home.path(), &home.path().join("bin"));
+        let prints = std::cell::Cell::new(0);
+        let runner = FakeRunner::new(move |args| {
+            if args[0] != "print" {
+                return Ok(true);
+            }
+            prints.set(prints.get() + 1);
+            Ok(prints.get() == 1)
+        });
+
+        // Act
+        launchd(&runner, agents.path()).install(&plist).unwrap();
+
+        // Assert
+        let calls = runner.calls.borrow();
+        let verbs: Vec<&str> = calls.iter().map(|call| call.0[1].as_str()).collect();
+        assert_eq!(verbs, ["bootout", "print", "print", "bootstrap"]);
     }
 
     #[test]
