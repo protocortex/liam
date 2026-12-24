@@ -9,30 +9,36 @@ All notable changes to LIAM are recorded here. The format follows
 ### Added
 
 - `gc.expire_episodes = false` keeps every episode. See [Configuration](docs/reference/configuration.md).
+- Release archives and `SHA256SUMS` carry signed build provenance. Check one with `gh attestation verify`. See [Upgrading](docs/operations/upgrading.md).
 
 ### Changed
 
 - A scan of the event log holds one batch of a Parquet segment in memory at a time, not the whole segment.
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
-- The default `read_pool_size` is 2, not 4, and each database connection keeps at most 512 KiB of page cache, so `liamd` holds less memory.
+- The key registry opens by reading its file in a stream and keys its ids by their 16 bytes, not by text. On a registry of 10,000 keys it holds 0.98 MB less (2.33 MB down to 1.34 MB) and uses 2.0 MB less extra memory while it opens (2.28 MB down to 0.28 MB). Registry files from 0.2.0 open as before.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The near-duplicate pass reads at most 500 nodes from the database instead of loading every change, and does not scan when no embedder is configured.
+- Building the summary tree no longer allocates a fresh list of scores for every memory, which cut the memory a consolidation run allocates on a 10k store by about three quarters.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
 - A recall makes 726 allocations on the calling thread instead of 1,781 on the golden store, so it uses less memory per call. Replies do not change.
 - The dedup filter is sized from the number of stored hashes, so a small store holds about 12 KB for it, not about 120 KB.
+- The embedder no longer builds fastembed's image codecs or a second (native) TLS stack, which drops 110 crates from the daemon's dependency tree and about 0.3 MB from the release `liamd` binary.
 - The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 - `liamd` runs 2 async worker threads and at most 6 blocking threads, which cuts its idle thread count from about 12 to about 4. Recall and write latency are unchanged within noise.
+- The first start on a database from an earlier version rewrites it once, so that it can shrink, unless it is over 256 MiB. This needs free disk space. See [Disk and retention](docs/operations/disk-and-retention.md#retention).
 
 ### Fixed
 
 - Archiving never replaces a file in `archive.dir`. When another file holds a partition's name, the partition is archived under a numbered name, so two logs can share the directory.
 - `liam setup` looks for the event log where `database_path` and `log.dir` put it. With a custom path it no longer refuses a good key and advises `liam uninstall --purge`, or makes a new key over an existing log.
 - `liam stats`, `rebuild`, `consolidate` and `key` no longer start a daemon you stopped.
+- The database file now shrinks after a retention sweep and after a delete, as the docs say. Before, it never gave free space back.
 - Running `liam setup` again restarts the daemon, so re-running `install.sh` no longer leaves the old one running.
 - Consolidation and `liamd delete` remove only snapshot files in run folders that belong to their database, so other files in `consolidation.snapshot_dir` stay. Run folders that 0.2.0 or earlier left are removed only from the default snapshot directory. In another directory, `liamd delete` keeps and names them.
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
+- `liam uninstall` stops with an error, and removes nothing, when launchd cannot stop the job and it is still loaded. A purge keeps the setup lock until the folder is gone.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
 - `liamd` in stdio mode stops cleanly on SIGTERM or SIGINT, a shutdown no longer waits out the drain for clients with no request running, and recovery of an interrupted upgrade reports on stderr instead of stdout.
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
@@ -482,6 +488,7 @@ First release with a published artifact. macOS on Apple Silicon only.
 - The database defaults to `~/.liam` instead of the working directory.
 - Declared license corrected to AGPL-3.0-only.
 - The daemon refuses to start when the config names a provider the binary lacks,
+- The default `read_pool_size` is 2, not 4, and each database connection keeps at most 512 KiB of page cache, so `liamd` holds less memory.
   rather than falling back to a mock and logging to a stderr nobody reads.
 
 ### Fixed

@@ -47,6 +47,14 @@ const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// in KiB, here 512 KiB, not a page count.
 const PAGE_CACHE_SIZE: i64 = -512;
 
+/// What `PRAGMA auto_vacuum` reads back for incremental mode.
+const AUTO_VACUUM_INCREMENTAL: i64 = 2;
+
+/// The largest database `open` rewrites to enable shrinking. The rewrite runs
+/// before the daemon answers, and a start that takes longer than the readiness
+/// wait counts as a failed upgrade.
+const MAX_REWRITE_BYTES: i64 = 256 * 1024 * 1024;
+
 /// The smallest read pool `open` will ever build. A semaphore with zero
 /// permits would block every read forever, so a configured `read_pool_size`
 /// of 0 is floored to this instead of producing an empty pool.
@@ -403,6 +411,51 @@ async fn configure_connection(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Reads one integer from a pragma that returns a single row.
+async fn pragma_i64(conn: &Connection, pragma: &str) -> Result<i64> {
+    let rows = conn.query(pragma, ()).await.map_err(err)?;
+    let rows = read_rows(rows, &ReadHooks::none()).await?;
+    rows.first()
+        .ok_or_else(|| Error::Backend(format!("{pragma} returned no row")))?
+        .get_i64(0)
+}
+
+/// Rewrites a database made without incremental auto-vacuum, so that sweeps can
+/// shrink it. The rewrite takes as long as the database is large and needs free
+/// disk space for two more copies of it, so a database over `MAX_REWRITE_BYTES`
+/// is left alone. SQLite applies it in one transaction, so a failure or a crash
+/// leaves the database as it was, and the next open tries again. A failure is
+/// therefore only logged.
+async fn ensure_incremental_vacuum(conn: &Connection) -> Result<()> {
+    if pragma_i64(conn, "PRAGMA auto_vacuum").await? == AUTO_VACUUM_INCREMENTAL {
+        return Ok(());
+    }
+    let bytes =
+        pragma_i64(conn, "PRAGMA page_count").await? * pragma_i64(conn, "PRAGMA page_size").await?;
+    if bytes > MAX_REWRITE_BYTES {
+        tracing::warn!(
+            bytes,
+            "the database is too large to rewrite at start, so it will not shrink"
+        );
+        return Ok(());
+    }
+    tracing::info!(bytes, "rewriting the database once so that it can shrink");
+    match conn.execute_batch("VACUUM").await {
+        Ok(_) => tracing::info!("database rewritten"),
+        Err(error) => tracing::warn!(
+            %error,
+            "the database could not be rewritten and stays as it was, so it will not \
+             shrink; the next start tries again"
+        ),
+    }
+    // The rewrite went through the write-ahead log, which would otherwise keep
+    // the disk space it took.
+    if let Err(error) = conn.query(CheckpointMode::Truncate.pragma(), ()).await {
+        tracing::warn!(%error, "the write-ahead log could not be emptied after the rewrite");
+    }
+    Ok(())
+}
+
 /// Opens `read_pool_size` fresh connections against `db`, each configured
 /// with the same per-connection pragmas as every other connection this
 /// backend hands out. Only called when `can_pool_reads` judges `path` safe
@@ -551,10 +604,16 @@ impl Backend for LibsqlBackend {
     async fn open(path: &str, read_pool_size: usize) -> Result<Self> {
         let db = Builder::new_local(path).build().await.map_err(err)?;
         let write_conn = db.connect().map_err(err)?;
+        // Takes effect on a new database only while nothing is written to it, so
+        // it comes before WAL. An existing one needs the rewrite below.
+        write_conn
+            .query("PRAGMA auto_vacuum = INCREMENTAL", ())
+            .await
+            .map_err(err)?;
         // WAL is persistent in the database file, not the connection, so it
         // is set once here rather than in `configure_connection`. Verified
         // empirically against libsql: issuing `PRAGMA journal_mode =
-        // WAL` as the very first statement on the first connection sticks,
+        // WAL` here sticks,
         // confirmed by querying `PRAGMA journal_mode` back on a file-backed
         // database (see `wal_is_enabled_on_a_file_backed_database` below),
         // which reports `wal` rather than the default `delete`. It is a
@@ -567,6 +626,7 @@ impl Backend for LibsqlBackend {
             .await
             .map_err(err)?;
         configure_connection(&write_conn).await?;
+        ensure_incremental_vacuum(&write_conn).await?;
 
         // Guard every path that is not unambiguously poolable, before
         // anything opens a second connection: each connection to an

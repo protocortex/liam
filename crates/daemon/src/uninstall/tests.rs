@@ -18,6 +18,7 @@ struct FakeService {
     removes: AtomicUsize,
     loaded: bool,
     is_loaded_fails: bool,
+    remove_fails: bool,
 }
 
 impl ServiceManager for FakeService {
@@ -26,6 +27,7 @@ impl ServiceManager for FakeService {
     }
     fn remove(&self) -> anyhow::Result<()> {
         self.removes.fetch_add(1, Ordering::SeqCst);
+        anyhow::ensure!(!self.remove_fails, "the job is still loaded");
         Ok(())
     }
     fn is_loaded(&self) -> anyhow::Result<bool> {
@@ -634,6 +636,44 @@ fn a_lock_held_past_the_wait_fails_with_setup_in_progress_and_removes_nothing() 
     assert!(exists(world.liam().join("models")));
     assert!(exists(world.liam().join("install.toml")));
     assert_eq!(world.key(), Some(b"secret".to_vec()));
+}
+
+#[test]
+fn a_job_that_cannot_be_stopped_fails_uninstall_and_leaves_every_file_alone() {
+    // Arrange
+    let mut world = World::installed();
+    world.service.remove_fails = true;
+
+    // Act
+    let result = world.run(PURGE, false, "");
+
+    // Assert
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("could not remove the liam job"), "{error}");
+    assert!(error.contains("still loaded"), "{error}");
+    assert!(exists(world.liam().join("data/store.db")));
+    assert!(exists(world.liam().join("models")));
+    assert!(exists(world.bin().join("liamd")));
+    assert_eq!(world.key(), Some(b"secret".to_vec()));
+}
+
+#[test]
+fn the_setup_lock_stays_held_while_the_folder_is_removed() {
+    // Arrange
+    let world = World::installed();
+    let lock = SetupLock::acquire(world.home.path(), Duration::from_secs(1)).unwrap();
+    let mut lock_was_held = false;
+
+    // Act
+    remove_folder_holding(lock, &world.liam(), |path| {
+        lock_was_held = SetupLock::acquire(world.home.path(), Duration::ZERO).is_err();
+        remove_path(path)
+    })
+    .unwrap();
+
+    // Assert
+    assert!(lock_was_held);
+    assert!(!exists(world.liam()));
 }
 
 #[test]
