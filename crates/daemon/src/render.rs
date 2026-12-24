@@ -4,6 +4,8 @@
 //! label, and every item can carry the provenance line that says where it came
 //! from.
 
+use std::borrow::Cow;
+
 use liam_store::{Basis, EventRef, Retrieved};
 
 /// Render epoch-ms as an ISO-8601 UTC date (YYYY-MM-DD). WHY manual y-m-d: keeps
@@ -36,13 +38,24 @@ pub fn derivation_label(retrieved: &Retrieved) -> &'static str {
 /// `text` with every run of whitespace, line breaks included, as one space, so
 /// stored text in a one-line field cannot start a line of its own.
 pub fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut line = String::with_capacity(text.len());
+    push_one_line(&mut line, text);
+    line
+}
+
+fn push_one_line(out: &mut String, text: &str) {
+    let start = out.len();
+    for word in text.split_whitespace() {
+        if out.len() > start {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
 }
 
 /// Text of one line as it is. Longer text has every line indented, so none of
 /// its lines can pass for the start of a record.
-fn indented_if_multiline(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
+fn indented_if_multiline(text: &str) -> Cow<'_, str> {
     let is_break = |c| {
         matches!(
             c,
@@ -50,19 +63,28 @@ fn indented_if_multiline(text: &str) -> String {
         )
     };
     if !text.contains(is_break) {
-        return text;
+        return Cow::Borrowed(text);
     }
-    text.split(is_break)
-        .map(|line| format!("  {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let text = text.replace("\r\n", "\n");
+    Cow::Owned(
+        text.split(is_break)
+            .map(|line| format!("  {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// `[{kind} {handle}] {label}`, with `— known since` when `known_since_ms` is
 /// given. The handle sits inside the bracket and nothing else does, because
 /// anything more breaks `resolve_handle`'s alphanumeric gate (ADR-0004).
 pub fn bracket_head(kind: &str, handle: &str, label: &str, known_since_ms: Option<i64>) -> String {
-    let head = format!("[{} {handle}] {}", one_line(kind), one_line(label));
+    let mut head = String::with_capacity(kind.len() + handle.len() + label.len() + 4);
+    head.push('[');
+    push_one_line(&mut head, kind);
+    head.push(' ');
+    head.push_str(handle);
+    head.push_str("] ");
+    push_one_line(&mut head, label);
     with_known_since(head, known_since_ms)
 }
 
@@ -77,41 +99,54 @@ fn with_known_since(head: String, known_since_ms: Option<i64>) -> String {
 /// `provenance: derivation: inferred; basis: a, b` (or `basis: unknown`, plus
 /// `summary: <level>`) for an inferred one.
 pub fn provenance_line(retrieved: &Retrieved, max_ids: usize) -> String {
-    let mut parts = vec![format!("derivation: {}", derivation_label(retrieved))];
+    let mut line = String::new();
+    push_provenance(&mut line, retrieved, max_ids);
+    line
+}
+
+fn push_provenance(out: &mut String, retrieved: &Retrieved, max_ids: usize) {
+    use std::fmt::Write as _;
+
+    out.push_str("provenance: derivation: ");
+    out.push_str(derivation_label(retrieved));
     match retrieved {
         Retrieved::Recorded(hit) => {
-            parts.push(format!("events: {}", event_list(&hit.events, max_ids)))
+            out.push_str("; events: ");
+            push_event_list(out, &hit.events, max_ids);
         }
         Retrieved::Inferred(hit) => {
-            parts.push(match &hit.basis {
-                Basis::Known(events) => format!("basis: {}", event_list(events, max_ids)),
-                Basis::Unknown => "basis: unknown".to_string(),
-            });
+            out.push_str("; basis: ");
+            match &hit.basis {
+                Basis::Known(events) => push_event_list(out, events, max_ids),
+                Basis::Unknown => out.push_str("unknown"),
+            }
             if let Some(level) = hit.summary_level {
-                parts.push(format!("summary: {level}"));
+                let _ = write!(out, "; summary: {level}");
             }
         }
     }
-    format!("provenance: {}", parts.join("; "))
 }
 
 /// The ids, `max_ids` at most, with the number left out stated.
-fn event_list(events: &[EventRef], max_ids: usize) -> String {
+fn push_event_list(out: &mut String, events: &[EventRef], max_ids: usize) {
+    use std::fmt::Write as _;
+
     if events.is_empty() {
-        return "none".to_string();
+        out.push_str("none");
+        return;
     }
-    let shown: Vec<String> = events
-        .iter()
-        .take(max_ids)
-        .map(|event| match event.synthetic {
-            true => format!("{} (synthetic)", event.event_id),
-            false => event.event_id.clone(),
-        })
-        .collect();
+    for (index, event) in events.iter().take(max_ids).enumerate() {
+        if index > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&event.event_id);
+        if event.synthetic {
+            out.push_str(" (synthetic)");
+        }
+    }
     let left_out = events.len().saturating_sub(max_ids);
-    match left_out {
-        0 => shown.join(", "),
-        n => format!("{} (+{n} more)", shown.join(", ")),
+    if left_out > 0 {
+        let _ = write!(out, " (+{left_out} more)");
     }
 }
 
@@ -123,11 +158,23 @@ pub fn render_item(
     trailing: &[String],
     max_ids: usize,
 ) -> String {
-    let mut lines = vec![head.to_string(), indented_if_multiline(retrieved.as_text())];
-    lines.extend(trailing.iter().map(|line| indented_if_multiline(line)));
-    lines.push(provenance_line(retrieved, max_ids));
-    lines.join("\n")
+    let text = retrieved.as_text();
+    let mut item = String::with_capacity(head.len() + text.len() + ITEM_FRAMING_ESTIMATE);
+    item.push_str(head);
+    item.push('\n');
+    item.push_str(&indented_if_multiline(text));
+    for line in trailing {
+        item.push('\n');
+        item.push_str(&indented_if_multiline(line));
+    }
+    item.push('\n');
+    push_provenance(&mut item, retrieved, max_ids);
+    item
 }
+
+/// Room for the provenance line and a few trailing lines, so a typical item
+/// is built without growing.
+const ITEM_FRAMING_ESTIMATE: usize = 128;
 
 #[cfg(test)]
 mod tests {

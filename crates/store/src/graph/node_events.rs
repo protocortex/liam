@@ -45,29 +45,27 @@ impl<B: Backend> Graph<B> {
         &self,
         ids: &[&str],
     ) -> Result<HashMap<String, ListedEvents>> {
-        let placeholders = (1..=ids.len())
-            .map(|i| format!("?{i}"))
-            .collect::<Vec<_>>()
-            .join(",");
+        let placeholders = super::placeholders(1, ids.len());
         let params: Vec<Value> = ids.iter().map(|id| (*id).into()).collect();
         let rows = self
             .backend
-            .query(
+            .query_owned(
                 &format!(
                     "SELECT node_id, event_id, role, synthetic FROM node_events
                      WHERE node_id IN ({placeholders}) ORDER BY node_id, event_id"
                 ),
-                &params,
+                params,
             )
             .await?;
         let mut listed: HashMap<String, ListedEvents> = HashMap::new();
-        for row in &rows {
+        for mut row in rows {
+            let is_origin = row.get_str(2)? == EventRole::Origin.as_str();
             let event = EventRef {
-                event_id: row.get_string(1)?,
+                event_id: row.take_string(1)?,
                 synthetic: row.get_i64(3)? != 0,
             };
-            let entry = listed.entry(row.get_string(0)?).or_default();
-            if row.get_string(2)? == EventRole::Origin.as_str() {
+            let entry = listed.entry(row.take_string(0)?).or_default();
+            if is_origin {
                 entry.origin.push(event);
             } else {
                 entry.basis.push(event);
