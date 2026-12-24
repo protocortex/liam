@@ -109,7 +109,7 @@ pub(super) fn fact_steps(payload: &LogPayload) -> Vec<FactStep> {
     closes.chain(inserts).chain(links).chain(blocks).collect()
 }
 
-pub(super) async fn apply_fact_step(tx: &mut dyn BackendTx, step: &FactStep) -> Result<()> {
+pub(super) async fn apply_fact_step(tx: &mut impl BackendTx, step: &FactStep) -> Result<()> {
     match step {
         FactStep::Close { id, tx_to } => close_version(tx, id, *tx_to).await,
         FactStep::Insert(version) => {
@@ -142,7 +142,7 @@ pub(super) async fn apply_fact_step(tx: &mut dyn BackendTx, step: &FactStep) -> 
 
 /// Closes a current version. One already closed at `tx_to` is a replay of this
 /// close and is left as it is.
-async fn close_version(tx: &mut dyn BackendTx, id: &str, tx_to: i64) -> Result<()> {
+async fn close_version(tx: &mut impl BackendTx, id: &str, tx_to: i64) -> Result<()> {
     let updated = tx
         .execute(
             CLOSE_VERSION_SQL,
@@ -155,7 +155,7 @@ async fn close_version(tx: &mut dyn BackendTx, id: &str, tx_to: i64) -> Result<(
     check_closed(&FactId::from_raw(id), updated)
 }
 
-async fn closed_at(tx: &mut dyn BackendTx, id: &str, tx_to: i64) -> Result<bool> {
+async fn closed_at(tx: &mut impl BackendTx, id: &str, tx_to: i64) -> Result<bool> {
     let rows = tx
         .query(
             "SELECT 1 FROM facts WHERE id = ?1 AND tx_to = ?2",

@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::support::{count, cursor, fact, fact_at, offset_pair, share, share_with_poison_hook};
 use super::*;
+use crate::backend::BackendTx;
 use crate::graph::projection::{apply_steps, steps_for};
 use crate::DefaultBackend;
 
@@ -1860,7 +1861,7 @@ async fn log_write_replaying_the_logged_payloads_reproduces_the_live_rows() {
         let mut tx = replica.backend.begin().await.unwrap();
         let steps = steps_for(&event.payload);
         let vector_delete = replica.backend.vector_delete_sql();
-        apply_steps(&mut *tx, &steps, vector_delete).await.unwrap();
+        apply_steps(&mut tx, &steps, vector_delete).await.unwrap();
         tx.commit().await.unwrap();
     }
 

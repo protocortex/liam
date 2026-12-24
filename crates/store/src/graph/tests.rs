@@ -187,8 +187,9 @@ static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// concurrent writes, and no ordinary single-threaded test can observe it.
 struct Interposing(crate::backends::DefaultBackend);
 
-#[async_trait::async_trait]
 impl Backend for Interposing {
+    type Tx<'a> = <crate::backends::DefaultBackend as Backend>::Tx<'a>;
+
     async fn open(path: &str, read_pool_size: usize) -> Result<Self> {
         Ok(Self(
             crate::backends::DefaultBackend::open(path, read_pool_size).await?,
@@ -285,7 +286,7 @@ impl Backend for Interposing {
     async fn set_secure_delete(&self, on: bool) -> Result<bool> {
         self.0.set_secure_delete(on).await
     }
-    async fn begin(&self) -> Result<Box<dyn crate::backend::BackendTx + '_>> {
+    async fn begin(&self) -> Result<Self::Tx<'_>> {
         self.0.begin().await
     }
 }
@@ -298,7 +299,7 @@ impl Backend for Interposing {
 /// transaction-scoped call; this is a separate, transaction-scoped fault
 /// injector, purpose-built for `a_mid_transaction_db_failure_leaves_zero_rows`.
 struct FailingTx<'a> {
-    inner: Box<dyn crate::backend::BackendTx + 'a>,
+    inner: <crate::backends::DefaultBackend as Backend>::Tx<'a>,
     /// 0-based count of `execute` calls seen so far.
     execute_calls: usize,
     /// The `execute_calls` value (before incrementing) that fails.
@@ -307,7 +308,6 @@ struct FailingTx<'a> {
     probe: &'a TxProbe,
 }
 
-#[async_trait::async_trait]
 impl<'a> crate::backend::BackendTx for FailingTx<'a> {
     async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64> {
         let call = self.execute_calls;
@@ -330,7 +330,7 @@ impl<'a> crate::backend::BackendTx for FailingTx<'a> {
         self.probe.after_query().await;
         rows
     }
-    async fn commit(self: Box<Self>) -> Result<()> {
+    async fn commit(self) -> Result<()> {
         self.probe.before_commit().await;
         if self
             .probe
@@ -343,7 +343,7 @@ impl<'a> crate::backend::BackendTx for FailingTx<'a> {
         }
         self.inner.commit().await
     }
-    async fn rollback(self: Box<Self>) -> Result<()> {
+    async fn rollback(self) -> Result<()> {
         self.inner.rollback().await
     }
 }
@@ -501,8 +501,9 @@ impl FailingBackend {
     }
 }
 
-#[async_trait::async_trait]
 impl Backend for FailingBackend {
+    type Tx<'a> = FailingTx<'a>;
+
     async fn open(path: &str, read_pool_size: usize) -> Result<Self> {
         Ok(Self {
             inner: crate::backends::DefaultBackend::open(path, read_pool_size).await?,
@@ -592,19 +593,19 @@ impl Backend for FailingBackend {
     async fn set_secure_delete(&self, on: bool) -> Result<bool> {
         self.inner.set_secure_delete(on).await
     }
-    async fn begin(&self) -> Result<Box<dyn crate::backend::BackendTx + '_>> {
+    async fn begin(&self) -> Result<Self::Tx<'_>> {
         self.probe.before_begin().await;
         let inner = self.inner.begin().await?;
         let fail_on_execute = self
             .fail_on_execute
             .load(std::sync::atomic::Ordering::SeqCst);
-        Ok(Box::new(FailingTx {
+        Ok(FailingTx {
             inner,
             execute_calls: 0,
             fail_on_execute,
             fail_on_row: self.fail_on_row.lock().unwrap().clone(),
             probe: &self.probe,
-        }))
+        })
     }
 }
 
@@ -632,8 +633,9 @@ impl FailingVectorBackend {
     }
 }
 
-#[async_trait::async_trait]
 impl Backend for FailingVectorBackend {
+    type Tx<'a> = <crate::backends::DefaultBackend as Backend>::Tx<'a>;
+
     async fn open(path: &str, read_pool_size: usize) -> Result<Self> {
         Ok(Self {
             inner: crate::backends::DefaultBackend::open(path, read_pool_size).await?,
@@ -713,7 +715,7 @@ impl Backend for FailingVectorBackend {
     async fn set_secure_delete(&self, on: bool) -> Result<bool> {
         self.inner.set_secure_delete(on).await
     }
-    async fn begin(&self) -> Result<Box<dyn crate::backend::BackendTx + '_>> {
+    async fn begin(&self) -> Result<Self::Tx<'_>> {
         self.inner.begin().await
     }
 }

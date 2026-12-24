@@ -35,7 +35,7 @@ pub(super) const DERIVED_KEY_INSERT_SQL: &str =
 
 /// The groups of the rows `event` points at that it does not carry itself: the
 /// source of each edge, and the nodes behind each lineage key it names.
-pub(super) async fn key_hints(tx: &mut dyn BackendTx, event: &LogEvent) -> Result<KeyHints> {
+pub(super) async fn key_hints(tx: &mut impl BackendTx, event: &LogEvent) -> Result<KeyHints> {
     let mut hints = KeyHints::default();
     for src in outside_edge_sources(&event.payload) {
         if let Some(key_id) = first_string(tx, NODE_KEY_SQL, &src).await? {
@@ -50,14 +50,14 @@ pub(super) async fn key_hints(tx: &mut dyn BackendTx, event: &LogEvent) -> Resul
     Ok(hints)
 }
 
-async fn first_string(tx: &mut dyn BackendTx, sql: &str, param: &str) -> Result<Option<String>> {
+async fn first_string(tx: &mut impl BackendTx, sql: &str, param: &str) -> Result<Option<String>> {
     let rows = tx.query(sql, &[Value::from(param)]).await?;
     rows.first().map(|row| row.get_string(0)).transpose()
 }
 
 /// Records the group of each row a sealed record held, openable or not.
 pub(super) async fn record_row_keys(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     event_id: &str,
     keys: &[RowKeyRef],
 ) -> Result<()> {

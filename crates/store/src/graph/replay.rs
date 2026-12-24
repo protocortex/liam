@@ -277,7 +277,7 @@ impl<B: Backend> Graph<B> {
         let mut tx = self.backend.begin().await?;
         let vector_delete = self.backend.vector_delete_sql();
         let projected = replay_projection(
-            &mut *tx,
+            &mut tx,
             &steps,
             &carried,
             record,
@@ -314,8 +314,8 @@ impl<B: Backend> Graph<B> {
         }
         let mut tx = self.backend.begin().await?;
         let passed = async {
-            record_row_keys(&mut *tx, &record.event.event_id, &record.row_keys).await?;
-            log_cursor::advance_in_tx(&mut *tx, log_id, record.offset).await
+            record_row_keys(&mut tx, &record.event.event_id, &record.row_keys).await?;
+            log_cursor::advance_in_tx(&mut tx, log_id, record.offset).await
         }
         .await;
         commit_or_abandon(tx, passed).await
@@ -376,7 +376,7 @@ impl<B: Backend> Graph<B> {
                 at.into(),
             ];
             tx.execute(QUARANTINE_SQL, &params).await?;
-            log_cursor::advance_in_tx(&mut *tx, log_id, *offset).await
+            log_cursor::advance_in_tx(&mut tx, log_id, *offset).await
         }
         .await;
         commit_or_abandon(tx, recorded).await
@@ -386,7 +386,7 @@ impl<B: Backend> Graph<B> {
 /// Projects an event whose rows the store does not hold yet, or passes one it
 /// already holds, and moves the cursor onto it, all inside `tx`.
 async fn replay_projection(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     steps: &[Step],
     carried: &[([u8; 32], String)],
     record: &LogRecord,
@@ -738,7 +738,7 @@ fn written_rows(steps: &[Step]) -> Vec<WrittenRow<'_>> {
 }
 
 /// How many of `rows` the store holds, live or superseded.
-async fn rows_held(tx: &mut dyn BackendTx, rows: &[WrittenRow<'_>]) -> Result<usize> {
+async fn rows_held(tx: &mut impl BackendTx, rows: &[WrittenRow<'_>]) -> Result<usize> {
     let mut held = 0;
     for row in rows {
         let (sql, id) = row.exists_query_and_id();

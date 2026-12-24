@@ -147,7 +147,7 @@ impl<B: Backend> Graph<B> {
         entries: &[UsageEntry],
     ) -> Result<()> {
         let mut tx = self.backend.begin().await?;
-        let applied = apply_usage_in(&mut *tx, event_id, day, entries).await;
+        let applied = apply_usage_in(&mut tx, event_id, day, entries).await;
         commit_or_abandon(tx, applied).await
     }
 
@@ -157,7 +157,7 @@ impl<B: Backend> Graph<B> {
     /// changes nothing.
     pub async fn apply_feedback(&self, event: &FeedbackEvent) -> Result<bool> {
         let mut tx = self.backend.begin().await?;
-        let applied = apply_feedback_in(&mut *tx, event).await;
+        let applied = apply_feedback_in(&mut tx, event).await;
         commit_or_abandon(tx, applied).await
     }
 
@@ -372,7 +372,7 @@ impl<B: Backend> Graph<B> {
     pub async fn usage_snapshot(&self, now: Millis, window_days: i64) -> Result<UsageSnapshot> {
         let with_vector = self.live_vector_ids().await?;
         let mut tx = self.backend.begin().await?;
-        let read = read_snapshot(&mut *tx, now, window_days, &with_vector).await;
+        let read = read_snapshot(&mut tx, now, window_days, &with_vector).await;
         // Nothing was written, so rolling back is the same as committing.
         commit_or_abandon(tx, read).await
     }
@@ -391,7 +391,7 @@ fn tier_params(change: &TierMove, event_id: Option<&str>) -> [Value; 5] {
 /// Sets the tier row of a lineage inside `tx`. A move already applied is set
 /// again to the same values, and the last move replayed wins.
 pub(in crate::graph) async fn apply_tier_in(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     change: &TierMove,
     event_id: Option<&str>,
 ) -> Result<()> {
@@ -414,7 +414,7 @@ pub(in crate::graph) async fn apply_tier_in(
 }
 
 pub(in crate::graph) async fn apply_usage_in(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     event_id: &str,
     day: i64,
     entries: &[UsageEntry],
@@ -436,7 +436,7 @@ pub(in crate::graph) async fn apply_usage_in(
 }
 
 pub(in crate::graph) async fn apply_feedback_in(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     event: &FeedbackEvent,
 ) -> Result<bool> {
     let day = event.at.day_number();
@@ -478,7 +478,7 @@ struct Building {
 }
 
 async fn read_snapshot(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     now: Millis,
     window_days: i64,
     with_vector: &HashSet<String>,

@@ -163,14 +163,14 @@ impl<B: Backend> Graph<B> {
         let at = self.clock.now();
         let decided = async {
             // A live summary this call closes is being rewritten, not repeated.
-            if let Some(live) = live_with_hash(&mut *tx, &hash)
+            if let Some(live) = live_with_hash(&mut tx, &hash)
                 .await?
                 .filter(|live| !closes.contains(live))
             {
                 return Ok(PutOutcome::Unchanged(live));
             }
             for old in closes {
-                require_open(&mut *tx, old).await?;
+                require_open(&mut tx, old).await?;
             }
             Ok(PutOutcome::Inserted(ulid::Ulid::gen().to_string()))
         }
@@ -230,7 +230,7 @@ impl<B: Backend> Graph<B> {
     /// records the close with `write_source`.
     pub async fn close_summary(&self, id: &str, at: Millis, write_source: &str) -> Result<()> {
         let OpenWrite { held, mut tx } = self.open_write().await?;
-        if let Err(error) = require_open(&mut *tx, id).await {
+        if let Err(error) = require_open(&mut tx, id).await {
             abandon(tx).await;
             return Err(error);
         }
@@ -709,7 +709,7 @@ impl<B: Backend> Graph<B> {
     }
 }
 
-async fn live_with_hash(tx: &mut dyn BackendTx, hash: &str) -> Result<Option<String>> {
+async fn live_with_hash(tx: &mut impl BackendTx, hash: &str) -> Result<Option<String>> {
     let rows = tx
         .query(
             "SELECT id FROM summaries WHERE child_hash = ?1 AND tx_to = ?2",
@@ -753,7 +753,7 @@ fn logged_events(events: &[EventRef]) -> Vec<BasisRef> {
 /// gone changes nothing, so a replay can run it again, and a replacement can
 /// follow a run that was rolled back.
 pub(super) async fn apply_artifact(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     artifact: &DerivedArtifact,
 ) -> Result<()> {
     if artifact.kind != ARTIFACT_KIND_SUMMARY {
@@ -817,7 +817,7 @@ pub(super) async fn apply_artifact(
 }
 
 /// Ends the open summary `id` at `at`; one that is not open is left alone.
-pub(super) async fn close_if_open(tx: &mut dyn BackendTx, id: &str, at: i64) -> Result<()> {
+pub(super) async fn close_if_open(tx: &mut impl BackendTx, id: &str, at: i64) -> Result<()> {
     tx.execute(
         "UPDATE summaries SET tx_to = ?1 WHERE id = ?2 AND tx_to = ?3",
         &[at.into(), id.into(), FOREVER.into()],
@@ -827,7 +827,7 @@ pub(super) async fn close_if_open(tx: &mut dyn BackendTx, id: &str, at: i64) -> 
 }
 
 pub(super) async fn store_embedding(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     id: &str,
     dims: usize,
     embedding: &[u8],
@@ -840,7 +840,7 @@ pub(super) async fn store_embedding(
     Ok(())
 }
 
-async fn require_open(tx: &mut dyn BackendTx, id: &str) -> Result<()> {
+async fn require_open(tx: &mut impl BackendTx, id: &str) -> Result<()> {
     let open = tx
         .query(
             "SELECT 1 FROM summaries WHERE id = ?1 AND tx_to = ?2",
