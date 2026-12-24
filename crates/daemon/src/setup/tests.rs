@@ -280,11 +280,41 @@ fn a_second_run_changes_nothing() {
     // Assert
     assert_eq!(snapshot(&home.path().join(".liam")), before);
     assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 1);
-    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
     assert_eq!(fakes.loader.calls.load(Ordering::SeqCst), 1);
     assert!(!report.created.contains(&Step::Config));
     assert!(!report.created.contains(&Step::Key));
     assert!(!report.created.contains(&Step::JobInstall));
+}
+
+#[test]
+fn an_explicit_rerun_restarts_the_loaded_job() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Act
+    run(home.path(), &fakes, &options()).unwrap();
+
+    // Assert
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
+    assert!(output(&fakes).contains("Restarted liamd."));
+}
+
+#[test]
+fn a_rerun_that_fails_after_the_restart_keeps_the_job() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let mut fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    fakes.readiness.fail = true;
+
+    // Act
+    let result = run(home.path(), &fakes, &options());
+
+    // Assert
+    assert!(result.is_err());
+    assert_eq!(fakes.service.removes.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -793,7 +823,13 @@ fn two_threads_setting_up_at_once_make_one_key_and_one_config() {
     // Assert
     assert!(results.iter().all(Result::is_ok), "{results:?}");
     assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), 1);
-    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    // The second run restarts the job the first one installed.
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
+    let created_jobs = results
+        .iter()
+        .filter(|r| r.as_ref().unwrap().created.contains(&Step::JobInstall))
+        .count();
+    assert_eq!(created_jobs, 1);
     let created_configs = results
         .iter()
         .filter(|r| r.as_ref().unwrap().created.contains(&Step::Config))

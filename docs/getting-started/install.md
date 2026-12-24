@@ -54,7 +54,8 @@ what it created if a step fails. In order, it:
 2. makes the master key that encrypts the event log;
 3. downloads the arctic embedding model, only with `--with-model` or when your config already sets `provider = "local"` (never with `--no-model`);
 4. installs and starts the launchd job `dev.protocortex.liamd`, and waits until
-   the daemon answers;
+   the daemon answers. When you run `liam setup` again, it restarts the job, so
+   an upgraded binary takes over;
 5. adds the Claude Code plugin when the `claude` command is installed.
 
 You do not have to run it by hand. `liamd proxy`, which your MCP client starts,

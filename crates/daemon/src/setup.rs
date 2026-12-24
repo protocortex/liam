@@ -951,8 +951,11 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    /// An explicit run reinstalls a loaded job, so a daemon still running an
+    /// older binary is replaced.
     fn job_install(&mut self) -> anyhow::Result<()> {
-        if self.env.service.is_loaded()? {
+        let loaded = self.env.service.is_loaded()?;
+        if loaded && !self.options.explicit {
             return Ok(());
         }
         let plist = match &self.receipt {
@@ -963,6 +966,12 @@ impl<'a> Run<'a> {
             None => Plist::for_home(self.env.home, self.env.exe.parent().unwrap_or(self.env.exe)),
         };
         self.env.service.install(&plist)?;
+        if loaded {
+            // The job was there before this run, so a rollback keeps it.
+            tracing::info!("setup step: restarted the loaded job");
+            self.say("Restarted liamd.");
+            return Ok(());
+        }
         let service = self.env.service;
         self.record(Step::JobInstall, Box::new(move || service.remove()));
         Ok(())
