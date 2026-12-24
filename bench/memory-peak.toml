@@ -1,0 +1,7 @@
+# Heap bytes the Rust allocator held above the phase start, on the seeded
+# 10k-fact store under provider none, measured by
+# crates/daemon/tests/memory_peak.rs. The test fails when a peak is more than
+# 25 percent above its value here. Lower a value in the pull request that
+# lowers the peak.
+startup_peak_bytes = 3416642
+consolidation_peak_bytes = 3830638

@@ -553,6 +553,10 @@ async fn serve_until(
 async fn serve_stdio(server: MemoryServer, shutdown: CancellationToken) -> anyhow::Result<()> {
     // rmcp stdio serve. Confirm against your pinned rmcp version.
     use rmcp::ServiceExt;
+    cancel_on_signal(
+        transport::shutdown::SignalWatch::install(),
+        shutdown.clone(),
+    );
     let running = server.serve(rmcp::transport::stdio()).await?;
     let end_session = running.cancellation_token();
     let watcher = tokio::spawn(async move {
@@ -652,25 +656,7 @@ async fn serve_socket(
         transport::shutdown::watch_signals_before(|| transport::activation::resolve(&socket_path))
             .await?;
 
-    // Signals are watched on their own task so the accept loop owns the
-    // main flow. Cancelling the token is all this does; the drain and the
-    // unlink belong to the accept loop's shutdown path.
-    let signal_cancel = cancel.clone();
-    tokio::spawn(async move {
-        match signals {
-            Ok(signals) => {
-                let trigger = signals.wait().await;
-                tracing::info!(signal = trigger.as_str(), "shutting down");
-                signal_cancel.cancel();
-            }
-            // Without a handler the process would be killed outright on
-            // SIGTERM and lose in-flight work, so this is worth surfacing
-            // rather than logging at debug and moving on.
-            Err(error) => {
-                tracing::error!(error = %error, "failed to install signal handlers; shutdown will not be graceful")
-            }
-        }
-    });
+    cancel_on_signal(signals, cancel.clone());
 
     transport::socket::accept_loop(
         source,
@@ -681,6 +667,29 @@ async fn serve_socket(
         transport::shutdown::DEFAULT_DRAIN_DEADLINE,
     )
     .await
+}
+
+/// Cancels `cancel` when SIGTERM or SIGINT arrives. It runs on its own task so
+/// the serving loop owns the main flow; the orderly stop belongs to that loop.
+fn cancel_on_signal(
+    signals: std::io::Result<transport::shutdown::SignalWatch>,
+    cancel: CancellationToken,
+) {
+    tokio::spawn(async move {
+        match signals {
+            Ok(signals) => {
+                let trigger = signals.wait().await;
+                tracing::info!(signal = trigger.as_str(), "shutting down");
+                cancel.cancel();
+            }
+            // Without a handler the process would be killed outright on
+            // SIGTERM and lose in-flight work, so this is worth surfacing
+            // rather than logging at debug and moving on.
+            Err(error) => {
+                tracing::error!(error = %error, "failed to install signal handlers; shutdown will not be graceful")
+            }
+        }
+    });
 }
 
 /// Returns what start-up freed, such as the models loaded and dropped, to the system.
