@@ -129,7 +129,7 @@ struct ReadPool {
     #[cfg(test)]
     size: usize,
     permits: Arc<Semaphore>,
-    idle: Arc<StdMutex<Vec<Connection>>>,
+    idle: Arc<StdMutex<Vec<IdleRead>>>,
     /// False when the connection is shared with the write path, where an
     /// interrupt would abort a write.
     interruptible: bool,
@@ -142,7 +142,15 @@ impl ReadPool {
             #[cfg(test)]
             size,
             permits: Arc::new(Semaphore::new(size)),
-            idle: Arc::new(StdMutex::new(connections)),
+            idle: Arc::new(StdMutex::new(
+                connections
+                    .into_iter()
+                    .map(|conn| IdleRead {
+                        conn,
+                        state: Arc::default(),
+                    })
+                    .collect(),
+            )),
             interruptible,
         }
     }
@@ -164,17 +172,31 @@ impl ReadPool {
             .acquire_owned()
             .await
             .map_err(|_| Error::Backend("the read pool is closed".to_owned()))?;
-        let conn = lock(&self.idle)
+        let IdleRead { conn, state } = lock(&self.idle)
             .pop()
             .expect("a free permit always has an idle connection behind it");
+        // A cancel guard from the last read may still hold the state, and it
+        // must not see this read's flags, so only an unshared one is reused.
+        let state = if Arc::strong_count(&state) == 1 {
+            *lock(&state) = ReadState::default();
+            state
+        } else {
+            Arc::default()
+        };
         Ok(ReadLease {
             conn: Some(conn),
             permit: Some(permit),
-            state: Arc::default(),
+            state,
             idle: self.idle.clone(),
             interruptible: self.interruptible,
         })
     }
+}
+
+/// A pooled connection with the cancellation state its last read used.
+struct IdleRead {
+    conn: Connection,
+    state: Arc<StdMutex<ReadState>>,
 }
 
 #[derive(Default)]
@@ -191,7 +213,7 @@ struct ReadLease {
     conn: Option<Connection>,
     permit: Option<OwnedSemaphorePermit>,
     state: Arc<StdMutex<ReadState>>,
-    idle: Arc<StdMutex<Vec<Connection>>>,
+    idle: Arc<StdMutex<Vec<IdleRead>>>,
     interruptible: bool,
 }
 
@@ -220,7 +242,10 @@ impl Drop for ReadLease {
     fn drop(&mut self) {
         lock(&self.state).finished = true;
         if let Some(conn) = self.conn.take() {
-            lock(&self.idle).push(conn);
+            lock(&self.idle).push(IdleRead {
+                conn,
+                state: self.state.clone(),
+            });
         }
         self.permit.take();
     }
@@ -409,6 +434,16 @@ fn to_libsql(v: &Value) -> libsql::Value {
     }
 }
 
+fn into_libsql(v: Value) -> libsql::Value {
+    match v {
+        Value::Null => libsql::Value::Null,
+        Value::Int(i) => libsql::Value::Integer(i),
+        Value::Real(r) => libsql::Value::Real(r),
+        Value::Text(s) => libsql::Value::Text(s),
+        Value::Blob(b) => libsql::Value::Blob(b),
+    }
+}
+
 fn from_libsql(v: libsql::Value) -> Value {
     match v {
         libsql::Value::Null => Value::Null,
@@ -567,6 +602,14 @@ impl Backend for LibsqlBackend {
 
     async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
         self.read(sql.to_owned(), bind(params)).await
+    }
+
+    async fn query_owned(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
+        self.read(
+            sql.to_owned(),
+            params.into_iter().map(into_libsql).collect(),
+        )
+        .await
     }
 
     async fn execute_batch(&self, sql: &str) -> Result<()> {
