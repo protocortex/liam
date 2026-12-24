@@ -94,3 +94,25 @@ reads its numbers, and nothing gates on them, because latency and memory vary
 by machine. The test only checks that the file parses. To refresh it, run the
 full command and copy the `[real]`, `[recall_bench]` and `[daemon]` values and
 the hardware into `[reference]`.
+
+## The memory peak guard
+
+`crates/daemon/tests/memory_peak.rs` guards the heap peak of starting and of
+consolidating a model-free store. It builds a store of 10,000 generated facts
+under `embedder.provider = "none"` (the same facts on every run), then measures
+two peaks with a counting allocator: opening the store, and one `liam
+consolidate` run. Each peak is the most bytes the Rust heap held above where the
+phase began. The figure does not move with the machine, so it does not flake in
+CI. SQLite allocates outside the Rust heap, so it is not counted.
+
+The test is `#[ignore]`d because seeding takes over a minute. Run it from the
+repository root:
+
+```sh
+cargo test --release -p liam-daemon --test memory_peak -- --ignored --nocapture
+```
+
+It prints one `MEMORY_PEAK name=bytes` line per peak and fails when a peak is
+more than 25 percent above its value in `bench/memory-peak.toml`. CI runs it in
+the `memory-peak` job of `model-tests.yml`. A change that lowers a peak must
+lower the value in `bench/memory-peak.toml` in the same pull request.
