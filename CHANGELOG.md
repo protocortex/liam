@@ -1,4 +1,3 @@
-- The first start on a database from an earlier version rewrites it once, so that it can shrink, unless it is over 256 MiB. This needs free disk space. See [Disk and retention](docs/operations/disk-and-retention.md#retention).
 # Changelog
 
 All notable changes to LIAM are recorded here. The format follows
@@ -21,6 +20,7 @@ All notable changes to LIAM are recorded here. The format follows
 - The dedup filter is sized from the number of stored hashes, so a small store holds about 12 KB for it, not about 120 KB.
 - The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 - `liamd` runs 2 async worker threads and at most 6 blocking threads, which cuts its idle thread count from about 12 to about 4. Recall and write latency are unchanged within noise.
+- The first start on a database from an earlier version rewrites it once, so that it can shrink, unless it is over 256 MiB. This needs free disk space. See [Disk and retention](docs/operations/disk-and-retention.md#retention).
 
 ### Fixed
 
