@@ -15,6 +15,7 @@ All notable changes to LIAM are recorded here. The format follows
 - A scan of the event log holds one batch of a Parquet segment in memory at a time, not the whole segment.
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
+- The near-duplicate pass reads at most 500 nodes from the database instead of loading every change, and does not scan when no embedder is configured.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
 - The dedup filter is sized from the number of stored hashes, so a small store holds about 12 KB for it, not about 120 KB.
 - The embedder no longer builds fastembed's image codecs or a second (native) TLS stack, which drops 110 crates from the daemon's dependency tree and about 0.3 MB from the release `liamd` binary.
@@ -32,6 +33,7 @@ All notable changes to LIAM are recorded here. The format follows
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
+- `liamd` in stdio mode stops cleanly on SIGTERM or SIGINT, a shutdown no longer waits out the drain for clients with no request running, and recovery of an interrupted upgrade reports on stderr instead of stdout.
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
 - `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
 - `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
