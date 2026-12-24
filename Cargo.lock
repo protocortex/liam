@@ -2035,6 +2035,7 @@ dependencies = [
  "futures-util",
  "leiden-rs",
  "liam-log",
+ "libc",
  "libsql",
  "rayon",
  "serde",

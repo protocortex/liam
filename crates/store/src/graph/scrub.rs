@@ -29,9 +29,9 @@ pub struct ScrubReport {
 }
 
 impl<B: Backend> Graph<B> {
-    /// Merges the full-text index so the entries of deleted rows go, empties the
-    /// write-ahead log into the database file, and returns the pages the delete
-    /// freed. Safe to run again. It is complete only when the log is empty; while
+    /// Merges the full-text index so the entries of deleted rows go, returns the
+    /// pages the delete freed, and empties the write-ahead log into the database
+    /// file. Safe to run again. It is complete only when the log is empty; while
     /// a reader holds frames it fails with `Error::ScrubIncomplete` and the caller
     /// runs it again later.
     pub async fn scrub(&self) -> Result<ScrubReport> {
@@ -40,11 +40,13 @@ impl<B: Backend> Graph<B> {
             .execute(FTS_OPTIMIZE, &[])
             .await
             .map_err(|error| step("optimize the full-text index", error))?;
-        let checkpoint = self.truncate_wal().await?;
+        // A batch steps the pragma to its end, which frees every page. It runs
+        // before the checkpoint, which is what shrinks the file.
         self.backend
-            .execute(INCREMENTAL_VACUUM, &[])
+            .execute_batch(INCREMENTAL_VACUUM)
             .await
             .map_err(|error| step("reclaim the free pages", error))?;
+        let checkpoint = self.truncate_wal().await?;
         let report = ScrubReport {
             bytes_before,
             bytes_after: self.file_bytes().await?,
