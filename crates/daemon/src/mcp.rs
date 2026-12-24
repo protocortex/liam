@@ -82,6 +82,7 @@ use crate::metrics::sink::{Stage, Tool};
 use crate::recall::{candidate_pool, clamp_recall_k, lexical_text};
 use crate::render;
 use crate::tiering::usage::UsageRecorder;
+use crate::transport::shutdown::InFlight;
 
 /// Runs one store call under a read guard that lasts only for that call, and
 /// yields the call's `Result` (or the error of the store being unavailable).
@@ -483,6 +484,8 @@ pub struct MemoryServer {
     /// Where `recall` reports its timings, when metrics are on.
     metrics: Option<Arc<Metrics>>,
     activity: Option<Arc<Activity>>,
+    /// Requests being served, across this server and every clone of it.
+    in_flight: Arc<InFlight>,
     tool_router: rmcp::handler::server::tool::ToolRouter<Self>,
 }
 
@@ -598,6 +601,7 @@ impl MemoryServer {
             consolidator: None,
             metrics: None,
             activity: None,
+            in_flight: InFlight::new(),
             tool_router: Self::tool_router(),
         }
     }
@@ -677,6 +681,11 @@ impl MemoryServer {
     pub(crate) fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
         self
+    }
+
+    /// The count of requests being served, which the shutdown drain watches.
+    pub(crate) fn in_flight(&self) -> Arc<InFlight> {
+        Arc::clone(&self.in_flight)
     }
 
     /// Marks `activity` on every tool call.
@@ -1692,6 +1701,7 @@ impl ServerHandler for MemoryServer {
         if let Some(activity) = &self.activity {
             activity.touch();
         }
+        let _in_flight = self.in_flight.begin();
         let tool = request.name.to_string();
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let response = self.tool_router.call(call).await?;
