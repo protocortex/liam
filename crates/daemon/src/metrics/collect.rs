@@ -192,7 +192,7 @@ pub fn directory_bytes(metric: MetricId, dir: &Path, at: Millis) -> io::Result<S
     Ok(sample(metric, walk(dir)? as f64, at))
 }
 
-/// The resident memory of the daemon and its children together.
+/// The resident memory of the daemon.
 pub fn peak_rss(memory: &mut dyn ProcessMemory, at: Millis) -> Sample {
     let total: u64 = memory.resident_bytes().iter().sum();
     sample(MetricId::PeakRssBytes, total as f64, at)
