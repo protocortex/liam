@@ -15,7 +15,7 @@ use super::logged_write::{commit_or_abandon, HeldLog, SharedLog};
 use super::projection::{moved_mention, moves_mentions};
 use super::replay::{deletion_ledger, for_each_replayed, row_effects, CatchUpReport};
 use super::{opt_string, row_f64, Graph};
-use crate::backend::Backend;
+use crate::backend::{Backend, BackendTx};
 use crate::error::{Error, MismatchSource, Result};
 use crate::ids::FOREVER;
 use crate::schema::{Clear, DERIVED_TABLES};
@@ -386,7 +386,7 @@ impl<B: Backend> Graph<B> {
             for sql in statements {
                 tx.execute(&sql, &[]).await?;
             }
-            log_cursor::restart_in_tx(&mut *tx, held.log_id).await
+            log_cursor::restart_in_tx(&mut tx, held.log_id).await
         }
         .await;
         commit_or_abandon(tx, cleared).await?;

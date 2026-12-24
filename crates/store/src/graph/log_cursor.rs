@@ -64,7 +64,7 @@ pub(super) async fn create_if_absent<B: Backend>(backend: &B, log_id: Uuid) -> R
 
 /// Moves the cursor onto `offset` inside `tx`, so it commits with the write.
 pub(super) async fn advance_in_tx(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     log_id: Uuid,
     offset: LogOffset,
 ) -> Result<()> {
@@ -75,7 +75,7 @@ pub(super) async fn advance_in_tx(
 
 /// Puts the cursor at the start of `log_id`'s log inside `tx`, taking over the
 /// store for that log when it belonged to another.
-pub(super) async fn restart_in_tx(tx: &mut dyn BackendTx, log_id: Uuid) -> Result<()> {
+pub(super) async fn restart_in_tx(tx: &mut impl BackendTx, log_id: Uuid) -> Result<()> {
     tx.execute(RESTART_SQL, &[log_id.to_string().into()])
         .await?;
     Ok(())

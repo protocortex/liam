@@ -375,7 +375,7 @@ impl Collision {
 
     /// Every open row this collides with, newest first, as the transaction
     /// sees it.
-    async fn find_all_open(&self, tx: &mut dyn BackendTx) -> Result<Vec<OpenRow>> {
+    async fn find_all_open(&self, tx: &mut impl BackendTx) -> Result<Vec<OpenRow>> {
         let (sql, params) = open_by_subject_query(
             &self.subject,
             self.scope.as_deref(),
@@ -395,7 +395,7 @@ impl Collision {
     /// The rows a new node closes. A fact replaces the newest open row of its
     /// key. A page replaces every one, because an older store wrote pages that
     /// left several open for one entity, and the rewrite leaves a single row.
-    async fn find_replaced(&self, tx: &mut dyn BackendTx) -> Result<Vec<OpenRow>> {
+    async fn find_replaced(&self, tx: &mut impl BackendTx) -> Result<Vec<OpenRow>> {
         let mut open = self.find_all_open(tx).await?;
         if self.producer.is_some() {
             open.truncate(1);
@@ -404,7 +404,7 @@ impl Collision {
     }
 
     /// The newest open row this collides with.
-    async fn find_open(&self, tx: &mut dyn BackendTx) -> Result<Option<OpenRow>> {
+    async fn find_open(&self, tx: &mut impl BackendTx) -> Result<Option<OpenRow>> {
         Ok(self.find_all_open(tx).await?.into_iter().next())
     }
 }
@@ -412,7 +412,7 @@ impl Collision {
 /// An `upsert_by` over a subject: a plain write when nothing open collides, a
 /// supersede otherwise, and a duplicate when the content is already live.
 async fn plan_upsert(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     row: NodeRow,
     collision: Collision,
     now: Millis,
@@ -428,7 +428,7 @@ async fn plan_upsert(
 /// A `supersede`. The caller asked for a state change, so it is never
 /// deduplicated, only refused when `old` is not open.
 async fn plan_supersede(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     row: NodeRow,
     old: &NodeId,
     now: Millis,
@@ -451,7 +451,7 @@ async fn plan_supersede(
 /// twin is refused unless the log recorded it, since only an indexed twin can be
 /// answered as a duplicate.
 async fn plan_edge(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     row: EdgeRow,
     now: Millis,
     source: String,
@@ -490,7 +490,7 @@ async fn plan_edge(
 }
 
 /// The attributes of the live edge that already relates `row`'s endpoints.
-async fn twin_attributes(tx: &mut dyn BackendTx, row: &EdgeRow) -> Result<String> {
+async fn twin_attributes(tx: &mut impl BackendTx, row: &EdgeRow) -> Result<String> {
     let params = [
         row.src.as_str().into(),
         row.dst.as_str().into(),
@@ -543,7 +543,7 @@ struct EpisodeNode {
 /// An `ingest_episode`. Nothing is written yet, so a node that replaces an
 /// earlier node of the same episode is found among the staged rows.
 async fn plan_episode(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     nodes: Vec<EpisodeNode>,
     edges: Vec<EdgeRow>,
     now: Millis,
@@ -557,7 +557,7 @@ async fn plan_episode(
 }
 
 async fn stage_node(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     effects: &mut Vec<RowEffect>,
     mut row: NodeRow,
     collision: Option<Collision>,
@@ -576,7 +576,7 @@ async fn stage_node(
 /// The open row `collision` names, whether the store holds it or an earlier node
 /// of this episode staged it. The `supersedes` edge staged for it closes it.
 async fn find_competitor(
-    tx: &mut dyn BackendTx,
+    tx: &mut impl BackendTx,
     effects: &[RowEffect],
     collision: &Collision,
 ) -> Result<Option<OpenRow>> {

@@ -8,6 +8,7 @@ use liam_log::event::{LogEvent, LogPayload, RowEffect};
 use super::log_write::{dump_rows, events, mentions, Appended, RecordingLog};
 use super::support::share;
 use super::*;
+use crate::backend::BackendTx;
 use crate::graph::projection::{apply_steps, steps_for};
 
 const PRICE: &str = "price";
@@ -388,7 +389,7 @@ async fn logged_batches_carry_the_clamped_times_and_replay_to_the_same_rows() {
         let mut tx = replica.backend.begin().await.unwrap();
         let steps = steps_for(&event.payload);
         let vector_delete = replica.backend.vector_delete_sql();
-        apply_steps(&mut *tx, &steps, vector_delete).await.unwrap();
+        apply_steps(&mut tx, &steps, vector_delete).await.unwrap();
         tx.commit().await.unwrap();
     }
 

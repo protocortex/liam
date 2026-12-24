@@ -60,7 +60,7 @@ impl<B: Backend> Graph<B> {
             .collect::<Result<Vec<_>>>()?;
 
         let mut write = self.open_write().await?;
-        let tx = &mut *write.tx;
+        let tx = &mut write.tx;
         let decided = self.decide_batch(tx, &claims, caps).await;
         let outcomes = self.finish_write(write, decided, write_source).await?;
         tracing::debug!(facts = outcomes.len(), "fact batch asserted");
@@ -69,7 +69,7 @@ impl<B: Backend> Graph<B> {
 
     async fn decide_batch(
         &self,
-        tx: &mut dyn BackendTx,
+        tx: &mut impl BackendTx,
         claims: &[(Claim, PredicateSpec)],
         caps: ArbitrationCaps,
     ) -> Result<(Decision<Vec<ArbitrationOutcome>>, Millis)> {

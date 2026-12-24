@@ -97,7 +97,7 @@ const COLD_LINEAGE_SQL: &str = "SELECT 1 FROM item_tier WHERE lineage_key = ?1 A
 /// with the `supersedes` edge that replaced another node, if any, and wakes the
 /// lineage when it was cold. A node that is gone is left alone, and so is one
 /// that has a key already.
-pub(in crate::graph) async fn assign_lineage(tx: &mut dyn BackendTx, node_id: &str) -> Result<()> {
+pub(in crate::graph) async fn assign_lineage(tx: &mut impl BackendTx, node_id: &str) -> Result<()> {
     let id = [node_id.into()];
     let fields = tx.query(NODE_FIELDS_SQL, &id).await?;
     let Some(fields) = fields.first() else {
@@ -239,7 +239,7 @@ impl<B: Backend> Graph<B> {
             let mut tx = self.backend.begin().await?;
             let chunk = async {
                 for row in &rows {
-                    assign_lineage(&mut *tx, &row.get_string(0)?).await?;
+                    assign_lineage(&mut tx, &row.get_string(0)?).await?;
                 }
                 Ok(())
             }

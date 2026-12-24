@@ -285,7 +285,7 @@ impl Progress {
         self.completed_at.is_some()
     }
 
-    async fn save(&self, tx: &mut dyn BackendTx) -> Result<()> {
+    async fn save(&self, tx: &mut impl BackendTx) -> Result<()> {
         let (last_id, last_rowid) = match &self.last {
             Some(Cursor::Id(id)) => (super::opt_text(Some(id.clone())), Value::Null),
             Some(Cursor::Rowid(rowid)) => (Value::Null, Value::Int(*rowid)),
@@ -463,10 +463,10 @@ impl<B: Backend> Graph<B> {
             .map_err(|_| Error::Backend("a count query returned a negative count".into()))
     }
 
-    async fn begin_saving(&self, progress: Option<&Progress>) -> Result<Box<dyn BackendTx + '_>> {
+    async fn begin_saving(&self, progress: Option<&Progress>) -> Result<B::Tx<'_>> {
         let mut tx = self.backend.begin().await?;
         if let Some(progress) = progress {
-            if let Err(error) = progress.save(&mut *tx).await {
+            if let Err(error) = progress.save(&mut tx).await {
                 abandon(tx).await;
                 return Err(error);
             }
@@ -476,7 +476,7 @@ impl<B: Backend> Graph<B> {
 
     async fn record_completion(&self, held: &mut HeldLog, now: Millis) -> Result<()> {
         let mut tx = self.backend.begin().await?;
-        let saved = Progress::complete(now).save(&mut *tx).await;
+        let saved = Progress::complete(now).save(&mut tx).await;
         commit_or_abandon(tx, saved).await?;
         held.set_backfill_pending(false);
         Ok(())

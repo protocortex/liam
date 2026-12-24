@@ -8,9 +8,8 @@
 //! and its physical layout.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::Duration;
-
-use async_trait::async_trait;
 
 use crate::error::Result;
 use crate::ids::{Millis, NodeId};
@@ -45,35 +44,47 @@ pub const KEPT_VECTORS_TABLE: &str = "rebuild_kept_vectors";
 /// so this capability is deliberately narrow: it exists for callers that
 /// can bound how long they hold it open, not as a general substitute for
 /// `execute`/`execute_atomic`.
-#[async_trait]
 pub trait Backend: Send + Sync + Sized {
+    /// The transaction `begin` opens, borrowing the backend for as long as it
+    /// stays open.
+    type Tx<'a>: BackendTx
+    where
+        Self: 'a;
+
     /// Open (and if needed create) a local database at `path`.
     ///
     /// `read_pool_size` requests that many independent connections be held
     /// open for reads, when this backend pools them at all; a backend that
     /// does not pool reads (or, like `LibsqlBackend` on an unpoolable path,
     /// cannot safely pool the given `path`) MAY ignore it.
-    async fn open(path: &str, read_pool_size: usize) -> Result<Self>;
+    fn open(path: &str, read_pool_size: usize) -> impl Future<Output = Result<Self>> + Send;
 
     /// Write. Serializes with every other write; see the trait's
     /// concurrency contract above.
-    async fn execute(&self, sql: &str, params: &[Value]) -> Result<u64>;
+    fn execute(&self, sql: &str, params: &[Value]) -> impl Future<Output = Result<u64>> + Send;
     /// Read. Does not serialize with writes or with other reads; see the
     /// trait's concurrency contract above.
-    async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>>;
+    fn query(&self, sql: &str, params: &[Value]) -> impl Future<Output = Result<Vec<Row>>> + Send;
     /// `query` for a caller that has no further use for `params`, so a backend
     /// can move the values into the statement instead of copying them.
-    async fn query_owned(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
-        self.query(sql, &params).await
+    fn query_owned(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> impl Future<Output = Result<Vec<Row>>> + Send {
+        async move { self.query(sql, &params).await }
     }
     /// Write. Serializes with every other write; see the trait's
     /// concurrency contract above.
-    async fn execute_batch(&self, sql: &str) -> Result<()>;
+    fn execute_batch(&self, sql: &str) -> impl Future<Output = Result<()>> + Send;
 
     /// Write. Run several statements in one transaction, all or nothing.
     /// Serializes with every other write; see the trait's concurrency
     /// contract above.
-    async fn execute_atomic(&self, statements: &[(String, Vec<Value>)]) -> Result<()>;
+    fn execute_atomic(
+        &self,
+        statements: &[(String, Vec<Value>)],
+    ) -> impl Future<Output = Result<()>> + Send;
 
     // ---- vector capability: the one backend-divergent piece ----
 
@@ -82,15 +93,23 @@ pub trait Backend: Send + Sync + Sized {
 
     /// Write. Serializes with every other write; see the trait's
     /// concurrency contract above.
-    async fn vector_upsert(&self, node_id: &str, embedding: &[f32]) -> Result<()>;
+    fn vector_upsert(
+        &self,
+        node_id: &str,
+        embedding: &[f32],
+    ) -> impl Future<Output = Result<()>> + Send;
     /// Write. Store the vector only when the node has none, and say whether it
     /// did, so a repair never overwrites one a concurrent write just stored.
     /// Serializes with every other write; see the trait's concurrency
     /// contract above.
-    async fn vector_insert_if_absent(&self, node_id: &str, embedding: &[f32]) -> Result<bool>;
+    fn vector_insert_if_absent(
+        &self,
+        node_id: &str,
+        embedding: &[f32],
+    ) -> impl Future<Output = Result<bool>> + Send;
     /// Write. Serializes with every other write; see the trait's
     /// concurrency contract above.
-    async fn vector_delete(&self, node_id: &str) -> Result<()>;
+    fn vector_delete(&self, node_id: &str) -> impl Future<Output = Result<()>> + Send;
     /// The statement that deletes one node's vector, `?1` being the node id,
     /// for a caller that must do it inside a transaction of its own. `None` for
     /// a backend whose vectors go with their node.
@@ -128,23 +147,29 @@ pub trait Backend: Send + Sync + Sized {
     /// when there is none. `dims` is the width the store was created with, and
     /// a stored vector of another width is an error. Does not serialize with
     /// writes or with other reads; see the trait's concurrency contract above.
-    async fn vector_get(&self, node_id: &str, dims: usize) -> Result<Option<Vec<f32>>>;
+    fn vector_get(
+        &self,
+        node_id: &str,
+        dims: usize,
+    ) -> impl Future<Output = Result<Option<Vec<f32>>>> + Send;
 
     /// Read. The vectors stored for `node_ids`, keyed by node id, with no entry
     /// for an id that has none. The default reads them one at a time; a backend
     /// overrides it to read them in batches.
-    async fn vector_get_many(
+    fn vector_get_many(
         &self,
         node_ids: &[&str],
         dims: usize,
-    ) -> Result<HashMap<String, Vec<f32>>> {
-        let mut found = HashMap::new();
-        for id in node_ids {
-            if let Some(vector) = self.vector_get(id, dims).await? {
-                found.insert((*id).to_string(), vector);
+    ) -> impl Future<Output = Result<HashMap<String, Vec<f32>>>> + Send {
+        async move {
+            let mut found = HashMap::new();
+            for id in node_ids {
+                if let Some(vector) = self.vector_get(id, dims).await? {
+                    found.insert((*id).to_string(), vector);
+                }
             }
+            Ok(found)
         }
-        Ok(found)
     }
 
     /// Read. Nearest node ids to `query`, restricted to the live set at
@@ -152,7 +177,7 @@ pub trait Backend: Send + Sync + Sized {
     /// out unless `include_inferred`, so a strict read never ranks them. Each
     /// backend applies the filter in its own layout. Does not serialize with
     /// writes or with other reads; see the trait's concurrency contract above.
-    async fn vector_search(
+    fn vector_search(
         &self,
         query: &[f32],
         k: usize,
@@ -160,56 +185,59 @@ pub trait Backend: Send + Sync + Sized {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>>;
+    ) -> impl Future<Output = Result<Vec<NodeId>>> + Send;
 
     /// Read. Ids of the live nodes (not superseded or closed) that have no
     /// stored vector, in id order. A node whose content is empty or only
     /// whitespace is left out, and so is an inferred row: an entity page has
     /// nothing to embed. Does not serialize with writes or with other reads;
     /// see the trait's concurrency contract above.
-    async fn nodes_missing_vectors(&self) -> Result<Vec<NodeId>>;
+    fn nodes_missing_vectors(&self) -> impl Future<Output = Result<Vec<NodeId>>> + Send;
 
     /// Write. Remove stored vectors whose node no longer exists (post-GC
     /// cleanup). Serializes with every other write; see the trait's
     /// concurrency contract above.
-    async fn vector_sweep_orphans(&self) -> Result<u64>;
+    fn vector_sweep_orphans(&self) -> impl Future<Output = Result<u64>> + Send;
 
     /// Write. Checkpoints the write-ahead log on the write connection, because a
     /// read connection cannot. A reader that still needs the frames makes the
     /// checkpoint report `busy` rather than fail, after waiting up to `wait`
     /// for it. Serializes with every other write.
-    async fn wal_checkpoint(
+    fn wal_checkpoint(
         &self,
         mode: CheckpointMode,
         wait: Duration,
-    ) -> Result<CheckpointResult>;
+    ) -> impl Future<Output = Result<CheckpointResult>> + Send;
 
     /// Write. Turns `secure_delete` on or off for the write connection, so the
     /// pages a delete frees are zeroed or left as they were, and returns the
     /// value the connection reports back.
-    async fn set_secure_delete(&self, on: bool) -> Result<bool>;
+    fn set_secure_delete(&self, on: bool) -> impl Future<Output = Result<bool>> + Send;
 
     /// Open a transaction. Write. Serializes with every other write, but
     /// for as long as the returned `BackendTx` stays open, not for one
     /// statement; see the trait's concurrency contract above.
-    async fn begin(&self) -> Result<Box<dyn BackendTx + '_>>;
+    fn begin(&self) -> impl Future<Output = Result<Self::Tx<'_>>> + Send;
 }
 
 /// An open transaction on a `Backend`. Holds whatever lock or connection
 /// state its backend needs for the duration between `begin()` and this
 /// being consumed by `commit()`/`rollback()` (or dropped without either,
 /// which each implementor must define a safe fallback for).
-#[async_trait]
-pub trait BackendTx: Send {
+pub trait BackendTx: Send + Sized {
     /// Write, inside this transaction. Not yet durable until `commit()`.
-    async fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64>;
+    fn execute(&mut self, sql: &str, params: &[Value]) -> impl Future<Output = Result<u64>> + Send;
     /// Read, inside this transaction: sees this transaction's own writes so
     /// far, not yet visible to any other connection.
-    async fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>>;
+    fn query(
+        &mut self,
+        sql: &str,
+        params: &[Value],
+    ) -> impl Future<Output = Result<Vec<Row>>> + Send;
     /// Consume this transaction, making its writes durable.
-    async fn commit(self: Box<Self>) -> Result<()>;
+    fn commit(self) -> impl Future<Output = Result<()>> + Send;
     /// Consume this transaction, discarding its writes.
-    async fn rollback(self: Box<Self>) -> Result<()>;
+    fn rollback(self) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// How much of the log a checkpoint must move into the database file.
