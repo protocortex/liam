@@ -117,9 +117,12 @@ jobs:
     needs: [plan, soak]
     runs-on: macos-latest
     timeout-minutes: 45
-    # Publishing the release asset is the only step that writes.
+    # Publishing the release asset and signing its provenance are the only
+    # steps that write.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -218,6 +221,15 @@ jobs:
               exit 1
             }
           done
+
+      # Signed provenance lives in GitHub's attestation store, not on the
+      # release, so editing the release assets cannot rewrite it.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
 
       - name: Upload to release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
