@@ -41,7 +41,7 @@ impl Store {
         dir: &Path,
         nodes: usize,
         config_extra: &str,
-        keychain: Option<&Arc<dyn KeychainItems>>,
+        keychain: Option<&dyn KeychainItems>,
     ) -> Self {
         let store = Self {
             config_path: dir.join("liam.toml"),
@@ -98,7 +98,7 @@ impl Store {
 }
 
 /// A store sealed under `keychain`, as `liam setup` leaves it.
-async fn sealed_store(dir: &Path, keychain: &Arc<dyn KeychainItems>) -> Store {
+async fn sealed_store(dir: &Path, keychain: &dyn KeychainItems) -> Store {
     Store::build(dir, 2, KEYCHAIN_SOURCE, Some(keychain)).await
 }
 

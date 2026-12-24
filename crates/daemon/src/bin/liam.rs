@@ -536,7 +536,7 @@ fn doctor(config_path: &Path) -> anyhow::Result<()> {
 fn key_export(
     args: &KeyExportArgs,
     config: &Config,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
     let dest = expand_home("path", &args.path)?;
@@ -555,7 +555,7 @@ fn key_move(
     args: &KeyMoveArgs,
     config: &Config,
     config_path: &Path,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     out: &mut dyn Write,
 ) -> anyhow::Result<()> {
     let database = models::resolve_config_path("database_path", &config.database_path)?;
@@ -870,7 +870,7 @@ async fn rebuild_locked(
     config: &Config,
     config_path: &Path,
     embedder_for: impl FnOnce(&Config) -> anyhow::Result<Arc<dyn ContentEmbedder>>,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> anyhow::Result<()> {
@@ -1616,7 +1616,7 @@ mod tests {
         std::fs::create_dir_all(&log_dir).unwrap();
         liam_log::crypto::KeyRegistry::open(
             &log_dir,
-            Arc::new(liam_log::crypto::FileMaster::open(&key_file).unwrap()),
+            Box::new(liam_log::crypto::FileMaster::open(&key_file).unwrap()),
         )
         .unwrap();
         let config_path = dir.join("liam.toml");
@@ -1692,7 +1692,7 @@ mod tests {
             KEYCHAIN_ACCOUNT,
         )
         .unwrap();
-        liam_log::crypto::KeyRegistry::open(&log_dir, Arc::new(master)).unwrap();
+        liam_log::crypto::KeyRegistry::open(&log_dir, Box::new(master)).unwrap();
         let key_file = dir.path().join("moved.key");
         let config_path = dir.path().join("liam.toml");
         std::fs::write(

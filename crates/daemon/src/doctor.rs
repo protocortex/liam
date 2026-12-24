@@ -7,7 +7,6 @@
 //! reported as new, never created.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -102,11 +101,7 @@ impl Report {
 
 /// Runs every check against the config at `config_path`. A config that does
 /// not load stops the rest, because they all depend on it.
-pub async fn run(
-    config_path: &Path,
-    keychain: &Arc<dyn KeychainItems>,
-    daemon: DaemonCheck,
-) -> Report {
+pub async fn run(config_path: &Path, keychain: &dyn KeychainItems, daemon: DaemonCheck) -> Report {
     let mut report = Report::default();
     let config = Config::load(config_path)
         .with_context(|| format!("could not load {}", config_path.display()));
@@ -205,7 +200,7 @@ async fn check_store(config: &Config) -> anyhow::Result<String> {
 /// The key and what the log holds, read through that key.
 async fn check_log(
     config: &Config,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<(String, String)> {
     let database = resolve_config_path("database_path", &config.database_path)?;
     let log_dir = resolve_log_dir(config, &database)?;

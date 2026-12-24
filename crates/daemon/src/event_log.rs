@@ -37,17 +37,17 @@ pub fn open_writer(log_dir: &Path, wal: WalConfig) -> anyhow::Result<WalWriter<S
 }
 
 /// The login keychain, where there is one.
-pub fn system_keychain() -> Arc<dyn KeychainItems> {
+pub fn system_keychain() -> Box<dyn KeychainItems> {
     #[cfg(target_os = "macos")]
     {
-        Arc::new(liam_log::crypto::SecurityToolKeychain::new(
+        Box::new(liam_log::crypto::SecurityToolKeychain::new(
             liam_log::crypto::SECURITY_TOOL.into(),
             liam_log::crypto::DEFAULT_TIMEOUT,
         ))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Arc::new(liam_log::crypto::NoKeychain)
+        Box::new(liam_log::crypto::NoKeychain)
     }
 }
 
@@ -69,7 +69,7 @@ pub fn open_key_registry(
 pub fn open_key_registry_with(
     log_dir: &Path,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<Option<Arc<KeyRegistry>>> {
     open_checked(log_dir, encryption, keychain, Stamp::Write)
 }
@@ -79,7 +79,7 @@ pub fn open_key_registry_with(
 pub fn open_key_registry_read_only(
     log_dir: &Path,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<Option<Arc<KeyRegistry>>> {
     open_checked(log_dir, encryption, keychain, Stamp::Skip)
 }
@@ -87,7 +87,7 @@ pub fn open_key_registry_read_only(
 fn open_checked(
     log_dir: &Path,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     stamp: Stamp,
 ) -> anyhow::Result<Option<Arc<KeyRegistry>>> {
     let has_registry = log_dir.join(REGISTRY_FILE).is_file();
@@ -176,7 +176,7 @@ pub fn holds_unsealed_records(log_dir: &Path) -> anyhow::Result<bool> {
 pub fn open_key_registry_for_sealing(
     log_dir: &Path,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<Arc<KeyRegistry>> {
     let has_registry = log_dir.join(REGISTRY_FILE).is_file();
     open_registry(log_dir, encryption, keychain, has_registry)
@@ -188,7 +188,7 @@ pub fn open_key_registry_for_sealing(
 pub fn ensure_master_key(
     log_dir: &Path,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<()> {
     let has_registry = log_dir.join(REGISTRY_FILE).is_file();
     master_key(encryption, keychain, has_registry).map(drop)
@@ -197,7 +197,7 @@ pub fn ensure_master_key(
 fn open_registry(
     log_dir: &Path,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     has_registry: bool,
 ) -> anyhow::Result<Arc<KeyRegistry>> {
     tracing::debug!(log_dir = %log_dir.display(), has_registry, "opening the key registry");
@@ -271,9 +271,9 @@ fn key_file_path(encryption: &EncryptionConfig) -> anyhow::Result<PathBuf> {
 
 fn master_key(
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     has_registry: bool,
-) -> anyhow::Result<Arc<dyn MasterKeyProvider>> {
+) -> anyhow::Result<Box<dyn MasterKeyProvider>> {
     match encryption.source() {
         MasterKeySource::File => {
             let path = key_file_path(encryption)?;
@@ -289,7 +289,7 @@ fn master_key(
             }
             let master = FileMaster::open(&path)
                 .with_context(|| format!("could not read the key file {}", path.display()))?;
-            Ok(Arc::new(master))
+            Ok(Box::new(master))
         }
         MasterKeySource::Keychain if has_registry => {
             let master =
@@ -303,13 +303,13 @@ fn master_key(
                             error
                         }
                     })?;
-            Ok(Arc::new(master))
+            Ok(Box::new(master))
         }
         MasterKeySource::Keychain => {
             let master =
                 KeychainMaster::open_or_create(keychain, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
                     .context(KEYCHAIN_READ_FAILED)?;
-            Ok(Arc::new(master))
+            Ok(Box::new(master))
         }
     }
 }
@@ -323,7 +323,7 @@ const EXISTING_STORE_NEEDS_ITS_KEY: &str =
 /// It only reads the key: a missing key is an error, never a reason to make one.
 pub fn export_master_key(
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     dest: &Path,
 ) -> anyhow::Result<()> {
     let master: Box<dyn MasterKeyProvider> = match encryption.source() {
@@ -369,7 +369,7 @@ pub struct KeyMoveStore<'a> {
 pub fn move_master_key(
     store: &KeyMoveStore<'_>,
     encryption: &EncryptionConfig,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     target: &MoveTarget,
 ) -> anyhow::Result<()> {
     let from = encryption.source();
@@ -404,7 +404,7 @@ pub fn move_master_key(
     tracing::info!(step = "read", "moving the master key");
     let master = master_key(encryption, keychain, true)?;
     tracing::info!(step = "check", "checking the key against the registry");
-    check_master_key(store.log_dir, Arc::clone(&master))?;
+    let master = check_master_key(store.log_dir, master)?;
     tracing::info!(step = "write", "writing the new copy of the master key");
     write_new_key_copy(master.as_ref(), keychain, target)?;
     tracing::info!(step = "config", "pointing liam.toml at the new copy");
@@ -426,18 +426,19 @@ pub fn move_master_key(
     )
 }
 
-/// Checks `master` against the fingerprint in the key registry of `log_dir`.
+/// Checks `master` against the fingerprint in the key registry of `log_dir`
+/// and hands it back.
 pub(crate) fn check_master_key(
     log_dir: &Path,
-    master: Arc<dyn MasterKeyProvider>,
-) -> anyhow::Result<()> {
-    KeyRegistry::open(log_dir, master).with_context(|| {
+    master: Box<dyn MasterKeyProvider>,
+) -> anyhow::Result<Box<dyn MasterKeyProvider>> {
+    let registry = KeyRegistry::open(log_dir, master).with_context(|| {
         format!(
             "the master key does not open the key registry in {}",
             log_dir.display()
         )
     })?;
-    Ok(())
+    Ok(registry.into_master())
 }
 
 impl MoveTarget {
@@ -473,7 +474,7 @@ fn target_location(target: &MoveTarget) -> KeyLocation {
 
 fn write_new_key_copy(
     master: &dyn MasterKeyProvider,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
     target: &MoveTarget,
 ) -> anyhow::Result<()> {
     match target {
@@ -501,7 +502,7 @@ fn write_new_key_copy(
 
 pub(crate) fn remove_key_copy(
     location: KeyLocation,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<()> {
     match location {
         KeyLocation::File(path) => std::fs::remove_file(&path)
@@ -774,7 +775,7 @@ mod tests {
 
     /// A sealed log with a registry, as a daemon leaves it, but never opened
     /// through the checked path, so it has no stamp.
-    fn sealed_log(dir: &Path, items: &Arc<dyn KeychainItems>) -> Arc<KeyRegistry> {
+    fn sealed_log(dir: &Path, items: &dyn KeychainItems) -> Arc<KeyRegistry> {
         std::fs::create_dir_all(dir).unwrap();
         let keys = open_key_registry_for_sealing(dir, &keychain_config(), items).unwrap();
         append_event(dir, &node_event("a", "sealed-record"), Some(&keys));
@@ -1282,7 +1283,7 @@ mod tests {
         fn mv(
             &self,
             encryption: &EncryptionConfig,
-            items: &Arc<dyn KeychainItems>,
+            items: &dyn KeychainItems,
             target: &MoveTarget,
         ) -> anyhow::Result<()> {
             let database = self.dir.path().join(MOVE_DATABASE);

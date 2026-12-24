@@ -9,8 +9,8 @@ mod damage_tests;
 
 const MASTER_SEED: u8 = 4;
 
-fn master() -> Arc<dyn MasterKeyProvider> {
-    Arc::new(TestMaster::new(MASTER_SEED))
+fn master() -> Box<dyn MasterKeyProvider> {
+    Box::new(TestMaster::new(MASTER_SEED))
 }
 
 fn open(dir: &Path) -> KeyRegistry {
@@ -315,7 +315,7 @@ fn a_registry_opened_with_another_master_key_says_so() {
     open(dir.path()).new_event_key().unwrap();
 
     // Act
-    let result = KeyRegistry::open(dir.path(), Arc::new(TestMaster::new(MASTER_SEED + 1)));
+    let result = KeyRegistry::open(dir.path(), Box::new(TestMaster::new(MASTER_SEED + 1)));
 
     // Assert
     assert!(matches!(result, Err(CryptoError::WrongMaster { .. })));
