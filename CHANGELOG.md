@@ -9,6 +9,7 @@ All notable changes to LIAM are recorded here. The format follows
 ### Added
 
 - `gc.expire_episodes = false` keeps every episode. See [Configuration](docs/reference/configuration.md).
+- Release archives and `SHA256SUMS` carry signed build provenance. Check one with `gh attestation verify`. See [Upgrading](docs/operations/upgrading.md).
 
 ### Changed
 
