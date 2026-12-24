@@ -562,6 +562,32 @@ fn a_stdio_session_lists_the_tools_and_ends_when_the_client_closes_its_input() {
     assert!(status.success(), "{status:?}");
 }
 
+#[test]
+fn a_stdio_session_stops_cleanly_on_sigterm() {
+    // Arrange
+    let scratch = Scratch::new();
+    let mut daemon = Running::spawn(
+        scratch
+            .liamd(&[])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
+    let mut session = Session::over(&mut daemon);
+    session.open_and_list_tools();
+
+    // Act
+    // SAFETY: the pid is that of a child this test has not yet reaped.
+    let sent = unsafe { libc::kill(daemon.pid(), libc::SIGTERM) };
+    assert_eq!(sent, 0);
+    let status = daemon.wait();
+
+    // Assert
+    let log = daemon.log.text();
+    assert!(status.success(), "{status:?}\n{log}");
+    assert!(log.contains(SHUTDOWN_LINE), "{log}");
+    drop(session);
+}
+
 /// Where the model-free tests point the model cache, so a download would
 /// leave files there.
 const SCRATCH_MODELS_DIR: &str = "models";

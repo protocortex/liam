@@ -292,7 +292,7 @@ pub async fn accept_loop(
     // stuck client is not a reason to report the daemon's own shutdown as
     // failed. See this function's doc for what `Ok(())` does and does not
     // promise.
-    let _drained = shutdown::drain(&mut sessions, drain_deadline).await;
+    let _drained = shutdown::drain(&mut sessions, &server.in_flight(), drain_deadline).await;
     shutdown::unlink_owned_socket(&source);
 
     match accept_error {
