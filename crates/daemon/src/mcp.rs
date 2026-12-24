@@ -305,7 +305,8 @@ fn apply_optional_fields(
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RememberArgs {
-    /// decision | fact | symbol | episode (opaque to the store).
+    /// decision | fact | symbol | episode (an episode is deleted 30 days after
+    /// it is written by default; use another kind for memory to keep).
     pub kind: String,
     pub label: String,
     pub content: String,
