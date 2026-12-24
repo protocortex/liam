@@ -68,11 +68,9 @@ impl LineageRegistry {
                 canceller,
             ));
         }
-        let snapshots = SnapshotLineage::new(snapshot_dir.to_path_buf());
+        let snapshots = SnapshotLineage::new(snapshot_dir.to_path_buf(), database_path);
         let snapshots = match state_dir {
-            Some(state_dir) if state_dir.is_dir() => {
-                snapshots.with_upgrades_in(state_dir, database_path)
-            }
+            Some(state_dir) if state_dir.is_dir() => snapshots.with_upgrades_in(state_dir),
             _ => snapshots,
         };
         Ok(registry
@@ -150,6 +148,8 @@ mod tests {
     use liam_store::Millis;
     use tempfile::TempDir;
 
+    use liam_daemon::consolidation::run_dirs;
+
     use super::*;
     use crate::deletion::files::{
         BloomLineage, CacheStoreLineage, SnapshotLineage, StateFileLineage,
@@ -161,6 +161,7 @@ mod tests {
     use crate::tiering::usage::UsageRecorder;
 
     const CAPACITY: usize = 16;
+    const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 
     #[tokio::test]
     async fn verify_all_reports_a_left_residual_of_every_store_under_its_name() {
@@ -174,8 +175,10 @@ mod tests {
         plant(&cache_file, "k", "{}", &cited);
         let cache = Arc::new(CacheStore::open(cache_file).unwrap());
         let snapshots = dir.path().join("snapshots");
-        std::fs::create_dir_all(snapshots.join("run-1")).unwrap();
-        std::fs::write(snapshots.join("run-1/snapshot.db"), b"plain").unwrap();
+        let database = dir.path().join("cache.db");
+        let run = snapshots.join(RUN);
+        run_dirs::claim(&run, &database).unwrap();
+        std::fs::write(run.join(format!("{RUN}.db")), b"plain").unwrap();
         let manifest_path = dir.path().join("manifest.json");
         let embedder = EmbedderFingerprint {
             provider: "mock".into(),
@@ -193,7 +196,7 @@ mod tests {
             .with(Arc::clone(&subjects.store))
             .with(BloomLineage::new(Arc::clone(&subjects.store), None))
             .with(CacheStoreLineage::new(cache))
-            .with(SnapshotLineage::new(snapshots))
+            .with(SnapshotLineage::new(snapshots, &database))
             .with(StateFileLineage::new(
                 manifest_path,
                 dir.path().join("history.json"),
