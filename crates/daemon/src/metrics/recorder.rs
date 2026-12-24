@@ -266,13 +266,13 @@ impl Metrics {
 
 /// Records how long a tool call took when it is dropped, so every early
 /// return of a handler is timed.
-pub struct ToolTimer {
-    metrics: Arc<Metrics>,
+pub struct ToolTimer<'a> {
+    metrics: &'a Metrics,
     tool: Tool,
     started: Duration,
 }
 
-impl Drop for ToolTimer {
+impl Drop for ToolTimer<'_> {
     fn drop(&mut self) {
         let elapsed = self.metrics.since(self.started);
         self.metrics.record_tool(self.tool, elapsed);
@@ -280,9 +280,9 @@ impl Drop for ToolTimer {
 }
 
 impl Metrics {
-    pub fn time(self: &Arc<Self>, tool: Tool) -> ToolTimer {
+    pub fn time(&self, tool: Tool) -> ToolTimer<'_> {
         ToolTimer {
-            metrics: Arc::clone(self),
+            metrics: self,
             tool,
             started: self.now(),
         }
