@@ -6,10 +6,15 @@ Consolidation is the maintenance job that runs on the `gc.interval_hours`
 schedule, and on demand with `liam consolidate`. It is not the log's compactor,
 which only turns closed WAL segments into Parquet and never removes data.
 
+A run's folder records its database in a `database-path` file. `liamd` removes only the
+snapshot files in folders of its own database, so the directory may hold other files and
+the folders of other databases. A folder that 0.2.0 or earlier made has no such file. It
+counts as this database's only in the default snapshot directory.
+
 A run goes through these steps, each recorded in `<database>.consolidation.json`
 as it finishes:
 
-1. Snapshot the database into `consolidation.snapshot_dir`.
+1. Snapshot the database into a folder of its own under `consolidation.snapshot_dir`.
 2. Draw up to `consolidation.probe_count` live nodes as probes and score them.
 3. Link near-duplicates, those whose embeddings reach
    `consolidation.dedup_similarity_threshold`. Both rows stay; the merge adds an edge.
