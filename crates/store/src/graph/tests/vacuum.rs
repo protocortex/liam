@@ -169,9 +169,9 @@ async fn a_converted_database_is_not_rewritten_at_the_next_open() {
 }
 
 /// The child half of the two tests below, run alone in a process of its own
-/// because the limit applies to every file the process writes.
+/// because the limit applies to every file the process writes. Without the
+/// variables the parent sets, it returns at once.
 #[tokio::test]
-#[ignore = "run by the conversion failure tests in a child process"]
 async fn open_under_a_file_size_limit() {
     let Ok(path) = std::env::var(CHILD_DATABASE) else {
         return;
@@ -201,7 +201,7 @@ async fn open_under_a_file_size_limit() {
 fn open_in_child(path: &Path, limit: u64, dies: bool) -> std::process::ExitStatus {
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
-        .args(["--exact", CHILD_TEST, "--ignored", "--test-threads=1"])
+        .args(["--exact", CHILD_TEST, "--test-threads=1"])
         .env(CHILD_DATABASE, path)
         .env(CHILD_LIMIT, limit.to_string());
     if dies {
