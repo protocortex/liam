@@ -32,6 +32,7 @@ mod lineage;
 mod log_open;
 mod log_write;
 mod log_write_faults;
+mod mention_move;
 mod mentions_and_ranking;
 mod node_events;
 mod quant;

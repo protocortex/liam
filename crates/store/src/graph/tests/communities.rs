@@ -565,7 +565,7 @@ async fn a_group_whose_members_are_all_superseded_is_not_returned() {
         .upsert_by(NewNode::now("fact", "B", "first").with_subject("b"))
         .await
         .unwrap();
-    g.relate(&a, &b, "mentions").await.unwrap();
+    g.relate(&a, &b, "cites").await.unwrap();
     g.upsert_by(NewNode::now("fact", "A", "second").with_subject("a"))
         .await
         .unwrap();

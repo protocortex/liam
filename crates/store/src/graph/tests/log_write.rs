@@ -1865,7 +1865,7 @@ async fn log_write_replaying_the_logged_payloads_reproduces_the_live_rows() {
     }
 
     // Assert
-    assert_eq!(count(&replica, "edges").await, 5);
+    assert_eq!(count(&replica, "edges").await, 6);
     assert_eq!(dump_rows(&replica).await, dump_rows(&g).await);
 }
 

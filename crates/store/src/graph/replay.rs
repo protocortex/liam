@@ -729,6 +729,7 @@ fn written_rows(steps: &[Step]) -> Vec<WrittenRow<'_>> {
             | Step::Fact(_)
             // It may be left out, so it says nothing about whether the event landed.
             | Step::MovedEdge(_)
+            | Step::MoveMentions { .. }
             | Step::SummaryClose { .. }
             | Step::Purge(_)
             | Step::SummaryEmbedding { .. } => None,
