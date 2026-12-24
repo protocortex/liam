@@ -15,6 +15,7 @@ All notable changes to LIAM are recorded here. The format follows
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The key registry opens by reading its file in a stream and keys its ids by their 16 bytes, not by text. On a registry of 10,000 keys it holds 0.98 MB less (2.33 MB down to 1.34 MB) and uses 2.0 MB less extra memory while it opens (2.28 MB down to 0.28 MB). Registry files from 0.2.0 open as before.
 
 ### Fixed
 
