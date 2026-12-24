@@ -54,6 +54,7 @@ All notable changes to LIAM are recorded here. The format follows
 ### Security
 
 - Expanded AES-GCM keys are wiped from memory when the cipher is dropped.
+- A line break in stored text can no longer make it look like a separate memory in a reply. Kinds, labels and page headers print on one line, and every line of a text with more than one line is indented by two spaces.
 
 ## [0.2.0] - 2026-12-12
 
