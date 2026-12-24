@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A sealed store with two subjects, for the lineage store tests.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -77,4 +78,38 @@ pub async fn sealed_subjects_with(dir: &Path, adjust: impl FnOnce(&mut Config)) 
         alice: ids[0].clone(),
         target,
     }
+}
+
+/// Store copies as `liam upgrade` leaves them in `~/.liam`: the one of the last
+/// upgrade, a kept one, and those of a failed upgrade.
+pub fn plant_upgrade_copies(liam_dir: &Path) {
+    for name in [
+        "upgrade-snapshot",
+        "upgrade-snapshot-kept-1",
+        "upgrade-failed-1700000000000",
+        "upgrade-failed.partial",
+    ] {
+        let log = liam_dir.join(name).join("log");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(liam_dir.join(name).join("snapshot.db"), b"text").unwrap();
+        std::fs::write(log.join("keys.registry"), b"keys").unwrap();
+    }
+}
+
+/// Records in the store copy `name` that it was taken of `database`, as an
+/// upgrade does.
+pub fn record_source(liam_dir: &Path, name: &str, database: &Path) {
+    let record = liam_dir.join(name).join("database-path");
+    std::fs::write(record, database.as_os_str().as_bytes()).unwrap();
+}
+
+/// The names in `liam_dir` that an upgrade made.
+pub fn upgrade_copies_in(liam_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(liam_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("upgrade-"))
+        .collect();
+    names.sort();
+    names
 }

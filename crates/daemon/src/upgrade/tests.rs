@@ -108,6 +108,7 @@ struct FakeStore {
     snapshot_as_file: bool,
     fail_snapshot: bool,
     fail_save: bool,
+    open_delete: bool,
     refused: Option<u64>,
     /// Panics inside the restore, as a run killed there would end.
     die_in_restore: bool,
@@ -163,6 +164,13 @@ impl Store for FakeStore {
         self.check_rollback(dir)?;
         note(&self.events, "restore database");
         Ok(())
+    }
+    fn open_deletes(&self) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .open_delete
+            .then(|| "job-7".to_owned())
+            .into_iter()
+            .collect())
     }
     fn undone_deletes(&self, _dir: &Path) -> anyhow::Result<UndoneJobs> {
         Ok(UndoneJobs::default())
@@ -270,6 +278,7 @@ struct World {
     snapshot_as_file: bool,
     fail_ready: bool,
     fail_ready_always: bool,
+    open_delete: bool,
     fail_snapshot: bool,
     fail_save: bool,
     refused: Option<u64>,
@@ -303,6 +312,7 @@ impl World {
             fail_ready: false,
             fail_ready_always: false,
             fail_snapshot: false,
+            open_delete: false,
             fail_save: false,
             refused: Some(0),
             die_in_restore: false,
@@ -407,6 +417,7 @@ impl World {
             other_database: self.other_database,
             snapshot_as_file: self.snapshot_as_file,
             fail_snapshot: self.fail_snapshot,
+            open_delete: self.open_delete,
             fail_save: self.fail_save,
             refused: self.refused,
             die_in_restore: self.die_in_restore,
@@ -1730,4 +1741,19 @@ fn a_partial_snapshot_of_a_killed_run_is_removed_by_the_next_run() {
 
     // Assert
     assert!(!world.partial_dir().exists());
+}
+
+#[test]
+fn an_open_delete_job_stops_the_upgrade_before_any_snapshot() {
+    // Arrange
+    let mut world = World::new();
+    world.open_delete = true;
+
+    // Act
+    let error = world.run(true).unwrap_err();
+
+    // Assert
+    assert!(format!("{error:#}").contains("job-7"), "{error:#}");
+    assert!(!world.events().contains(&"snapshot".to_owned()));
+    assert!(!world.snapshot_dir().exists());
 }

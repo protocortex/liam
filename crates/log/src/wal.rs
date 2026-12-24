@@ -808,7 +808,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::event::CURRENT_SCHEMA_VERSION;
+    use crate::event::NEWEST_SCHEMA_VERSION;
     use crate::fixtures::{
         compact_segments, event, frame_len, parquet_path, put_parquet, wal_path, write_log,
     };
@@ -1549,7 +1549,7 @@ mod tests {
         write_events(dir.path(), &[event(0)], &clock);
         let segment = segment_files(dir.path()).remove(0);
         let mut payload = event(1).encode().expect("encode event");
-        payload[0] = u8::try_from(CURRENT_SCHEMA_VERSION + 1).expect("one byte version");
+        payload[0] = u8::try_from(NEWEST_SCHEMA_VERSION + 1).expect("one byte version");
         append_raw(&segment, &frame_payload(&payload));
         let bytes = fs::read(&segment).expect("read segment");
 

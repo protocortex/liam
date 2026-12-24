@@ -15,6 +15,10 @@ pub(super) const DERIVED_FACT: &str = "fact";
 /// The `row_kind` of a sealed derived artifact in `derived_keys`.
 pub(super) const DERIVED_ARTIFACT: &str = "artifact";
 
+/// The `row_kind` of a sealed page text in `derived_keys`, whose `row_id` is the
+/// page's node.
+pub(super) const DERIVED_PAGE_TEXT: &str = "page_text";
+
 const NODE_KEY_SQL: &str = "SELECT key_id FROM node_keys WHERE node_id = ?1";
 
 // Every node of a lineage shares its subject's group, so any one answers.
@@ -25,7 +29,8 @@ const LINEAGE_KEY_SQL: &str = "SELECT nk.key_id FROM node_lineage nl
 const NODE_KEY_INSERT_SQL: &str = "INSERT INTO node_keys (node_id, key_id, source)
      VALUES (?1, ?2, ?3) ON CONFLICT(node_id) DO NOTHING";
 
-const DERIVED_KEY_INSERT_SQL: &str = "INSERT INTO derived_keys (row_kind, row_id, key_id)
+pub(super) const DERIVED_KEY_INSERT_SQL: &str =
+    "INSERT INTO derived_keys (row_kind, row_id, key_id)
      VALUES (?1, ?2, ?3) ON CONFLICT(row_kind, row_id) DO NOTHING";
 
 /// The groups of the rows `event` points at that it does not carry itself: the
@@ -70,6 +75,10 @@ pub(super) async fn record_row_keys(
             }
             RowKind::Artifact => {
                 let params = [Value::from(DERIVED_ARTIFACT), row_id, key_id];
+                tx.execute(DERIVED_KEY_INSERT_SQL, &params).await?;
+            }
+            RowKind::PageText => {
+                let params = [Value::from(DERIVED_PAGE_TEXT), row_id, key_id];
                 tx.execute(DERIVED_KEY_INSERT_SQL, &params).await?;
             }
             RowKind::Edge | RowKind::Usage | RowKind::Feedback | RowKind::Tier => {}

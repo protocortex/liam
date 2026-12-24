@@ -75,6 +75,8 @@ pub enum DeadlineAlert {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteJob {
     pub id: String,
+    /// Read by the log scan only. The subject is dropped once the scan has
+    /// saved its ids, or when the job ends without one.
     pub target: DeleteTarget,
     pub state: JobState,
     /// Epoch milliseconds.
@@ -178,6 +180,14 @@ impl DeleteJob {
         self.state == JobState::Cancelled || self.failure.as_ref().is_some_and(undone)
     }
 
+    /// A daemon start blanks the subject of a finished job, which alone is no
+    /// change to what the job did.
+    fn without_subject(&self) -> Self {
+        let mut job = self.clone();
+        job.target.forget_subject();
+        job
+    }
+
     fn fate(&self, then: &JobsThen) -> Fate {
         let earlier = match then {
             JobsThen::Copied(jobs) => jobs.iter().find(|earlier| earlier.id == self.id),
@@ -191,8 +201,11 @@ impl DeleteJob {
                 Fate::CancelAgain(earlier.clone().cancel_undone())
             }
             _ if self.was_cancelled() => Fate::Unchanged,
-            Some(earlier) if earlier == self => Fate::Unchanged,
+            Some(earlier) if earlier.without_subject() == self.without_subject() => Fate::Unchanged,
             Some(earlier) => Fate::Reopened(earlier.clone().retried()),
+            // With the subject blanked a new scan would find nothing, but the keys
+            // the job recorded are still known.
+            None if self.target.is_forgotten() => Fate::Reopened(self.clone().replayed()),
             None => Fate::Reopened(self.clone().restarted()),
         }
     }
@@ -327,6 +340,23 @@ impl JobStore {
         })
     }
 
+    /// Drops the subject from every job that is over, for the ones an earlier
+    /// build finished, and returns the ids of all finished jobs.
+    pub fn forget_finished_subjects(&self) -> anyhow::Result<Vec<String>> {
+        let mut finished = Vec::new();
+        for mut job in self.load()? {
+            if !job.state.is_final() {
+                continue;
+            }
+            if job.target.subject().is_some() {
+                job.target.forget_subject();
+                self.save(&job)?;
+            }
+            finished.push(job.id);
+        }
+        Ok(finished)
+    }
+
     /// The jobs that [`Self::go_back_to`] would move or report. Changes nothing.
     pub fn undone_since(&self, then: &JobsThen) -> anyhow::Result<UndoneJobs> {
         Ok(self.gone_back(then)?.1)
@@ -398,6 +428,29 @@ mod tests {
             START,
             DAYS,
         )
+    }
+
+    #[test]
+    fn a_finished_job_that_only_lost_its_subject_is_not_reopened() {
+        // Arrange
+        let mut before = job();
+        before.target = DeleteTarget::Subject {
+            subject: "alice".into(),
+            scope: None,
+            include_children: false,
+        };
+        before.state = JobState::Done;
+        let mut after = before.clone();
+        after.target.forget_subject();
+        let dir = tempfile::tempdir().unwrap();
+        let store = JobStore::new(dir.path().join("jobs.json"));
+        store.save(&after).unwrap();
+
+        // Act
+        let undone = store.undone_since(&JobsThen::Copied(vec![before])).unwrap();
+
+        // Assert
+        assert_eq!(undone, UndoneJobs::default());
     }
 
     #[test]
