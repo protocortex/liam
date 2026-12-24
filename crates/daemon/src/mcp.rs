@@ -696,7 +696,7 @@ impl MemoryServer {
         self
     }
 
-    fn time(&self, tool: Tool) -> Option<ToolTimer> {
+    fn time(&self, tool: Tool) -> Option<ToolTimer<'_>> {
         self.metrics.as_ref().map(|metrics| metrics.time(tool))
     }
 
