@@ -35,12 +35,14 @@ impl LineageRegistry {
     }
 
     /// Every store a delete of the database at `database_path` reaches, the
-    /// database first. `states` are the in-memory holders of node ids that are
+    /// database first. `state_dir` is where an upgrade leaves copies of the
+    /// store, `None` when it is not known. `states` are the in-memory holders of node ids that are
     /// alive in this process. `canceller` reaches the providers that hold
     /// batches of the database.
     pub fn for_database(
         database_path: &Path,
         snapshot_dir: &Path,
+        state_dir: Option<&Path>,
         graph: Arc<DefaultGraph>,
         states: Vec<Arc<dyn NodeState>>,
         canceller: Arc<dyn BatchCanceller>,
@@ -66,8 +68,15 @@ impl LineageRegistry {
                 canceller,
             ));
         }
+        let snapshots = SnapshotLineage::new(snapshot_dir.to_path_buf());
+        let snapshots = match state_dir {
+            Some(state_dir) if state_dir.is_dir() => {
+                snapshots.with_upgrades_in(state_dir, database_path)
+            }
+            _ => snapshots,
+        };
         Ok(registry
-            .with(SnapshotLineage::new(snapshot_dir.to_path_buf()))
+            .with(snapshots)
             .with(StateFileLineage::new(
                 manifest_path_for(database_path),
                 history_path_for(database_path),

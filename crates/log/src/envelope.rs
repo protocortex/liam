@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::{
     aead_open, aead_seal, hmac_sha256, CryptoError, KeyLookup, KeyMaterial, KeyRegistry, NONCE_LEN,
 };
-use crate::event::{LogEvent, LogPayload, RowEffect, UsageRow};
+use crate::event::{BasisRef, LogEvent, LogPayload, NodeRow, RowEffect, UsageRow};
 use crate::hash::{edge_row_hash, node_row_hash};
 use crate::reader::{LogReader, LogRecord, LogStream, ReaderError};
 use crate::{KeyId, LogOffset};
@@ -33,6 +33,9 @@ pub enum RowKind {
     Usage,
     Feedback,
     Tier,
+    /// The text and basis of an entity page. `row_id` is the id of its node,
+    /// whose own row stays under the entity's key group with no text.
+    PageText,
 }
 
 /// How the rows of a sealed record go back together into a plain payload.
@@ -70,6 +73,12 @@ pub struct SealedRecord {
     pub rows: Vec<SealedRow>,
 }
 
+impl SealedRecord {
+    pub(crate) fn has_page_text(&self) -> bool {
+        self.rows.iter().any(|row| row.kind == RowKind::PageText)
+    }
+}
+
 /// What a sealed row decrypts to.
 #[derive(Serialize, Deserialize)]
 enum RowBody {
@@ -77,6 +86,17 @@ enum RowBody {
     Usage(UsageRow),
     /// A payload that is one row by itself.
     Whole(LogPayload),
+    PageText(PageText),
+}
+
+/// What a page says and the events it says it from. It quotes other subjects,
+/// so it has a key of its own: deleting one of them destroys the text and
+/// leaves the entity, its edges and its versions readable.
+#[derive(Serialize, Deserialize)]
+struct PageText {
+    node_id: String,
+    content: String,
+    basis: Vec<BasisRef>,
 }
 
 /// Key ids the store read from `node_keys` inside its open transaction, for
@@ -98,6 +118,15 @@ pub enum SealError {
         event_id: String,
         source: postcard::Error,
     },
+}
+
+/// Why a page's text could not be moved to a key of its own.
+#[derive(Debug, thiserror::Error)]
+pub enum SplitError {
+    #[error(transparent)]
+    Seal(#[from] SealError),
+    #[error(transparent)]
+    Open(#[from] OpenError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -153,7 +182,7 @@ pub struct OpenedRecord {
 
 /// The header fields every row binds as associated data, with the shape, the
 /// row's place, and the row itself. The schema version is left out: a decoded
-/// event is stamped with the newest version, which a later build would change.
+/// event is stamped with the version it would be written as today.
 #[derive(Serialize)]
 struct Aad<'a> {
     event_id: &'a str,
@@ -211,6 +240,113 @@ struct PlainRow {
     body: RowBody,
 }
 
+/// A row about to be written: sealed from its content, or carried over as it is
+/// because its key group is gone and nothing can open it.
+enum ReadableRow {
+    Open(Box<PlainRow>),
+    Shredded(SealedRow),
+}
+
+impl ReadableRow {
+    fn open(row: PlainRow) -> Self {
+        Self::Open(Box::new(row))
+    }
+
+    fn opened(&self) -> Option<&PlainRow> {
+        match self {
+            Self::Open(row) => Some(row),
+            Self::Shredded(_) => None,
+        }
+    }
+
+    fn opened_mut(&mut self) -> Option<&mut PlainRow> {
+        match self {
+            Self::Open(row) => Some(row),
+            Self::Shredded(_) => None,
+        }
+    }
+}
+
+/// Seals `rows` under their key groups, bound to the header of `event`.
+fn seal_rows(
+    event: &LogEvent,
+    shape: &SealedShape,
+    rows: Vec<ReadableRow>,
+    keys: &mut Keys<'_>,
+) -> Result<Vec<SealedRow>, SealError> {
+    let row_count = rows.len();
+    let mut sealed = Vec::with_capacity(row_count);
+    for (index, row) in rows.into_iter().enumerate() {
+        let row = match row {
+            ReadableRow::Open(row) => row,
+            ReadableRow::Shredded(row) => {
+                sealed.push(row);
+                continue;
+            }
+        };
+        let bytes = postcard::to_stdvec(&row.body).map_err(|source| SealError::Encode {
+            event_id: event.event_id.clone(),
+            source,
+        })?;
+        let aad = aad_bytes(
+            event,
+            shape,
+            row_count,
+            index,
+            AadRow {
+                row_id: &row.row_id,
+                kind: row.kind,
+                key_id: &row.key_id,
+            },
+        );
+        let sealed_bytes = aead_seal(&keys.material(&row.key_id)?.data, &aad, &bytes)?;
+        sealed.push(SealedRow {
+            row_id: row.row_id,
+            kind: row.kind,
+            key_id: row.key_id,
+            nonce: sealed_bytes.nonce,
+            body: sealed_bytes.body,
+        });
+    }
+    Ok(sealed)
+}
+
+/// Whether `node` is an entity page with text, which quotes the memories of
+/// other subjects.
+pub fn is_written_page(node: &NodeRow) -> bool {
+    node.derivation.as_deref() == Some(INFERRED) && !node.content.is_empty()
+}
+
+/// The derivation a node row carries when its text was composed from others.
+const INFERRED: &str = "inferred";
+
+/// Moves the text and basis of each page in `rows` into a row of its own.
+fn take_page_texts<'r>(
+    rows: impl Iterator<Item = &'r mut PlainRow>,
+    keys: &mut Keys<'_>,
+) -> Result<Vec<PlainRow>, SealError> {
+    let mut texts = Vec::new();
+    for row in rows {
+        let RowBody::Effect(RowEffect::Node(node)) = &mut row.body else {
+            continue;
+        };
+        if !is_written_page(node) {
+            continue;
+        }
+        texts.push(PlainRow {
+            row_id: node.id.clone(),
+            kind: RowKind::PageText,
+            key_id: keys.fresh()?,
+            body: RowBody::PageText(PageText {
+                node_id: node.id.clone(),
+                content: std::mem::take(&mut node.content),
+                basis: std::mem::take(&mut node.basis),
+            }),
+        });
+    }
+    Ok(texts)
+}
+
 /// Seals events with the keys of a registry.
 #[derive(Clone)]
 pub struct Sealer {
@@ -230,42 +366,60 @@ impl Sealer {
             return Ok(plain_header(event));
         };
         let mut sealed = LogEvent {
-            content_hash: header_hash(&rows, &mut keys)?,
+            content_hash: header_hash(&rows.iter().collect::<Vec<_>>(), &mut keys)?,
             encryption_key_id: rows.first().map(|row| row.key_id.clone()),
             ..event.clone()
         };
-        let row_count = rows.len();
-        let mut sealed_rows = Vec::with_capacity(row_count);
-        for (index, row) in rows.into_iter().enumerate() {
-            let bytes = postcard::to_stdvec(&row.body).map_err(|source| SealError::Encode {
-                event_id: event.event_id.clone(),
-                source,
-            })?;
-            let aad = aad_bytes(
-                &sealed,
-                &shape,
-                row_count,
-                index,
-                AadRow {
-                    row_id: &row.row_id,
-                    kind: row.kind,
-                    key_id: &row.key_id,
-                },
-            );
-            let sealed_bytes = aead_seal(&keys.material(&row.key_id)?.data, &aad, &bytes)?;
-            sealed_rows.push(SealedRow {
-                row_id: row.row_id,
-                kind: row.kind,
-                key_id: row.key_id,
-                nonce: sealed_bytes.nonce,
-                body: sealed_bytes.body,
-            });
-        }
+        let rows = rows.into_iter().map(ReadableRow::open).collect();
+        let sealed_rows = seal_rows(&sealed, &shape, rows, &mut keys)?;
         sealed.payload = LogPayload::Sealed(SealedRecord {
             shape,
             rows: sealed_rows,
         });
+        sealed.schema_version = sealed.payload.schema_version();
         Ok(sealed)
+    }
+
+    /// Seals a sealed `event` again with the text of each page it holds under a
+    /// key of its own, for a record written before pages had one. Every other
+    /// row keeps its key group. `None` when no page text is left to move.
+    pub fn split_page_text(&self, event: &LogEvent) -> Result<Option<LogEvent>, SplitError> {
+        let LogPayload::Sealed(record) = &event.payload else {
+            return Ok(None);
+        };
+        let mut keys = Keys::new(&self.registry);
+        let mut readable = Vec::new();
+        for (index, row) in record.rows.iter().enumerate() {
+            readable.push(match open_row(&self.registry, event, record, index)? {
+                Some(body) => ReadableRow::open(PlainRow {
+                    row_id: row.row_id.clone(),
+                    kind: row.kind,
+                    key_id: row.key_id.clone(),
+                    body,
+                }),
+                None => ReadableRow::Shredded(row.clone()),
+            });
+        }
+        let texts = take_page_texts(
+            readable.iter_mut().filter_map(ReadableRow::opened_mut),
+            &mut keys,
+        )?;
+        if texts.is_empty() {
+            return Ok(None);
+        }
+        // The old header hash covers the text that moves.
+        let open: Vec<&PlainRow> = readable.iter().filter_map(ReadableRow::opened).collect();
+        let mut sealed = LogEvent {
+            content_hash: header_hash(&open, &mut keys)?,
+            ..event.clone()
+        };
+        readable.extend(texts.into_iter().map(ReadableRow::open));
+        sealed.payload = LogPayload::Sealed(SealedRecord {
+            shape: record.shape.clone(),
+            rows: seal_rows(&sealed, &record.shape, readable, &mut keys)?,
+        });
+        sealed.schema_version = sealed.payload.schema_version();
+        Ok(Some(sealed))
     }
 
     /// Seals `event` and passes the result to `append` while holding the
@@ -321,7 +475,7 @@ fn plain_header(event: &LogEvent) -> LogEvent {
 
 /// The HMAC, under the dedup key of the first hashable row's group, of that
 /// row's plain content hash. All zero when no row is hashable.
-fn header_hash(rows: &[PlainRow], keys: &mut Keys<'_>) -> Result<[u8; 32], SealError> {
+fn header_hash(rows: &[&PlainRow], keys: &mut Keys<'_>) -> Result<[u8; 32], SealError> {
     let hashable = rows.iter().find_map(|row| match &row.body {
         RowBody::Effect(RowEffect::Node(node)) => Some((&row.key_id, node_row_hash(node))),
         RowBody::Effect(RowEffect::Edge(edge)) => Some((&row.key_id, edge_row_hash(edge))),
@@ -433,7 +587,8 @@ fn whole_row(kind: RowKind, row_id: String, key_id: KeyId, payload: &LogPayload)
 }
 
 /// Nodes go under their subject's group, or the event's key when they have
-/// none. An edge goes under its source's group, wherever that node is.
+/// none, and the text of a page under a key of its own. An edge goes under its
+/// source's group, wherever that node is.
 fn effect_rows(
     effects: &[RowEffect],
     hints: &KeyHints,
@@ -475,6 +630,8 @@ fn effect_rows(
             body: RowBody::Effect(effect.clone()),
         });
     }
+    let texts = take_page_texts(rows.iter_mut(), keys)?;
+    rows.extend(texts);
     Ok(rows)
 }
 
@@ -592,6 +749,50 @@ pub fn named_lineages(payload: &LogPayload) -> HashSet<String> {
     }
 }
 
+/// Opens one row of `record`, `None` when its key group is destroyed or being
+/// destroyed.
+fn open_row(
+    registry: &KeyRegistry,
+    event: &LogEvent,
+    record: &SealedRecord,
+    index: usize,
+) -> Result<Option<RowBody>, OpenError> {
+    let row = &record.rows[index];
+    let material = match registry.open_key(&row.key_id)? {
+        KeyLookup::Active(material) => material,
+        KeyLookup::Destroying | KeyLookup::Destroyed => return Ok(None),
+        KeyLookup::Missing => {
+            return Err(OpenError::KeyMissing {
+                key_id: row.key_id.clone(),
+            })
+        }
+    };
+    let aad = aad_bytes(
+        event,
+        &record.shape,
+        record.rows.len(),
+        index,
+        AadRow {
+            row_id: &row.row_id,
+            kind: row.kind,
+            key_id: &row.key_id,
+        },
+    );
+    let bytes =
+        aead_open(&material.data, &aad, &row.nonce, &row.body).map_err(|error| match error {
+            CryptoError::Tampered => OpenError::Authentication {
+                event_id: event.event_id.clone(),
+            },
+            other => OpenError::Crypto(other),
+        })?;
+    postcard::from_bytes(&bytes)
+        .map(Some)
+        .map_err(|source| OpenError::Decode {
+            event_id: event.event_id.clone(),
+            source,
+        })
+}
+
 /// Opens the sealed rows of `event` whose key groups are alive. A key the
 /// registry has never heard of is an error, never a shredded row.
 pub fn open_record(registry: &KeyRegistry, event: &LogEvent) -> Result<OpenedRecord, OpenError> {
@@ -604,51 +805,18 @@ pub fn open_record(registry: &KeyRegistry, event: &LogEvent) -> Result<OpenedRec
     let mut shredded: Vec<KeyId> = Vec::new();
     let mut bodies = Vec::with_capacity(record.rows.len());
     for (index, row) in record.rows.iter().enumerate() {
-        let material = match registry.open_key(&row.key_id)? {
-            KeyLookup::Active(material) => material,
-            KeyLookup::Destroying | KeyLookup::Destroyed => {
-                if !shredded.contains(&row.key_id) {
-                    shredded.push(row.key_id.clone());
-                }
-                continue;
-            }
-            KeyLookup::Missing => {
-                return Err(OpenError::KeyMissing {
-                    key_id: row.key_id.clone(),
-                })
-            }
-        };
-        let aad = aad_bytes(
-            event,
-            &record.shape,
-            record.rows.len(),
-            index,
-            AadRow {
-                row_id: &row.row_id,
-                kind: row.kind,
-                key_id: &row.key_id,
-            },
-        );
-        let bytes =
-            aead_open(&material.data, &aad, &row.nonce, &row.body).map_err(
-                |error| match error {
-                    CryptoError::Tampered => OpenError::Authentication {
-                        event_id: event.event_id.clone(),
-                    },
-                    other => OpenError::Crypto(other),
-                },
-            )?;
-        let body: RowBody = postcard::from_bytes(&bytes).map_err(|source| OpenError::Decode {
-            event_id: event.event_id.clone(),
-            source,
-        })?;
-        bodies.push(body);
+        match open_row(registry, event, record, index)? {
+            Some(body) => bodies.push(body),
+            None if shredded.contains(&row.key_id) => {}
+            None => shredded.push(row.key_id.clone()),
+        }
     }
     let payload = assemble(&record.shape, bodies).ok_or_else(|| OpenError::Shape {
         event_id: event.event_id.clone(),
     })?;
     Ok(OpenedRecord {
         event: LogEvent {
+            schema_version: payload.schema_version(),
             payload,
             ..event.clone()
         },
@@ -656,10 +824,35 @@ pub fn open_record(registry: &KeyRegistry, event: &LogEvent) -> Result<OpenedRec
     })
 }
 
+/// Gives each page its text back. A page whose text was shredded stays an
+/// entity with no text, and a text whose node was shredded is dropped.
+fn with_page_texts(bodies: Vec<RowBody>) -> Vec<RowBody> {
+    let mut texts = HashMap::new();
+    let mut rows = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        match body {
+            RowBody::PageText(text) => {
+                texts.insert(text.node_id.clone(), text);
+            }
+            other => rows.push(other),
+        }
+    }
+    for row in &mut rows {
+        if let RowBody::Effect(RowEffect::Node(node)) = row {
+            if let Some(text) = texts.remove(&node.id) {
+                node.content = text.content;
+                node.basis = text.basis;
+            }
+        }
+    }
+    rows
+}
+
 /// Puts the opened rows back into the payload they came from. A shape with no
 /// rows left becomes an empty batch, which a replay passes without projecting.
 fn assemble(shape: &SealedShape, bodies: Vec<RowBody>) -> Option<LogPayload> {
     let empty = || LogPayload::EpisodeBatch(Vec::new());
+    let bodies = with_page_texts(bodies);
     match shape {
         SealedShape::Usage { day } => {
             let entries = bodies
@@ -753,4 +946,4 @@ impl<R: LogReader> LogReader for OpeningReader<R> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

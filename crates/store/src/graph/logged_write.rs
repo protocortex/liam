@@ -437,7 +437,7 @@ pub(super) fn follow_up(event: &LogEvent, payload: LogPayload) -> LogEvent {
         observed_at: event.observed_at,
         ingested_at: event.ingested_at,
         encryption_key_id: event.encryption_key_id.clone(),
-        schema_version: event.schema_version,
+        schema_version: payload.schema_version(),
         payload,
     }
 }

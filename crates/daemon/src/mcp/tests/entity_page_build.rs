@@ -382,16 +382,15 @@ async fn building_honors_the_deadline_it_is_given_not_a_fresh_one() {
 async fn an_entity_that_vanished_is_reported_by_its_id() {
     // Arrange
     let server = plain_server().await;
-    let store = server.store().await.unwrap();
 
     // Act
     let outcome = server
-        .resynthesize_entity_as(&store, NodeId::from_raw("missing"), soon(), None)
+        .resynthesize_entity(NodeId::from_raw("missing"), soon())
         .await;
 
     // Assert
     let error = outcome.unwrap_err();
-    assert!(error.starts_with("missing: entity vanished"), "{error}");
+    assert!(error.starts_with("missing: the entity vanished"), "{error}");
 }
 
 #[tokio::test]

@@ -12,16 +12,25 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
+- `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters.
+- The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+
+### Fixed
+
+- `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
+- A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
+- `liamd` logs the id of an entity when it rebuilds its page, not the name.
+- `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
+- `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
+- `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
+- `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
 - An episode is deleted only once it was also written longer ago than the retention time. A backdated episode now gets the full time.
 - The `remember` schema says that an `episode` expires.
 - The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
 - `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
 - An unreachable archived partition error names the path that was looked at.
 - A key registry that has lost its secret while the log holds sealed records is refused, with no new secret made. Restore it from your `liam key export` copy.
-
-### Fixed
-
 - A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.
 - An all-zero key registry, or a final record zeroed partway, is treated as a torn write when no key can be lost by it.
 - `liamd encrypt-log` ignores a Parquet file that does not decode when the partition's WAL was read, and otherwise names the partition and file.
