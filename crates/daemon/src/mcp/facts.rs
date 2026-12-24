@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use super::reply::ToolReply;
 use super::MemoryServer;
-use crate::render::fmt_millis;
+use crate::render::{fmt_millis, one_line};
 
 /// Rows returned when the caller gives no `limit`.
 pub(super) const DEFAULT_FACTS_LIMIT: usize = 20;
@@ -279,11 +279,6 @@ fn recorded_bound(at: Millis) -> String {
     } else {
         at.0.to_string()
     }
-}
-
-/// Stored text can hold line breaks that would pass for the next field.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

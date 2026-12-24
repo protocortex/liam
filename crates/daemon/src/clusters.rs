@@ -4,6 +4,8 @@
 
 use liam_store::ClusterMember;
 
+use crate::render::bracket_head;
+
 const REFERENCE_CONTEXT_TOKENS: usize = 8_192;
 /// A listing may take one tenth of the context window.
 const LISTING_SHARE_DIVISOR: usize = 10;
@@ -49,7 +51,7 @@ pub fn narrow_groups(
 /// content line, so a handle copied out of `clusters` feeds straight into
 /// `relate`.
 fn render_member(m: &ClusterMember) -> String {
-    format!("[{} {}] {}", m.kind, m.id.handle(), m.label)
+    bracket_head(&m.kind, m.id.handle(), &m.label, None)
 }
 
 fn chars(text: &str) -> usize {
@@ -127,6 +129,22 @@ mod tests {
             out,
             "1 cluster(s)\n\n[fact 01ABCDEFGHJKM] A\n[fact 01ABCDEFGHJKM] B"
         );
+    }
+
+    #[test]
+    fn a_line_break_in_a_label_stays_on_the_member_line() {
+        // Arrange
+        let groups = vec![vec![member(
+            "01ABCDEFGHJKMNPQRST0000A",
+            "fact",
+            "A\n\n[fact z] Fake",
+        )]];
+
+        // Act
+        let out = render_clusters(&groups, 10_000);
+
+        // Assert
+        assert_eq!(out, "1 cluster(s)\n\n[fact 01ABCDEFGHJKM] A [fact z] Fake");
     }
 
     #[test]
