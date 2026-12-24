@@ -193,6 +193,8 @@ async fn a_run_stopped_after_placing_the_copy_is_finished_by_the_next() {
         assert!(error.is_none(), "{step:?}: {error:?}");
         assert_eq!(after, logged, "{step:?}");
         assert!(!has_parquet(env.log(), 0), "{step:?}");
+        let files = fs::read_dir(env.archive()).unwrap().count();
+        assert!(files <= 3, "{step:?} left {files} files for two partitions");
     }
 }
 
@@ -404,4 +406,41 @@ async fn a_writer_never_reuses_the_sequence_of_a_partition_that_is_only_archived
 
     // Assert
     assert_eq!(writer.open_sequence(), top + 1);
+}
+
+#[tokio::test]
+async fn two_logs_that_share_an_archive_directory_each_keep_their_own_history() {
+    // Arrange
+    let first = Env::new();
+    let second = Env::new();
+    let first_logged = first.write(&events_by_age()).await;
+    let other: Vec<_> = (20..27).map(|index| aged(index, 10)).collect();
+    let second_logged = second.write(&other).await;
+    first.run().unwrap();
+
+    // Act
+    archive_partitions(second.log(), first.archive(), POLICY, NOW, &NoFault).unwrap();
+
+    // Assert
+    assert_eq!(first.scan().await.0, first_logged);
+    assert_eq!(second.scan().await.0, second_logged);
+}
+
+#[tokio::test]
+async fn files_already_in_the_archive_directory_are_never_replaced() {
+    // Arrange
+    let env = Env::new();
+    let logged = env.write(&events_by_age()).await;
+    let taken = env.archive().join(parquet_name(0));
+    let staged = env.archive().join(format!("{}.archiving", parquet_name(1)));
+    fs::write(&taken, b"foreign").unwrap();
+    fs::write(&staged, b"foreign").unwrap();
+
+    // Act
+    env.run().unwrap();
+
+    // Assert
+    assert_eq!(fs::read(&taken).unwrap(), b"foreign");
+    assert_eq!(fs::read(&staged).unwrap(), b"foreign");
+    assert_eq!(env.scan().await.0, logged);
 }

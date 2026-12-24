@@ -27,6 +27,7 @@ use super::hooks::{ConsolidationHookSet, ExtractCtx, SummaryCtx, TierCtx};
 use super::manifest::{manifest_path_for, ResumeRefused, RunManifest, RunOutcome};
 use super::probe_set::{pick_probes, probe_set_path_for, ProbeSet};
 use super::probes::{compare, run_probes, Probe, ProbeError, ProbeReport};
+use super::run_dirs::{self, Owner, RunDirs};
 use super::shared_store::SharedStore;
 use super::tier_history::{self, history_path_for, TierHistory};
 use crate::embedder_fingerprint::EmbedderFingerprint;
@@ -447,7 +448,9 @@ impl Consolidator {
         manifest: &mut RunManifest,
     ) -> anyhow::Result<()> {
         let dir = self.snapshot_dir_for(manifest);
-        remove_dir_if_present(&dir);
+        remove_run_dir(&dir);
+        run_dirs::claim(&dir, &self.database_path)
+            .with_context(|| format!("could not create the snapshot folder {}", dir.display()))?;
         let snapshot = store
             .snapshot(&dir)
             .await
@@ -622,17 +625,23 @@ impl Consolidator {
     /// failure only leaves files behind, so it is logged and not raised.
     fn discard_leftovers(&self, manifest: &RunManifest) {
         remove_if_present(&self.probe_set_path());
-        remove_dir_if_present(&self.snapshot_dir_for(manifest));
+        remove_run_dir(&self.snapshot_dir_for(manifest));
     }
 
-    /// Removes the snapshot directories of runs that no manifest can resume.
-    /// Called when a fresh run starts, so no unfinished run owns any of them.
+    /// Removes the snapshots of this database's runs that no manifest can
+    /// resume. Called when a fresh run starts, so no unfinished run owns any of
+    /// them. Everything else in the snapshot directory stays.
     fn sweep_dead_snapshots(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.settings.snapshot_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            remove_dir_if_present(&entry.path());
+        let last_run = RunManifest::load(&self.manifest_path())
+            .ok()
+            .flatten()
+            .map(|last| last.run_id);
+        let dirs = RunDirs::new(&self.settings.snapshot_dir, &self.database_path, last_run);
+        match dirs.owned_by(Owner::ThisDatabase) {
+            Ok(dead) => dead.iter().for_each(|dir| remove_run_dir(dir)),
+            Err(error) => {
+                tracing::warn!(path = %self.settings.snapshot_dir.display(), %error, "consolidation: could not look for leftover snapshots");
+            }
         }
     }
 
@@ -660,13 +669,9 @@ fn remove_if_present(path: &Path) {
     }
 }
 
-fn remove_dir_if_present(path: &Path) {
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(path = %path.display(), %error, "consolidation: could not remove a leftover directory")
-        }
+fn remove_run_dir(path: &Path) {
+    if let Err(error) = run_dirs::remove(path) {
+        tracing::warn!(path = %path.display(), %error, "consolidation: could not remove a leftover snapshot")
     }
 }
 
