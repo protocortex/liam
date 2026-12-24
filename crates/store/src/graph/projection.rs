@@ -13,6 +13,7 @@ use super::backfill::BACKFILL_SOURCE;
 use super::fact_projection::{apply_fact_step, fact_steps, FactStep};
 use super::lineage::{purge_in_tx, PurgeInput, GRAPH_STORE};
 use super::logged_plan::{Table, USAGE_SOURCE};
+use super::rebuild::stored_edge;
 use super::summaries::{apply_artifact, close_if_open, store_embedding};
 use super::tiers::{
     apply_feedback_in, apply_tier_in, apply_usage_in, assign_lineage, insert_quant, replace_quant,
@@ -51,6 +52,14 @@ pub(super) enum Step {
     /// A `GuardedEdge` that a replay moved to another node, which is left out
     /// where the guard refuses it.
     MovedEdge(EdgeRow),
+    /// Closes the live `mentions` edges of `from` at `at` and opens each one
+    /// again from `to`. It runs after every edge of its payload, so a link the
+    /// payload already gives `to` is not written twice.
+    MoveMentions {
+        from: String,
+        to: String,
+        at: i64,
+    },
     /// Deletes a row and what depends on it. Removing a row that is already
     /// gone changes nothing, so a replay can run it again.
     Remove(TombstoneTarget),
@@ -109,6 +118,10 @@ pub(super) enum Step {
 /// The statements that project a logged payload. A `supersedes` edge closes its
 /// `dst` at the edge's `tx_from`, so a payload never carries the close itself.
 pub(super) fn steps_for(payload: &LogPayload) -> Vec<Step> {
+    with_mention_moves(payload_steps(payload))
+}
+
+fn payload_steps(payload: &LogPayload) -> Vec<Step> {
     match payload {
         LogPayload::NodeWrite(row) => with_lineage(node_steps(row)),
         LogPayload::EdgeWrite(row) => edge_steps(row),
@@ -239,6 +252,45 @@ fn with_lineage(mut steps: Vec<Step>) -> Vec<Step> {
     steps
 }
 
+/// The attributes of a `supersedes` edge that takes the old node's mentions to
+/// the new one. A record written before it has none, and replays without a move.
+pub(super) const MOVES_MENTIONS_ATTRIBUTES: &str = r#"{"moves_mentions":true}"#;
+
+pub(super) fn moves_mentions(edge: &EdgeRow) -> bool {
+    edge.edge_type == relation::SUPERSEDES && edge.attributes == MOVES_MENTIONS_ATTRIBUTES
+}
+
+/// `edge` as it continues from `src`. The id comes from the logged one, so every
+/// replay writes the same row, and does not grow with later moves. The start is
+/// never before the edge's own, for a clock that stepped back.
+pub(super) fn moved_mention(edge: &EdgeRow, src: &str, at: i64) -> EdgeRow {
+    let base = edge.id.split('@').next().unwrap_or_default();
+    EdgeRow {
+        id: format!("{base}@{src}"),
+        src: src.to_string(),
+        tx_from: at.max(edge.tx_from),
+        tx_to: FOREVER.0,
+        ..edge.clone()
+    }
+}
+
+/// `steps` followed by the move of each `supersedes` edge that asks for one.
+fn with_mention_moves(mut steps: Vec<Step>) -> Vec<Step> {
+    let moves: Vec<Step> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Edge(row) if moves_mentions(row) => Some(Step::MoveMentions {
+                from: row.dst.clone(),
+                to: row.src.clone(),
+                at: row.tx_from,
+            }),
+            _ => None,
+        })
+        .collect();
+    steps.extend(moves);
+    steps
+}
+
 /// A node row and the basis events it lists, which a replay restores with it.
 fn node_steps(row: &NodeRow) -> Vec<Step> {
     let basis = row.basis.iter().map(|event| Step::NodeEvent {
@@ -357,6 +409,7 @@ pub(super) async fn apply_steps(
             }
             Step::GuardedEdge(row) => insert_guarded_edge(tx, row).await?,
             Step::MovedEdge(row) => insert_moved_edge(tx, row).await?,
+            Step::MoveMentions { from, to, at } => move_mentions(tx, from, to, *at).await?,
             Step::Remove(target) => remove_row(tx, target, vector_delete).await?,
             Step::Lineage { node_id } => assign_lineage(tx, node_id).await?,
             Step::Quant { node_id, quantized } => insert_quant(tx, node_id, quantized).await?,
@@ -377,6 +430,32 @@ pub(super) async fn apply_steps(
                 embedding,
                 dims,
             } => store_embedding(tx, id, *dims, embedding).await?,
+        }
+    }
+    Ok(())
+}
+
+/// A mention of a node that is itself closed still moves, so that the repair of
+/// that node's supersession can find it under `to`.
+async fn move_mentions(tx: &mut dyn BackendTx, from: &str, to: &str, at: i64) -> Result<()> {
+    let rows = tx
+        .query(
+            "SELECT id, src, dst, type, attributes, tx_from, tx_to FROM edges
+             WHERE src = ?1 AND type = ?2 AND tx_to = ?3 ORDER BY id",
+            &[from.into(), relation::MENTIONS.into(), FOREVER.into()],
+        )
+        .await?;
+    for row in &rows {
+        let moved = moved_mention(&stored_edge(row)?, to, at);
+        let [_, _, twin_live] = edge_guards(tx, to, &moved.dst, &moved.edge_type).await?;
+        tx.execute(
+            "UPDATE edges SET tx_to = ?1 WHERE id = ?2",
+            &[moved.tx_from.into(), row.get_string(0)?.into()],
+        )
+        .await?;
+        if !twin_live {
+            tx.execute(EDGE_ROW_INSERT_SQL, &edge_row_params(&moved))
+                .await?;
         }
     }
     Ok(())
