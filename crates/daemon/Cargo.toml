@@ -36,7 +36,7 @@ async-trait = "0.1"
 # The extraction hook reads the event log as a stream of records.
 futures-util = { version = "0.3", default-features = false }
 # Run ids and seeds for consolidation runs; the store mints its ids with it too.
-ulid = "2"
+ulid = "3"
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 toml = "1"
@@ -49,10 +49,10 @@ sha2 = { version = "0.11.0", default-features = false }
 # Fetches releases for `liam upgrade`. Same version and the same rustls stack
 # hf-hub links in the `onnx` build, so that build has no second TLS library;
 # gzip is not needed.
-ureq = { version = "=3.3.0", default-features = false, features = ["rustls"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 # The run's seeded generator. ChaCha8 is portable across platforms and
 # releases, so a seed reproduces the same stream anywhere.
-rand_chacha = "0.9"
+rand_chacha = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -89,7 +89,7 @@ libc = "0.2"
 
 # Reads free system RAM and the daemon's own memory for the metrics.
 # MIT/Apache-2.0, actively maintained.
-sysinfo = "0.37"
+sysinfo = "0.40"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # launchd socket activation. macOS-only BY TARGET, not by cargo feature:

@@ -270,7 +270,7 @@ impl DeleteService {
 
     /// Saves a job for `target` and returns its id. Nothing runs yet.
     pub fn request(&self, target: DeleteTarget) -> Result<String, DeleteError> {
-        let id = ulid::Ulid::gen().to_string();
+        let id = ulid::Ulid::generate().to_string();
         let job = DeleteJob::new(
             id.clone(),
             target,

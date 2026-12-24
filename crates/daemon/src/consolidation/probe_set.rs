@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use liam_log::wal::{write_atomically, OsFileOps};
 use liam_store::{DefaultGraph, Millis, NodeId};
-use rand_chacha::rand_core::RngCore;
+use rand_chacha::rand_core::Rng;
 use serde::{Deserialize, Serialize};
 
 use super::probes::{Probe, ProbeReport};
@@ -54,7 +54,7 @@ pub fn probe_set_path_for(database_path: &Path) -> PathBuf {
 /// Fails when the store cannot list or read its nodes.
 pub async fn pick_probes(
     store: &DefaultGraph,
-    rng: &mut impl RngCore,
+    rng: &mut impl Rng,
     as_of: Millis,
     count: usize,
 ) -> liam_store::Result<Vec<Probe>> {
@@ -360,7 +360,7 @@ mod tests {
     /// and every node loaded, kept as the reference the new pick must match.
     async fn reference_pick(
         store: &DefaultGraph,
-        rng: &mut impl RngCore,
+        rng: &mut impl Rng,
         as_of: Millis,
         count: usize,
     ) -> Vec<Probe> {

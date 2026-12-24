@@ -13,10 +13,12 @@ pub struct SystemRam;
 
 impl FreeRam for SystemRam {
     fn free_mb(&self) -> u64 {
-        let system = System::new_with_specifics(
+        // sysinfo 0.40 can fail to read memory; report no free RAM then, so
+        // callers stay on the cautious side.
+        System::new_with_specifics(
             RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
-        );
-        system.available_memory() / BYTES_PER_MB
+        )
+        .map_or(0, |system| system.available_memory() / BYTES_PER_MB)
     }
 }
 
@@ -38,6 +40,7 @@ mod tests {
         let installed_mb = System::new_with_specifics(
             RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
         )
+        .expect("the platform reports memory")
         .total_memory()
             / BYTES_PER_MB;
 
