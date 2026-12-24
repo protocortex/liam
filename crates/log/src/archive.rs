@@ -12,14 +12,15 @@
 //! The manifest is what lets the reader and the writer treat an archived
 //! partition as present: its sequence is not a gap, and not reusable.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::compactor::{archived_parquet_bytes, decode_parquet, parquet_name, CompactError};
-use crate::event::{EventError, LogPayload};
+use crate::event::{EventError, LogEvent, LogPayload};
 use crate::wal::{
     numbered_files, segment_paths, sync_dir, sync_dir_for, write_atomically, OsFileOps, WalError,
     PARQUET_EXTENSION,
@@ -284,6 +285,7 @@ fn due_partitions(
 }
 
 /// Writes the compressed copy, places it, and checks it against the original.
+/// The archive directory may be shared, so no file already in it is replaced.
 fn archive_one(
     archive_dir: &Path,
     policy: ArchivePolicy,
@@ -292,16 +294,14 @@ fn archive_one(
     fault: &dyn ArchiveFault,
 ) -> Result<ArchivedPartition, ArchiveError> {
     let events = decode_parquet(File::open(original)?, sequence)?;
-    let placed = archive_dir.join(parquet_name(sequence));
-    let mut staged = placed.as_os_str().to_owned();
-    staged.push(TEMP_SUFFIX);
-    let staged = PathBuf::from(staged);
+    let name = parquet_name(sequence);
+    let staged = archive_dir.join(format!("{name}.{}{TEMP_SUFFIX}", Uuid::now_v7()));
     write_synced(
         &staged,
         &archived_parquet_bytes(sequence, &events, policy.zstd_level)?,
     )?;
     fault.reached(ArchiveStep::Written, sequence)?;
-    fs::rename(&staged, &placed)?;
+    let placed = place(&staged, &archive_dir.join(name), sequence, &events)?;
     sync_dir(archive_dir)?;
     fault.reached(ArchiveStep::Placed, sequence)?;
     let copy = decode_parquet(File::open(&placed)?, sequence).map_err(|error| {
@@ -322,6 +322,46 @@ fn archive_one(
         events: events.len() as u64,
         path: placed,
     })
+}
+
+/// Moves `staged` to `wanted`, or to a numbered name beside it when another
+/// file holds that one. A file that already holds these events is the copy an
+/// interrupted run placed, and is used as it is.
+fn place(
+    staged: &Path,
+    wanted: &Path,
+    sequence: u64,
+    events: &[LogEvent],
+) -> Result<PathBuf, ArchiveError> {
+    let mut placed = wanted.to_path_buf();
+    let mut number = 0_u32;
+    loop {
+        // Reserving the name first is what makes the rename unable to replace a
+        // file another log placed in the meantime.
+        match File::create_new(&placed) {
+            Ok(_) => {
+                fs::rename(staged, &placed)?;
+                return Ok(placed);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+        if holds(&placed, sequence, events) {
+            fs::remove_file(staged)?;
+            return Ok(placed);
+        }
+        number += 1;
+        placed = wanted.with_extension(format!("{number}.{PARQUET_EXTENSION}"));
+    }
+}
+
+/// Whether the file at `path` reads back as exactly `events`. One that cannot
+/// be read is someone else's, as far as anyone can tell.
+fn holds(path: &Path, sequence: u64, events: &[LogEvent]) -> bool {
+    File::open(path)
+        .ok()
+        .and_then(|file| decode_parquet(file, sequence).ok())
+        .is_some_and(|found| found == events)
 }
 
 /// A partition the manifest lists whose original is still in the log
@@ -368,11 +408,7 @@ fn remove_original(original: &Path) -> Result<(), ArchiveError> {
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
+    let mut file = File::create_new(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

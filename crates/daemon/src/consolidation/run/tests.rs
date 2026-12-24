@@ -30,6 +30,7 @@ pub(super) const COOLDOWN_RUNS: u32 = 3;
 pub(super) const TOPICS: usize = 6;
 pub(super) const DUPLICATE: &str = "topic0 detail again";
 const MANY_NODES: usize = 520;
+const DEAD_RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 const NEARLY_EXACT: f32 = 0.9999;
 const ABSENT_RUN_NODES: usize = 600;
 const DEDUP_TARGET: &str = "liam_daemon::consolidation::dedup";
@@ -851,9 +852,13 @@ async fn a_crash_after_the_snapshot_is_published_leaves_nothing_behind_once_resu
 async fn a_fresh_run_removes_the_snapshots_of_runs_that_can_no_longer_resume() {
     // Arrange
     let env = Env::new();
-    let dead = env.dir.path().join("snapshots").join("dead-run");
-    std::fs::create_dir_all(&dead).unwrap();
-    std::fs::write(dead.join("old.db"), b"left by a run nothing can resume").unwrap();
+    let dead = env.dir.path().join("snapshots").join(DEAD_RUN);
+    run_dirs::claim(&dead, &env.database_path()).unwrap();
+    std::fs::write(
+        dead.join(format!("{DEAD_RUN}.db")),
+        b"nothing can resume it",
+    )
+    .unwrap();
     let shared = env.seeded().await;
 
     // Act
@@ -1221,9 +1226,9 @@ fn a_leftover_that_cannot_be_removed_is_left_in_place_and_does_not_stop_the_run(
 
     // Act
     remove_if_present(&a_directory_named_as_a_file);
-    remove_dir_if_present(&below_a_file);
+    remove_run_dir(&below_a_file);
     remove_if_present(&missing);
-    remove_dir_if_present(&missing);
+    remove_run_dir(&missing);
 
     // Assert
     assert!(a_directory_named_as_a_file.is_dir());
@@ -1404,4 +1409,45 @@ async fn a_snapshot_that_cannot_be_used_leaves_every_sweep_of_the_run_in_view() 
         // Assert
         assert_eq!(swept, HashSet::from([fixture.q, fixture.r]), "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_new_run_leaves_the_folders_it_did_not_create_in_the_snapshot_directory() {
+    // Arrange
+    let env = Env::new();
+    let foreign = env.dir.path().join("snapshots").join("photos");
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join("cat.jpg"), b"mine").unwrap();
+    let shared = env.seeded().await;
+
+    // Act
+    env.consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(std::fs::read(foreign.join("cat.jpg")).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn a_new_run_leaves_the_run_folder_of_another_database() {
+    // Arrange
+    let env = Env::new();
+    let other = env.dir.path().join("other.db");
+    std::fs::write(&other, b"live").unwrap();
+    let theirs = env.dir.path().join("snapshots").join(DEAD_RUN);
+    run_dirs::claim(&theirs, &other).unwrap();
+    let snapshot = theirs.join(format!("{DEAD_RUN}.db"));
+    std::fs::write(&snapshot, b"theirs").unwrap();
+    let shared = env.seeded().await;
+
+    // Act
+    env.consolidator(maintenance(), honest())
+        .consolidate(&shared)
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(std::fs::read(&snapshot).unwrap(), b"theirs");
 }

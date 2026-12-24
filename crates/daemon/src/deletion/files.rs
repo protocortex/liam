@@ -17,7 +17,8 @@ use liam_store::{
 };
 
 use liam_daemon::config::{expand_tilde, DEFAULT_DATABASE_PATH};
-use liam_daemon::consolidation::manifest::RunManifest;
+use liam_daemon::consolidation::manifest::{manifest_path_for, RunManifest};
+use liam_daemon::consolidation::run_dirs::{self, same_file, Owner, RunDirs};
 use liam_daemon::consolidation::tier_history::{self, TierHistory};
 
 use super::job::{job_file_path_for, JobStore};
@@ -232,11 +233,6 @@ impl UpgradeCopies {
     }
 }
 
-/// Whether both paths lead to one file, however each is spelled.
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
-}
-
 fn kept_copy_notice(copy: &Path) -> String {
     format!(
         "{} may hold a copy of the deleted data and was kept, because it is not known which \
@@ -247,26 +243,28 @@ fn kept_copy_notice(copy: &Path) -> String {
 
 /// Snapshots of the database: the consolidation runs' and the ones an upgrade
 /// kept. Every one predates a delete, which runs with the daemon stopped, so a
-/// delete zeroes and unlinks them all.
+/// delete zeroes and unlinks all that are known to be this database's.
 pub struct SnapshotLineage {
     dir: PathBuf,
+    database: PathBuf,
     /// `None` to leave out the copies upgrades made.
     upgrades: Option<UpgradeCopies>,
 }
 
 impl SnapshotLineage {
-    pub fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf, database: &Path) -> Self {
         Self {
             dir,
+            database: database.to_path_buf(),
             upgrades: None,
         }
     }
 
     /// Also covers the copies of `database` an upgrade left in `state_dir`.
-    pub fn with_upgrades_in(mut self, state_dir: &Path, database: &Path) -> Self {
+    pub fn with_upgrades_in(mut self, state_dir: &Path) -> Self {
         self.upgrades = Some(UpgradeCopies {
             state_dir: state_dir.to_path_buf(),
-            database: database.to_path_buf(),
+            database: self.database.clone(),
         });
         self
     }
@@ -278,12 +276,23 @@ impl SnapshotLineage {
             .map_err(|error| failed(SNAPSHOT_STORE, error))
     }
 
+    fn run_dirs(&self, owner: Owner) -> Result<Vec<PathBuf>> {
+        let manifest = RunManifest::load(&manifest_path_for(&self.database))
+            .map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        RunDirs::new(&self.dir, &self.database, manifest.map(|run| run.run_id))
+            .owned_by(owner)
+            .map_err(|error| failed(SNAPSHOT_STORE, error))
+    }
+
     fn files(&self) -> Result<Vec<PathBuf>> {
         let mut found = Vec::new();
-        let mut dirs = self.upgrade_dirs(CopySource::ThisDatabase)?;
-        dirs.push(self.dir.clone());
-        for dir in dirs {
+        for dir in self.upgrade_dirs(CopySource::ThisDatabase)? {
             collect_files(&dir, &mut found).map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        }
+        for dir in self.run_dirs(Owner::ThisDatabase)? {
+            let files =
+                run_dirs::snapshot_files(&dir).map_err(|error| failed(SNAPSHOT_STORE, error))?;
+            found.extend(files);
         }
         found.sort();
         found.dedup();
@@ -318,15 +327,16 @@ impl SnapshotLineage {
     /// Says in the log and in job `job_id`, which the command prints, which
     /// copies stay because nothing tells whose they are.
     fn report_kept_copies(&self, job_id: &str) -> Result<()> {
-        let kept = self.upgrade_dirs(CopySource::Unknown)?;
-        let (Some(upgrades), false) = (&self.upgrades, kept.is_empty()) else {
+        let mut kept = self.upgrade_dirs(CopySource::Unknown)?;
+        kept.extend(self.run_dirs(Owner::Unknown)?);
+        if kept.is_empty() {
             return Ok(());
-        };
+        }
         let notices: Vec<String> = kept.iter().map(|copy| kept_copy_notice(copy)).collect();
         for notice in &notices {
             tracing::warn!("{notice}");
         }
-        JobStore::new(job_file_path_for(&upgrades.database))
+        JobStore::new(job_file_path_for(&self.database))
             .add_notices(job_id, &notices)
             .map_err(|error| failed(SNAPSHOT_STORE, error))
     }
@@ -400,8 +410,13 @@ impl LineageStore for SnapshotLineage {
                 .iter()
                 .any(|copy| *file == copy.join(DATABASE_RECORD))
         });
+        // Listed first: an emptied folder of an earlier version no longer shows
+        // that it was a run's.
+        let runs = self.run_dirs(Owner::ThisDatabase)?;
         let mut removed = self.remove(&files);
-        remove_empty_dirs(&self.dir);
+        for run in &runs {
+            run_dirs::release(run).map_err(|error| failed(SNAPSHOT_STORE, error))?;
+        }
         for copy in &copies {
             remove_empty_dirs(copy);
         }
@@ -540,11 +555,25 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::deletion::job::DeleteJob;
+    use crate::deletion::target::DeleteTarget;
     use crate::deletion::test_support::sealed_subjects;
     use crate::extraction::cache::cache_path;
     use crate::extraction::cache::fixture::plant;
 
     const OWNER_ONLY: u32 = 0o600;
+    const RUN_1: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    const RUN_2: &str = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
+    const SNAPSHOT_DB: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV.db";
+    const SNAPSHOT_META: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV.json";
+
+    /// A run folder under `dir` as a run of `database` leaves it.
+    fn run_folder(dir: &Path, name: &str, database: &Path) -> PathBuf {
+        let run = dir.join(name);
+        run_dirs::claim(&run, database).unwrap();
+        fs::write(run.join(SNAPSHOT_DB), b"text").unwrap();
+        run
+    }
 
     fn target(events: &[&str], lineages: &[&str]) -> LineageTarget {
         LineageTarget {
@@ -609,19 +638,13 @@ mod tests {
     async fn a_snapshot_is_zeroed_and_unlinked_and_an_unreadable_one_is_reported() {
         // Arrange
         let dir = TempDir::new().unwrap();
-        let run = dir.path().join("run-1");
-        fs::create_dir_all(&run).unwrap();
-        fs::write(run.join("snapshot.db"), vec![7u8; 20_000]).unwrap();
-        fs::write(run.join("snapshot.json"), b"{}").unwrap();
-        let locked = dir.path().join("run-2");
-        fs::create_dir_all(&locked).unwrap();
-        fs::write(locked.join("snapshot.db"), b"secret").unwrap();
-        fs::set_permissions(
-            locked.join("snapshot.db"),
-            fs::Permissions::from_mode(0o000),
-        )
-        .unwrap();
-        let store = SnapshotLineage::new(dir.path().to_path_buf());
+        let database = dir.path().join("liam.db");
+        let run = run_folder(dir.path(), RUN_1, &database);
+        fs::write(run.join(SNAPSHOT_DB), vec![7u8; 20_000]).unwrap();
+        fs::write(run.join(SNAPSHOT_META), b"{}").unwrap();
+        let locked = run_folder(dir.path(), RUN_2, &database).join(SNAPSHOT_DB);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let store = SnapshotLineage::new(dir.path().to_path_buf(), &database);
 
         // Act
         let found = store.find(&target(&[], &[])).await.unwrap();
@@ -637,9 +660,75 @@ mod tests {
             vec![residual(
                 SNAPSHOT_STORE,
                 SNAPSHOT_UNREADABLE,
-                "run-2/snapshot.db"
+                format!("{RUN_2}/{SNAPSHOT_DB}")
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn the_run_folder_of_another_database_survives_a_delete() {
+        // Arrange
+        let dir = TempDir::new().unwrap();
+        let other = dir.path().join("other.db");
+        fs::write(&other, b"live").unwrap();
+        let run = run_folder(dir.path(), RUN_1, &other);
+        let store = SnapshotLineage::new(dir.path().to_path_buf(), &dir.path().join("liam.db"));
+
+        // Act
+        let report = store.purge(&target(&[], &[])).await.unwrap();
+
+        // Assert
+        assert_eq!(report.removed, 0);
+        assert_eq!(fs::read(run.join(SNAPSHOT_DB)).unwrap(), b"text");
+    }
+
+    #[tokio::test]
+    async fn a_file_added_to_a_run_folder_survives_a_delete() {
+        // Arrange
+        let dir = TempDir::new().unwrap();
+        let database = dir.path().join("liam.db");
+        let run = run_folder(dir.path(), RUN_1, &database);
+        fs::write(run.join("notes.txt"), b"mine").unwrap();
+        let store = SnapshotLineage::new(dir.path().to_path_buf(), &database);
+
+        // Act
+        let report = store.purge(&target(&[], &[])).await.unwrap();
+
+        // Assert
+        assert_eq!(report.removed, 1);
+        assert_eq!(fs::read(run.join("notes.txt")).unwrap(), b"mine");
+        assert!(!run.join(SNAPSHOT_DB).exists());
+    }
+
+    #[tokio::test]
+    async fn an_earlier_versions_run_folder_goes_only_from_the_default_directory() {
+        for (name, expected) in [("liam.snapshots", 1), ("shared", 0)] {
+            // Arrange
+            let dir = TempDir::new().unwrap();
+            let database = dir.path().join("liam.db");
+            let run = dir.path().join(name).join(RUN_1);
+            fs::create_dir_all(&run).unwrap();
+            fs::write(run.join(SNAPSHOT_DB), b"text").unwrap();
+            let store = SnapshotLineage::new(dir.path().join(name), &database);
+            let jobs = JobStore::new(job_file_path_for(&database));
+            let subject = DeleteTarget::Subject {
+                subject: "alice".into(),
+                scope: None,
+                include_children: false,
+            };
+            jobs.save(&DeleteJob::new("job".into(), subject, 0, 1))
+                .unwrap();
+
+            // Act
+            let report = store.purge(&target(&[], &[])).await.unwrap();
+            let unknown = store.run_dirs(Owner::Unknown).unwrap();
+
+            // Assert
+            assert_eq!(report.removed, expected, "{name}");
+            assert_eq!(unknown.len(), 1 - expected, "{name}");
+            let notices = jobs.get("job").unwrap().unwrap().notices;
+            assert_eq!(notices.len(), 1 - expected, "{name}");
+        }
     }
 
     #[tokio::test]
@@ -656,9 +745,9 @@ mod tests {
             fs::write(dir.join(DATABASE_RECORD), database.as_os_str().as_bytes()).unwrap();
         }
         fs::write(&database, b"live").unwrap();
-        let none = SnapshotLineage::new(state.path().join("snapshots"));
-        let store = SnapshotLineage::new(state.path().join("snapshots"))
-            .with_upgrades_in(state.path(), &database);
+        let none = SnapshotLineage::new(state.path().join("snapshots"), &database);
+        let store = SnapshotLineage::new(state.path().join("snapshots"), &database)
+            .with_upgrades_in(state.path());
 
         // Act
         let without = none.find(&target(&[], &[])).await.unwrap();
@@ -684,8 +773,8 @@ mod tests {
         fs::write(copy.join(DATABASE_RECORD), relative.as_os_str().as_bytes()).unwrap();
 
         for database in [relative, absolute.as_path()] {
-            let store = SnapshotLineage::new(state.path().join("snapshots"))
-                .with_upgrades_in(state.path(), database);
+            let store = SnapshotLineage::new(state.path().join("snapshots"), database)
+                .with_upgrades_in(state.path());
 
             // Act
             let found = store.find(&target(&[], &[])).await.unwrap();
@@ -708,8 +797,8 @@ mod tests {
         let locked = copy.join("snapshot.db");
         fs::write(&locked, b"text").unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let store = SnapshotLineage::new(state.path().join("snapshots"))
-            .with_upgrades_in(state.path(), &database);
+        let store = SnapshotLineage::new(state.path().join("snapshots"), &database)
+            .with_upgrades_in(state.path());
 
         // Act
         let report = store.purge(&target(&[], &[])).await.unwrap();
@@ -731,7 +820,7 @@ mod tests {
             dir.path().join("file-link"),
         )
         .unwrap();
-        let store = SnapshotLineage::new(dir.path().to_path_buf());
+        let store = SnapshotLineage::new(dir.path().to_path_buf(), &dir.path().join("liam.db"));
 
         // Act
         let report = store.purge(&target(&[], &[])).await.unwrap();
@@ -742,10 +831,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn files_the_daemon_did_not_write_survive_a_delete() {
+        // Arrange
+        let dir = TempDir::new().unwrap();
+        let loose = dir.path().join("notes.txt");
+        let project = dir.path().join("project").join("data.db");
+        fs::create_dir_all(project.parent().unwrap()).unwrap();
+        fs::write(&loose, b"mine").unwrap();
+        fs::write(&project, b"mine").unwrap();
+        let store = SnapshotLineage::new(dir.path().to_path_buf(), &dir.path().join("liam.db"));
+
+        // Act
+        let report = store.purge(&target(&[], &[])).await.unwrap();
+
+        // Assert
+        assert_eq!(report.removed, 0);
+        assert_eq!(fs::read(&loose).unwrap(), b"mine");
+        assert_eq!(fs::read(&project).unwrap(), b"mine");
+    }
+
+    #[tokio::test]
     async fn a_snapshot_directory_that_does_not_exist_holds_nothing() {
         // Arrange
         let dir = TempDir::new().unwrap();
-        let store = SnapshotLineage::new(dir.path().join("none"));
+        let store = SnapshotLineage::new(dir.path().join("none"), &dir.path().join("liam.db"));
 
         // Act
         let report = store.purge(&target(&[], &[])).await.unwrap();
