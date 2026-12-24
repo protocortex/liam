@@ -311,6 +311,7 @@ fn main() -> anyhow::Result<()> {
     // Before the config loads, since setup is what creates a missing one.
     if needs_automatic_setup(&cli.command) {
         setup::automatic_setup(
+            setup::Need::Install,
             cli.config.as_deref(),
             std::env::var("LIAM_CONFIG").ok().as_deref(),
         )?;
