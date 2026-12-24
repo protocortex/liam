@@ -894,6 +894,16 @@ fn automatic(
     service: &dyn ServiceManager,
     err: &Mutex<Vec<u8>>,
 ) -> anyhow::Result<Option<SetupReport>> {
+    automatic_for(Need::Daemon, home, fakes, service, err)
+}
+
+fn automatic_for(
+    need: Need,
+    home: &Path,
+    fakes: &Fakes,
+    service: &dyn ServiceManager,
+    err: &Mutex<Vec<u8>>,
+) -> anyhow::Result<Option<SetupReport>> {
     let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
     let exe = PathBuf::from("/home/ada/.local/bin/liam");
     let out: &Mutex<dyn Write + Send> = &fakes.out;
@@ -918,7 +928,7 @@ fn automatic(
         out,
         lock_wait: Duration::from_secs(20),
     };
-    ensure_set_up(&env, err)
+    ensure_set_up(&env, need, err)
 }
 
 fn text(buffer: &Mutex<Vec<u8>>) -> String {
@@ -979,6 +989,39 @@ fn a_job_that_is_not_loaded_triggers_setup() {
     assert!(report.is_some());
     assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 2);
     assert!(text(&err).contains(NOT_SET_UP_NOTICE));
+}
+
+#[test]
+fn a_command_that_needs_only_the_install_leaves_a_stopped_job_stopped() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    run(home.path(), &fakes, &options()).unwrap();
+    *fakes.service.loaded.lock().unwrap() = false;
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let report = automatic_for(Need::Install, home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(report.is_none());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(text(&err), "");
+}
+
+#[test]
+fn a_command_that_needs_only_the_install_sets_up_a_missing_config() {
+    // Arrange
+    let home = tempfile::tempdir().unwrap();
+    let fakes = Fakes::default();
+    let err = Mutex::new(Vec::new());
+
+    // Act
+    let report = automatic_for(Need::Install, home.path(), &fakes, &fakes.service, &err).unwrap();
+
+    // Assert
+    assert!(report.is_some());
+    assert_eq!(fakes.service.installs.load(Ordering::SeqCst), 1);
 }
 
 #[test]

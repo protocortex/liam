@@ -332,24 +332,38 @@ pub fn passwd_home() -> Option<PathBuf> {
     )))
 }
 
-/// Runs setup when `~/.liam/liam.toml` is missing or the job is not loaded,
+/// What the calling command needs before it can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// The config and key only, so a job the user stopped stays stopped.
+    Install,
+    /// A loaded job too, because the command talks to the daemon.
+    Daemon,
+}
+
+/// Runs setup when `~/.liam/liam.toml` is missing, or when `need` is the daemon
+/// and the job is not loaded,
 /// after printing the notice to `err`. Everything setup prints goes to `err`,
 /// never to `env.out`, so a caller whose stdout is a data stream stays clean.
 /// Returns `None` when nothing was needed.
 pub fn ensure_set_up(
     env: &SetupEnv<'_>,
+    need: Need,
     err: &Mutex<dyn Write + Send>,
 ) -> anyhow::Result<Option<SetupReport>> {
     let config = env.home.join(LIAM_DIR).join(DEFAULT_CONFIG);
     let config_exists = config
         .try_exists()
         .with_context(|| format!("could not check whether {} exists", config.display()))?;
-    let loaded = config_exists
-        && env
-            .service
-            .is_loaded()
-            .context("could not ask whether the liam job is loaded")?;
-    if loaded {
+    let ready = config_exists
+        && match need {
+            Need::Install => true,
+            Need::Daemon => env
+                .service
+                .is_loaded()
+                .context("could not ask whether the liam job is loaded")?,
+        };
+    if ready {
         return Ok(None);
     }
     tracing::info!(config_exists, "automatic setup starting");
@@ -400,13 +414,16 @@ pub fn system_launchd(home: &Path) -> anyhow::Result<Launchd<SystemRunner>> {
     ))
 }
 
-/// Sets liam up on the real machine when it is not, for the commands that need
-/// it. Does nothing when `--config` or `LIAM_CONFIG` names another config, and
+/// Sets liam up on the real machine when it is not, as far as `need` asks. Does nothing when `--config` or `LIAM_CONFIG` names another config, and
 /// skips with a notice when `HOME` is not the user's own home folder, so a
 /// borrowed `HOME` never reaches the real Keychain or launchd.
 /// Every external call has its own timeout, so a stuck `launchctl` or Keychain
 /// fails this instead of blocking the caller.
-pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow::Result<()> {
+pub fn automatic_setup(
+    need: Need,
+    flag: Option<&Path>,
+    env_config: Option<&str>,
+) -> anyhow::Result<()> {
     if !uses_default_config(flag, env_config) {
         return Ok(());
     }
@@ -438,7 +455,7 @@ pub fn automatic_setup(flag: Option<&Path>, env_config: Option<&str>) -> anyhow:
         out: &err,
         lock_wait: LOCK_WAIT,
     };
-    ensure_set_up(&env, &err)?;
+    ensure_set_up(&env, need, &err)?;
     Ok(())
 }
 

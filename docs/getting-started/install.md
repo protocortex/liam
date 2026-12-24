@@ -60,7 +60,8 @@ what it created if a step fails. In order, it:
 
 You do not have to run it by hand. `liamd proxy`, which your MCP client starts,
 and the `liam` commands `stats`, `rebuild`, `consolidate` and `key` run a shorter setup
-first when liam is not set up yet. It creates `~/.liam`, the config, the key and the launchd job. It downloads no model and installs no plugin, and it runs only with the default config path. Run `liam setup` yourself to add the Claude Code plugin. Run `liam setup --with-model` to add the model.
+first when liam is not set up yet. For `liamd proxy` that means no config or no loaded job.
+The `liam` commands run it only when there is no config, so they leave a job you stopped alone. It creates `~/.liam`, the config, the key and the launchd job. It downloads no model and installs no plugin, and it runs only with the default config path. Run `liam setup` yourself to add the Claude Code plugin. Run `liam setup --with-model` to add the model.
 
 `liam setup` manages `~/.liam/liam.toml` only. It refuses `--config` and `LIAM_CONFIG`, so run it without them.
 

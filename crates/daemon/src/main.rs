@@ -125,6 +125,7 @@ fn main() -> anyhow::Result<()> {
     // reports on stderr only: the proxy's stdout is the MCP stream.
     if needs_automatic_setup(&mode) {
         liam_daemon::setup::automatic_setup(
+            liam_daemon::setup::Need::Daemon,
             cli.config.as_deref(),
             std::env::var("LIAM_CONFIG").ok().as_deref(),
         )?;
