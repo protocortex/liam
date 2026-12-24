@@ -21,7 +21,7 @@ use crate::degraded::Degraded;
 use crate::tiering::AppliedMoves;
 
 /// Timings kept per window.
-const LATENCY_WINDOW: usize = 50;
+const LATENCY_WINDOW: usize = super::collect::MAX_TIMINGS;
 
 const ARM_METRICS: [MetricId; 2] = [MetricId::ArmLatencyP50Ms, MetricId::ArmLatencyP95Ms];
 
