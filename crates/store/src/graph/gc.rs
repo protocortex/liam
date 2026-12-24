@@ -30,6 +30,9 @@ const MIN_MAX_AGE_MS: i64 = 1;
 /// The one definition of which nodes a retention rule dooms.
 const DOOMED: &str = "SELECT id FROM nodes WHERE kind = ?1 AND valid_from < ?2";
 
+/// What `RetentionPolicy::from_write` adds to `DOOMED`.
+const WRITTEN_BEFORE: &str = " AND tx_from < ?2";
+
 /// Edges with an end that is no longer a node, left by some path other than
 /// this sweep.
 const ORPHAN_EDGES: &str = "src NOT IN (SELECT id FROM nodes) OR dst NOT IN (SELECT id FROM nodes)";
@@ -76,7 +79,7 @@ impl<B: Backend> Graph<B> {
         let now = self.clock.now();
         let mut report = GcReport::default();
         for rule in &policy.rules {
-            let doomed = self.doomed_nodes(rule, now).await?;
+            let doomed = self.doomed_nodes(rule, now, policy.from_write).await?;
             tracing::debug!(kind = %rule.kind, doomed = doomed.len(), "gc selected nodes");
             for ids in doomed.chunks(chunk) {
                 let nodes = TombstoneTable::Nodes;
@@ -102,11 +105,20 @@ impl<B: Backend> Graph<B> {
         Ok(report)
     }
 
-    async fn doomed_nodes(&self, rule: &RetentionRule, now: Millis) -> Result<Vec<String>> {
+    async fn doomed_nodes(
+        &self,
+        rule: &RetentionRule,
+        now: Millis,
+        from_write: bool,
+    ) -> Result<Vec<String>> {
+        let written = if from_write { WRITTEN_BEFORE } else { "" };
         let cutoff = now.0 - rule.max_age.0;
         let rows = self
             .backend
-            .query(DOOMED, &[rule.kind.as_str().into(), cutoff.into()])
+            .query(
+                &format!("{DOOMED}{written}"),
+                &[rule.kind.as_str().into(), cutoff.into()],
+            )
             .await?;
         rows.iter().map(|row| row.get_string(0)).collect()
     }
