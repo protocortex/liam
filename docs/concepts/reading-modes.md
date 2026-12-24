@@ -49,6 +49,10 @@ mention makes its entity stale, on `remember` or on the next maintenance tick.
 A page an earlier version of LIAM had a model write is not shown: `timeline`
 heads its output with no text until the tick replaces it.
 
+In a reply, an item's kind and label stay on its first line. Stored text of more
+than one line, a page included, has every line indented by two spaces, so no line
+of it can pass for the start of another item.
+
 Each item ends with a `provenance:` line:
 
 ```text
