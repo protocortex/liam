@@ -15,12 +15,12 @@ All notable changes to LIAM are recorded here. The format follows
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 
 ### Fixed
 
 - Archiving never replaces a file in `archive.dir`. When another file holds a partition's name, the partition is archived under a numbered name, so two logs can share the directory.
 - Consolidation and `liamd delete` remove only snapshot files in run folders that belong to their database, so other files in `consolidation.snapshot_dir` stay. Run folders that 0.2.0 or earlier left are removed only from the default snapshot directory. In another directory, `liamd delete` keeps and names them.
-- Declaring an entity again no longer adds a copy of its `mentions` links. They move to the new version, and the event log gets no record per link. Links that an earlier version copied stay. See [Event log](docs/concepts/event-log.md#mentions-on-a-new-version).
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
@@ -32,6 +32,7 @@ All notable changes to LIAM are recorded here. The format follows
 - The `remember` schema says that an `episode` expires.
 - The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
 - `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
+- Declaring an entity again no longer adds a copy of its `mentions` links. They move to the new version, and the event log gets no record per link. Links that an earlier version copied stay. See [Event log](docs/concepts/event-log.md#mentions-on-a-new-version).
 - An unreachable archived partition error names the path that was looked at.
 - A key registry that has lost its secret while the log holds sealed records is refused, with no new secret made. Restore it from your `liam key export` copy.
 - A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.
