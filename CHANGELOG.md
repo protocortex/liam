@@ -15,6 +15,7 @@ All notable changes to LIAM are recorded here. The format follows
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
+- The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
 
 ### Fixed
 
