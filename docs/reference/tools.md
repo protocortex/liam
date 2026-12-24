@@ -24,7 +24,7 @@ documented in the pages linked here:
 
 | Field | Required | Notes |
 |---|---|---|
-| `kind` | yes | Opaque label: `decision`, `fact`, `symbol`, `episode`. |
+| `kind` | yes | A label: `decision`, `fact`, `symbol`, `episode`. By default an `episode` is deleted 30 days after it is written. Use another kind for memory you want to keep. |
 | `label` | yes | Short title. |
 | `content` | yes | The text to embed and store. |
 | `scope` | no | Partition by project or agent. Trimmed; ASCII letters, digits, `-`, `_`, `/`; up to 200 characters; no leading/trailing `/` or empty segment (`//`). |
