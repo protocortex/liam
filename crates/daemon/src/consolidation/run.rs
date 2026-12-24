@@ -686,6 +686,8 @@ async fn truncate_wal(shared: &SharedStore) {
 mod rollback;
 #[cfg(test)]
 mod rollback_tests;
+mod settle;
+pub use settle::{end_unfinished_run, rollback_is_pending};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

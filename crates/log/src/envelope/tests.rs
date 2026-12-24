@@ -857,3 +857,95 @@ async fn the_opening_reader_reports_a_tampered_record_with_its_event_id() {
     // Assert
     assert!(matches!(&items[0], Err(ReaderError::Sealed { event_id, .. }) if event_id == "e1"));
 }
+
+/// `event` sealed as builds before page keys did: the text of a page stays in
+/// its node's row, under the entity's key.
+pub(crate) fn seal_before_page_keys(registry: &Arc<KeyRegistry>, event: &LogEvent) -> LogEvent {
+    let mut keys = Keys::new(registry);
+    let (shape, mut rows) = split_rows(event, &KeyHints::default(), &mut keys)
+        .expect("split")
+        .expect("rows");
+    rows.retain(|row| row.kind != RowKind::PageText);
+    let LogPayload::NodeWrite(whole) = &event.payload else {
+        panic!("only a node write is sealed this way");
+    };
+    rows[0].body = RowBody::Effect(RowEffect::Node(whole.clone()));
+    let mut sealed = LogEvent {
+        content_hash: header_hash(&rows.iter().collect::<Vec<_>>(), &mut keys).expect("hash"),
+        encryption_key_id: Some(rows[0].key_id.clone()),
+        ..event.clone()
+    };
+    let rows = rows.into_iter().map(ReadableRow::open).collect();
+    sealed.payload = LogPayload::Sealed(SealedRecord {
+        rows: seal_rows(&sealed, &shape, rows, &mut keys).expect("seal"),
+        shape,
+    });
+    sealed
+}
+
+pub(crate) fn page(id: &str) -> LogEvent {
+    let mut row = node(id, Some("bob"));
+    row.derivation = Some(INFERRED.to_owned());
+    row.basis = vec![BasisRef {
+        event_id: "event-alice".into(),
+        synthetic: false,
+    }];
+    event(&format!("event-{id}"), LogPayload::NodeWrite(row))
+}
+
+fn text_key(event: &LogEvent) -> String {
+    row_keys(event)
+        .into_iter()
+        .find(|row| row.kind == RowKind::PageText)
+        .expect("a text row")
+        .key_id
+}
+
+#[test]
+fn destroying_the_key_of_a_pages_text_leaves_the_entity_with_no_text() {
+    // Arrange
+    let fixture = fixture();
+    let page = page("page");
+    let sealed = fixture.sealer.seal(&page, &KeyHints::default()).unwrap();
+    let whole = opened(&fixture, &sealed);
+
+    // Act
+    fixture.registry.destroy(&text_key(&sealed)).unwrap();
+    let left = opened(&fixture, &sealed);
+
+    // Assert
+    assert_eq!(whole.event.payload, page.payload);
+    let LogPayload::NodeWrite(row) = left.event.payload else {
+        panic!("the entity's row is readable");
+    };
+    assert_eq!((row.id.as_str(), row.content.as_str()), ("page", ""));
+    assert!(row.basis.is_empty());
+    assert_eq!(left.shredded, [text_key(&sealed)]);
+}
+
+#[test]
+fn an_older_page_is_sealed_again_with_a_text_key_and_the_same_entity_key() {
+    // Arrange
+    let fixture = fixture();
+    let page = page("page");
+    let old = seal_before_page_keys(&fixture.registry, &page);
+    assert_eq!(row_keys(&old).len(), 1);
+
+    // Act
+    let split = fixture
+        .sealer
+        .split_page_text(&old)
+        .unwrap()
+        .expect("split");
+    let again = fixture.sealer.split_page_text(&split).unwrap();
+
+    // Assert
+    assert_eq!(opened(&fixture, &split).event.payload, page.payload);
+    assert_eq!(row_keys(&split)[0], row_keys(&old)[0]);
+    assert_ne!(text_key(&split), row_keys(&old)[0].key_id);
+    assert_ne!(
+        split.content_hash, old.content_hash,
+        "the hash covered the text"
+    );
+    assert!(again.is_none(), "nothing is left to split");
+}

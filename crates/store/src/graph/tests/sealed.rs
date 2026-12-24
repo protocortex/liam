@@ -589,3 +589,51 @@ async fn the_origin_verifier_excludes_a_node_whose_row_is_shredded() {
     );
     assert_eq!(verdicts[&NodeId::from_raw("bob")], OriginVerdict::Excluded);
 }
+
+#[tokio::test]
+async fn a_rebuild_check_passes_for_a_page_text_a_delete_job_recorded() {
+    // Arrange
+    let env = Env::new();
+    let (_keys, registry) = key_registry();
+    let mut page = subject_node("page", Some("bob"));
+    page.derivation = Some("inferred".into());
+    page.content = "quotes alice".into();
+    let sealed = seal(
+        &registry,
+        &episode("event-page", vec![RowEffect::Node(page)]),
+    );
+    let text_key = liam_log::envelope::row_keys(&sealed)
+        .into_iter()
+        .find(|row| row.kind == liam_log::envelope::RowKind::PageText)
+        .expect("a text row")
+        .key_id;
+    let ledger = event(
+        "event-ledger",
+        [0; 32],
+        LogPayload::DeletionRecorded {
+            job_id: "job-1".into(),
+            event_ids: vec!["event-page".into()],
+            key_ids: vec![text_key.clone()],
+            at: 5,
+        },
+    );
+    env.append(&[sealed, ledger]);
+    let (graph, log) = open_over(&env, &registry, "live.db").await;
+    graph.catch_up().await.unwrap();
+    registry.destroy(&text_key).unwrap();
+
+    // Act
+    let (rebuilt, _report) = graph
+        .rebuild_from_log(log, RebuildMode::ResetChecked)
+        .await
+        .unwrap();
+
+    // Assert
+    let left = rebuilt
+        .backend
+        .query("SELECT content FROM nodes WHERE id = 'page'", &[])
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1, "the entity stays");
+    assert_eq!(left[0].get_string(0).unwrap(), "");
+}

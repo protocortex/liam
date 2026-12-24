@@ -36,6 +36,7 @@ impl Fixture {
         let preview = DeletePreview::new(
             &subjects.config,
             &database_in(dir.path()),
+            None,
             event_log::log_reader(&log_dir_in(dir.path()), Some(&subjects.keys)).unwrap(),
             Arc::clone(&subjects.keys),
             Vec::new(),

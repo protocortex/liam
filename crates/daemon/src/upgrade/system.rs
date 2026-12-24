@@ -419,6 +419,12 @@ impl Store for LiveStore {
         restore_embedder_record(dir, &database)
     }
 
+    fn open_deletes(&self) -> anyhow::Result<Vec<String>> {
+        let jobs = self.jobs()?.load()?;
+        let open = jobs.into_iter().filter(|job| !job.state.is_final());
+        Ok(open.map(|job| job.id).collect())
+    }
+
     fn undone_deletes(&self, dir: &Path) -> anyhow::Result<UndoneJobs> {
         self.jobs()?.undone_since(&jobs_then(dir)?)
     }

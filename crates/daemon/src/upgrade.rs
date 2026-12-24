@@ -107,6 +107,8 @@ pub trait Store {
     fn restore_database(&self, dir: &Path) -> anyhow::Result<()>;
     /// The delete jobs that the event log of the snapshot in `dir` undoes, or may
     /// undo. Changes nothing.
+    /// The ids of the delete jobs that are not done or cancelled.
+    fn open_deletes(&self) -> anyhow::Result<Vec<String>>;
     fn undone_deletes(&self, dir: &Path) -> anyhow::Result<UndoneJobs>;
     /// Puts those jobs back to where they were at the snapshot. The next daemon runs
     /// the reopened ones before it serves. Safe to run again.
@@ -575,6 +577,14 @@ fn take_snapshot(env: &UpgradeEnv<'_>) -> anyhow::Result<()> {
     tracing::info!("upgrade step: snapshot the store");
     let snapshot = snapshot_dir(env.home);
     let partial = partial_snapshot_dir(env.home);
+    // The new daemon resumes open jobs as it starts, and a delete removes this snapshot.
+    let open = env.store.open_deletes()?;
+    anyhow::ensure!(
+        open.is_empty(),
+        "these delete jobs are not finished: {}. Run `liamd delete --resume <id>` or \
+         `liamd delete --cancel <id>` for each, then `liam upgrade` again",
+        open.join(", ")
+    );
     remove_dir_if_present(&partial)?;
     if let Err(error) = env.store.snapshot(&partial) {
         return Err(match remove_dir_if_present(&partial) {

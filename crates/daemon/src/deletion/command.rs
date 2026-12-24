@@ -6,10 +6,13 @@
 
 use std::fmt;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use liam_daemon::event_log;
+use liam_log::envelope::Sealer;
+use liam_log::migrate::{finish_interrupted, holds_sealed_records, split_page_texts};
 use liam_store::{validate_scope, Clock, SystemClock};
 
 use super::job::{job_file_path_for, DeadlineAlert, DeleteJob, JobStore};
@@ -52,10 +55,12 @@ impl fmt::Display for StoreHeld {
 
 impl std::error::Error for StoreHeld {}
 
-/// Runs `action`, writing what an operator needs to read to `out`.
+/// Runs `action`, writing what an operator needs to read to `out`. `state_dir`
+/// is where upgrades leave copies of the store.
 pub async fn run(
     config: &Config,
     action: DeleteAction,
+    state_dir: Option<&Path>,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let database_path = resolve_config_path("database_path", &config.database_path)?;
@@ -67,12 +72,23 @@ pub async fn run(
     let lock = StoreLock::acquire(&database_path)
         .map_err(|source| anyhow::Error::new(StoreHeld).context(format!("{source:#}")))?;
     liam_daemon::upgrade::before_store_use()?;
+    if log_dir.is_dir() {
+        finish_interrupted(&log_dir)
+            .context("an interrupted rewrite of the log is not finished")?;
+    }
+    if matches!(
+        action,
+        DeleteAction::Request { yes: true, .. } | DeleteAction::Resume(_)
+    ) {
+        split_page_keys(config, &log_dir).await?;
+    }
     let (store, keys) = open_store_for_delete(config, &database_path, &log_dir).await?;
     let keys = keys.context(
         "the log is plaintext, so nothing in it can be deleted by key; \
          encrypt it first with `liamd encrypt-log`",
     )?;
     let parts = StoreParts {
+        state_dir: state_dir.map(Path::to_path_buf),
         reader: event_log::log_reader(&log_dir, Some(&keys))?,
         store: Arc::new(store),
         keys,
@@ -90,6 +106,29 @@ pub async fn run(
         }
         DeleteAction::Status => unreachable!("status returned before the store was opened"),
     }
+}
+
+/// Gives the text of each entity page a key of its own where an earlier build
+/// sealed it under the entity's, so a delete can destroy the text alone. It
+/// rewrites closed log files, so it runs before the store opens the log.
+async fn split_page_keys(config: &Config, log_dir: &Path) -> anyhow::Result<()> {
+    if !holds_sealed_records(log_dir)? {
+        return Ok(());
+    }
+    let Some(keys) = event_log::open_key_registry(log_dir, &config.encryption)? else {
+        return Ok(());
+    };
+    let (dir, level) = (log_dir.to_path_buf(), config.archive.zstd_level);
+    let split = tokio::task::spawn_blocking(move || {
+        split_page_texts(&dir, &Sealer::new(Arc::clone(&keys)), &keys, level)
+    })
+    .await
+    .context("the rewrite of the page texts did not finish")?
+    .context("the entity pages in the log could not be given keys of their own")?;
+    if split > 0 {
+        tracing::info!(pages = split, "entity pages sealed under keys of their own");
+    }
+    Ok(())
 }
 
 async fn request(
@@ -203,8 +242,10 @@ mod tests {
 
     use super::*;
     use crate::deletion::job::{Failure, JobState};
-    use crate::deletion::test_support::sealed_subjects;
-    use crate::log_startup::test_support::database_in;
+    use crate::deletion::test_support::{
+        plant_upgrade_copies, record_source, sealed_subjects, upgrade_copies_in,
+    };
+    use crate::log_startup::test_support::{cut_a_rewrite_short, database_in, log_dir_in};
 
     const SUBJECT: &str = "alice";
 
@@ -234,7 +275,7 @@ mod tests {
 
     async fn output(config: &Config, action: DeleteAction) -> (anyhow::Result<()>, String) {
         let mut out = Vec::new();
-        let result = run(config, action, &mut out).await;
+        let result = run(config, action, None, &mut out).await;
         (result, String::from_utf8(out).unwrap())
     }
 
@@ -352,6 +393,114 @@ mod tests {
         assert!(text.contains("job-cancel cancelled"), "{text}");
         resumed.expect("nothing left to resume");
         assert_eq!(jobs(&dir)[0].state, JobState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_delete_in_the_default_layout_removes_the_store_copies_of_upgrades() {
+        // Arrange: the database in ~/.liam/data, the copies in ~/.liam.
+        let home = TempDir::new().unwrap();
+        let liam_dir = crate::state_dir::default_state_dir(home.path());
+        let data = liam_dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let config = sealed_subjects(&data).await.config.clone();
+        plant_upgrade_copies(&liam_dir);
+        std::fs::write(liam_dir.join("upgrade-failed.toml"), "from = 1").unwrap();
+        let mut out = Vec::new();
+
+        // Act
+        let result = run(&config, alice(true), Some(&liam_dir), &mut out).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(upgrade_copies_in(&liam_dir), ["upgrade-failed.toml"]);
+        assert!(database_in(&data).exists());
+    }
+
+    #[tokio::test]
+    async fn a_delete_from_another_database_keeps_copies_of_unknown_source_and_names_them() {
+        // Arrange
+        let (_dir, config) = sealed().await;
+        let liam_dir = TempDir::new().unwrap();
+        plant_upgrade_copies(liam_dir.path());
+        let planted = upgrade_copies_in(liam_dir.path());
+        let mut out = Vec::new();
+
+        // Act
+        let result = run(&config, alice(true), Some(liam_dir.path()), &mut out).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(upgrade_copies_in(liam_dir.path()), planted);
+        let text = String::from_utf8(out).unwrap();
+        for name in planted {
+            let folder = liam_dir.path().join(name).display().to_string();
+            assert!(text.contains(&folder), "{folder} must be named: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_removes_only_the_copies_recorded_as_taken_of_its_database() {
+        // Arrange
+        let (dir, config) = sealed().await;
+        let liam_dir = TempDir::new().unwrap();
+        plant_upgrade_copies(liam_dir.path());
+        let other = liam_dir.path().join("other.db");
+        std::fs::write(&other, b"live").unwrap();
+        let own = ["upgrade-snapshot", "upgrade-failed.partial"];
+        let others = ["upgrade-failed-1700000000000", "upgrade-snapshot-kept-1"];
+        for name in own {
+            record_source(liam_dir.path(), name, &database_in(dir.path()));
+        }
+        for name in others {
+            record_source(liam_dir.path(), name, &other);
+        }
+        let mut out = Vec::new();
+
+        // Act
+        let result = run(&config, alice(true), Some(liam_dir.path()), &mut out).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(upgrade_copies_in(liam_dir.path()), others);
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("notice"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_delete_from_the_default_database_keeps_a_copy_recorded_as_taken_of_another() {
+        // Arrange: the other database is not there, as on a volume not mounted.
+        let home = TempDir::new().unwrap();
+        let liam_dir = crate::state_dir::default_state_dir(home.path());
+        let data = liam_dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let config = sealed_subjects(&data).await.config.clone();
+        plant_upgrade_copies(&liam_dir);
+        record_source(&liam_dir, "upgrade-snapshot", &home.path().join("gone.db"));
+        let mut out = Vec::new();
+
+        // Act
+        let result = run(&config, alice(true), Some(&liam_dir), &mut out).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(upgrade_copies_in(&liam_dir), ["upgrade-snapshot"]);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("upgrade-snapshot"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_delete_finishes_a_rewrite_of_the_log_that_a_crash_cut_short() {
+        // Arrange: the old file is zeroed and its checked copy not yet in place.
+        let (dir, config) = sealed().await;
+        let copy = cut_a_rewrite_short(&log_dir_in(dir.path()));
+
+        // Act
+        let (result, _) = output(&config, alice(true)).await;
+
+        // Assert
+        result.expect("the job runs");
+        assert_eq!(jobs(&dir)[0].state, JobState::Done);
+        assert!(!copy.exists());
     }
 
     fn alice_target() -> DeleteTarget {

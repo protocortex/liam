@@ -396,7 +396,7 @@ impl Default for GcConfig {
 /// equivalent) before using it as a filesystem path. Callers go through
 /// `models::resolve_path_with_home`, which adds the missing-`HOME` check;
 /// this stays the pure string half of that pair.
-pub(crate) fn expand_tilde(path: &str, home: &str) -> String {
+pub fn expand_tilde(path: &str, home: &str) -> String {
     if path == "~" {
         return home.to_string();
     }

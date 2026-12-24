@@ -19,6 +19,32 @@ pub enum DeleteTarget {
 }
 
 impl DeleteTarget {
+    /// The subject named, `None` for an event target and for a target whose
+    /// subject was forgotten.
+    pub fn subject(&self) -> Option<&str> {
+        match self {
+            Self::Subject { subject, .. } if !subject.is_empty() => Some(subject),
+            _ => None,
+        }
+    }
+
+    /// Whether [`Self::forget_subject`] has run on this target.
+    pub fn is_forgotten(&self) -> bool {
+        matches!(self, Self::Subject { subject, .. } if subject.is_empty())
+    }
+
+    /// Drops the subject and its scope. The shape stays, so an older build
+    /// still reads the job file.
+    pub fn forget_subject(&mut self) {
+        if self.subject().is_some() {
+            *self = Self::Subject {
+                subject: String::new(),
+                scope: None,
+                include_children: false,
+            };
+        }
+    }
+
     /// Whether a plain (unsealed) `event` holds rows this target covers, which
     /// destroying keys cannot reach.
     pub fn covers_plain(&self, event: &LogEvent) -> bool {

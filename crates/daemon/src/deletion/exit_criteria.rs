@@ -4,6 +4,7 @@
 //! control before it, and any residual left on purpose is caught by the one
 //! detector that watches its class.
 
+mod derived_text;
 mod detect;
 mod fixture;
 
@@ -330,6 +331,7 @@ fn registry_of(fixture: &Fixture) -> LineageRegistry {
     LineageRegistry::for_database(
         &fixture.database(),
         &fixture.snapshot_dir(),
+        None,
         std::sync::Arc::clone(&fixture.subjects.store),
         states,
         std::sync::Arc::new(super::batch_lineage::NoProviderDelete),
