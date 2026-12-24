@@ -38,6 +38,7 @@ All notable changes to LIAM are recorded here. The format follows
 - The `remember` schema says that an `episode` expires.
 - The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
 - `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
+- Declaring an entity again no longer adds a copy of its `mentions` links. They move to the new version, and the event log gets no record per link. Links that an earlier version copied stay. See [Event log](docs/concepts/event-log.md#mentions-on-a-new-version).
 - An unreachable archived partition error names the path that was looked at.
 - A key registry that has lost its secret while the log holds sealed records is refused, with no new secret made. Restore it from your `liam key export` copy.
 - A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.

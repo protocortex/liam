@@ -536,14 +536,11 @@ async fn repair_watermark_stays_behind_the_clock_after_a_clamped_supersede() {
         r.g.upsert_by(priced("v2")).await.unwrap();
         assert_eq!(edge_starts(&r.g, relation::SUPERSEDES).await, vec![3000]);
 
-        // Act: repair now, then supersede the entity page at 1500 and repair again.
+        // Act: repair now, then supersede the mentioned fact at 1500 and repair again.
         r.g.repair_superseded_mentions().await.unwrap();
         let after_first = r.g.repair_watermark().await.unwrap();
         r.clock.set(Millis(1500));
-        let successor =
-            r.g.supersede(&entity, NewNode::entity("person", "Ada"))
-                .await
-                .unwrap();
+        let successor = r.g.supersede(&fact_id, fact("y")).await.unwrap();
         let moved = r.g.repair_superseded_mentions().await.unwrap();
         let after_second = r.g.repair_watermark().await.unwrap();
 
@@ -557,8 +554,8 @@ async fn repair_watermark_stays_behind_the_clock_after_a_clamped_supersede() {
             "logged: {logged}: {after_second:?}"
         );
         assert_eq!(moved, 1, "logged: {logged}");
-        let mentioned = r.g.mentions(&successor, Millis(1500), 10).await.unwrap();
+        let mentioned = r.g.mentions(&entity, Millis(1500), 10).await.unwrap();
         let ids: Vec<_> = mentioned.iter().map(|c| c.id.clone()).collect();
-        assert_eq!(ids, vec![fact_id], "logged: {logged}");
+        assert_eq!(ids, vec![successor], "logged: {logged}");
     }
 }
