@@ -1177,7 +1177,7 @@ async fn seed_unsuperseded(g: &DefaultGraph, clock: &FixedClock) {
     let old = g.insert(fact_at("old")).await.unwrap();
     clock.set(Millis(1100));
     g.relate(&keep, &other, "mentions").await.unwrap();
-    g.relate(&old, &keep, "mentions").await.unwrap();
+    g.relate(&old, &keep, "cites").await.unwrap();
     g.relate(&keep, &old, "cites").await.unwrap();
     clock.set(Millis(1200));
     let replacement = NewNode::now("episode", "label", "replacement").with_valid_from(Millis(500));

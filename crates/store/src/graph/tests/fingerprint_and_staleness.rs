@@ -307,8 +307,8 @@ async fn the_entity_mentions_fingerprint_follows_a_superseded_entity_to_its_new_
 
     // Assert
     assert_eq!(
-        fp.edge_count, 1,
-        "must follow the new live node, not the superseded one"
+        fp.edge_count, 2,
+        "must follow the new live node, which holds the moved mention and its own"
     );
     assert_eq!(fp.max_tx_from, Millis(3000));
 }

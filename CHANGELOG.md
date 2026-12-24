@@ -12,9 +12,11 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
-- Building the summary tree no longer allocates a fresh list of scores for every memory, which cut the memory a consolidation run allocates on a 10k store by about three quarters.
+- A scan of the event log holds one batch of a Parquet segment in memory at a time, not the whole segment.
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
+- The near-duplicate pass reads at most 500 nodes from the database instead of loading every change, and does not scan when no embedder is configured.
+- Building the summary tree no longer allocates a fresh list of scores for every memory, which cut the memory a consolidation run allocates on a 10k store by about three quarters.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
 - The dedup filter is sized from the number of stored hashes, so a small store holds about 12 KB for it, not about 120 KB.
 - The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
@@ -31,6 +33,7 @@ All notable changes to LIAM are recorded here. The format follows
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
+- `liamd` in stdio mode stops cleanly on SIGTERM or SIGINT, a shutdown no longer waits out the drain for clients with no request running, and recovery of an interrupted upgrade reports on stderr instead of stdout.
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
 - `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
 - `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
@@ -38,6 +41,7 @@ All notable changes to LIAM are recorded here. The format follows
 - The `remember` schema says that an `episode` expires.
 - The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
 - `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
+- Declaring an entity again no longer adds a copy of its `mentions` links. They move to the new version, and the event log gets no record per link. Links that an earlier version copied stay. See [Event log](docs/concepts/event-log.md#mentions-on-a-new-version).
 - An unreachable archived partition error names the path that was looked at.
 - A key registry that has lost its secret while the log holds sealed records is refused, with no new secret made. Restore it from your `liam key export` copy.
 - A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.

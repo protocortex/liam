@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use liam_store::relation::NEAR_DUPLICATE_OF;
-use liam_store::{ContentEmbedder, DefaultGraph, Millis, NodeId, Query, BEGINNING};
+use liam_store::{ContentEmbedder, DefaultGraph, Millis, NodeId, Query};
 use serde::{Deserialize, Serialize};
 
 use crate::models::skips_quietly;
@@ -26,6 +26,9 @@ const MAX_MERGES_PER_PASS: usize = 200;
 
 /// Older nodes a vector search offers each scanned node to compare against.
 const OLDER_NEIGHBOURS: usize = 3;
+
+/// Text embedded once per pass to learn whether an embedder is available.
+const PROBE_TEXT: &str = "dedup probe";
 
 /// Why a pass failed.
 #[derive(Debug)]
@@ -164,6 +167,7 @@ pub fn plan_merges(items: &[Embedded], threshold: f32) -> Vec<MergePair> {
 }
 
 /// The scanned nodes that have content, in scan order, each with where it sat.
+#[derive(Default)]
 struct Scan {
     items: Vec<Embedded>,
     positions: Vec<ScanPosition>,
@@ -179,15 +183,19 @@ async fn scan(
     after: Option<ScanPosition>,
     as_of: Millis,
 ) -> liam_store::Result<Scan> {
-    // `changes_since` is exclusive on `tx_from`, so back up one to also see the
-    // rows that share the position's `tx_from` and sort after it.
-    let from = after.map_or(BEGINNING, |p| Millis(p.tx_from.0 - 1));
-    let mut changes = store.changes_since(from).await?;
-    changes.retain(|change| {
-        !change.closed
-            && after.is_none_or(|p| (change.tx_from, change.rowid) > (p.tx_from, p.rowid))
-    });
-    changes.truncate(MAX_CANDIDATES);
+    // Without an embedder no node can be compared, so ask once before reading
+    // any rows. Other failures are left for the per-node embed to report.
+    if let Err(reason) = embedder.embed(PROBE_TEXT).await {
+        if skips_quietly(&reason) {
+            return Ok(Scan {
+                embedder_absent: true,
+                ..Scan::default()
+            });
+        }
+    }
+    let changes = store
+        .open_changes_after(after.map(|p| (p.tx_from, p.rowid)), MAX_CANDIDATES)
+        .await?;
 
     let mut out = Scan {
         items: Vec::new(),
@@ -532,6 +540,16 @@ mod tests {
 
     async fn edge_count(store: &DefaultGraph) -> i64 {
         store.edge_fingerprint().await.unwrap().edge_count
+    }
+
+    /// Fails every embed the way a store with no model does.
+    struct Absent;
+
+    #[async_trait]
+    impl ContentEmbedder for Absent {
+        async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+            Err(Box::new(liam_model::ModelError::Absent))
+        }
     }
 
     #[test]
@@ -904,6 +922,45 @@ mod tests {
             (total - 1 - MAX_MERGES_PER_PASS, 0)
         );
         assert_eq!(edge_count(&store).await, i64::try_from(total - 1).unwrap());
+    }
+
+    #[tokio::test]
+    async fn merge_with_no_embedder_scans_nothing_and_keeps_the_position() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = open(&dir).await;
+        insert(&store, "a").await;
+        insert(&store, "b").await;
+        let after = Some(ScanPosition {
+            tx_from: START,
+            rowid: 0,
+        });
+
+        // Act
+        let report = merge_near_duplicates(&store, &Absent, after, AS_OF, THRESHOLD, SOURCE)
+            .await
+            .unwrap();
+
+        // Assert
+        assert!(report.embedder_absent);
+        assert_eq!(report.scanned, 0);
+        assert_eq!(report.resume_from, after);
+    }
+
+    #[tokio::test]
+    async fn merge_scans_open_nodes_only() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = open(&dir).await;
+        let old = insert(&store, "old").await;
+        insert(&store, "other").await;
+        store.supersede(&old, fact("new")).await.unwrap();
+
+        // Act
+        let report = run(&store, &spread(), EXACT).await;
+
+        // Assert
+        assert_eq!(report.scanned, 2);
     }
 
     #[tokio::test]

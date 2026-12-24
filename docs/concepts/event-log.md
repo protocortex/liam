@@ -55,6 +55,15 @@ daemon logs `backfill completed`. The log reports `logged/total` at every saved
 resume point. An interrupted copy resumes where it stopped, and a database that
 is already logged is not copied again.
 
+## Mentions on a new version
+
+When a new version supersedes a row, the row's `mentions` links move to the new
+version in the same write. The link on the old version is closed, so a read as of
+an earlier time still finds it. The `supersedes` record asks for the move and no
+record is written per link, so a replay or a rebuild makes the same move. A
+record from an earlier version does not ask for it and replays as before. An
+older build reads the newer record and leaves the links where they were.
+
 ## Quarantined events
 
 When replay refuses an event, the daemon appends a `Quarantined` record that

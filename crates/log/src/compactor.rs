@@ -21,7 +21,7 @@ use arrow_schema::{ArrowError, DataType, Field, Metadata, Schema, SchemaRef};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as StorePath;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::KeyValue;
@@ -320,14 +320,82 @@ async fn put_parquet(
     Ok(())
 }
 
+/// Opens the object for `sequence` to read its events in batches.
+pub(crate) async fn open_parquet(
+    store: &dyn ObjectStore,
+    sequence: u64,
+) -> Result<ParquetEvents, CompactError> {
+    let bytes = store.get(&object_path(sequence)).await?.bytes().await?;
+    ParquetEvents::open(bytes, sequence)
+}
+
 /// Reads the object for `sequence`, refusing a file whose schema version or
 /// stamped sequence and event count do not match what was decoded.
 pub(crate) async fn read_parquet(
     store: &dyn ObjectStore,
     sequence: u64,
 ) -> Result<Vec<LogEvent>, CompactError> {
-    let bytes = store.get(&object_path(sequence)).await?.bytes().await?;
-    decode_parquet(bytes, sequence)
+    drain(open_parquet(store, sequence).await?)
+}
+
+/// Rows decoded per pull while a Parquet segment is streamed. A row group is
+/// never smaller, so one pull never holds more than a row group of events.
+pub(crate) const PARQUET_PULL_ROWS: usize = 1024;
+
+#[cfg(test)]
+thread_local! {
+    static ROWS_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The events of one Parquet file written for a segment, decoded a batch of
+/// rows at a time. The file's stamps are checked at open and once more when
+/// the last row has been read.
+pub(crate) struct ParquetEvents {
+    batches: ParquetRecordBatchReader,
+    metadata: Metadata,
+    decoded: u64,
+}
+
+impl ParquetEvents {
+    /// Refuses a file whose schema version, stamped sequence or stamped event
+    /// count disagrees with `sequence` or with the rows the footer lists.
+    pub(crate) fn open<R: ChunkReader + 'static>(
+        source: R,
+        sequence: u64,
+    ) -> Result<Self, CompactError> {
+        let builder = ParquetRecordBatchReaderBuilder::try_new(source)?;
+        let metadata = builder.schema().metadata().clone();
+        ensure_supported_version(&metadata)?;
+        ensure_stamp(&metadata, WAL_SEGMENT_SEQUENCE_KEY, sequence)?;
+        let rows = builder.metadata().file_metadata().num_rows();
+        ensure_stamp(&metadata, EVENT_COUNT_KEY, u64::try_from(rows).unwrap_or(0))?;
+        let batches = builder.with_batch_size(PARQUET_PULL_ROWS).build()?;
+        Ok(Self {
+            batches,
+            metadata,
+            decoded: 0,
+        })
+    }
+
+    /// The next rows in file order, or `None` once the file is read and its
+    /// event count matches the stamp.
+    pub(crate) fn next_events(&mut self) -> Result<Option<Vec<LogEvent>>, CompactError> {
+        let Some(batch) = self.batches.next() else {
+            ensure_stamp(&self.metadata, EVENT_COUNT_KEY, self.decoded)?;
+            return Ok(None);
+        };
+        let events = batch_to_events(&batch?)?;
+        self.decoded += events.len() as u64;
+        #[cfg(test)]
+        ROWS_DECODED.with(|count| count.set(count.get() + events.len()));
+        Ok(Some(events))
+    }
+
+    /// Rows decoded so far on this thread, to pin how far a pull reads ahead.
+    #[cfg(test)]
+    pub(crate) fn rows_decoded() -> usize {
+        ROWS_DECODED.with(std::cell::Cell::get)
+    }
 }
 
 /// The events of Parquet `bytes` written for segment `sequence`, refusing
@@ -336,15 +404,14 @@ pub(crate) fn decode_parquet<R: ChunkReader + 'static>(
     source: R,
     sequence: u64,
 ) -> Result<Vec<LogEvent>, CompactError> {
-    let builder = ParquetRecordBatchReaderBuilder::try_new(source)?;
-    let metadata = builder.schema().metadata().clone();
-    ensure_supported_version(&metadata)?;
-    ensure_stamp(&metadata, WAL_SEGMENT_SEQUENCE_KEY, sequence)?;
+    drain(ParquetEvents::open(source, sequence)?)
+}
+
+fn drain(mut parquet: ParquetEvents) -> Result<Vec<LogEvent>, CompactError> {
     let mut events = Vec::new();
-    for batch in builder.build()? {
-        events.extend(batch_to_events(&batch?)?);
+    while let Some(batch) = parquet.next_events()? {
+        events.extend(batch);
     }
-    ensure_stamp(&metadata, EVENT_COUNT_KEY, events.len() as u64)?;
     Ok(events)
 }
 
