@@ -8,6 +8,7 @@
 //! chunking bounds each event and transaction, not the wait.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use liam_log::event::{TombstoneTable, TombstoneTarget};
 
@@ -15,7 +16,7 @@ use super::logged_plan::{edges_of_node, tombstone_event, STORE_SOURCE};
 use super::logged_write::{abandon, commit_or_abandon, HeldLog};
 use super::projection::{apply_steps, steps_for};
 use super::Graph;
-use crate::backend::{Backend, BackendTx};
+use crate::backend::{Backend, BackendTx, CheckpointMode};
 use crate::error::{Error, Result};
 use crate::ids::Millis;
 use crate::types::{GcReport, RetentionPolicy, RetentionRule};
@@ -97,12 +98,23 @@ impl<B: Backend> Graph<B> {
         self.backend.vector_sweep_orphans().await?;
         self.prune_tier_state().await?;
         if policy.reclaim {
-            self.backend
-                .execute("PRAGMA incremental_vacuum", &[])
-                .await?;
+            self.reclaim_free_pages().await?;
         }
         tracing::info!(?report, "gc swept");
         Ok(report)
+    }
+
+    /// The file itself shrinks at a checkpoint, so one follows the vacuum. It
+    /// does not wait for a reader: a later checkpoint finishes what it leaves.
+    async fn reclaim_free_pages(&self) -> Result<()> {
+        // A batch steps the pragma to its end, which frees every page.
+        self.backend
+            .execute_batch("PRAGMA incremental_vacuum")
+            .await?;
+        self.backend
+            .wal_checkpoint(CheckpointMode::Passive, Duration::ZERO)
+            .await?;
+        Ok(())
     }
 
     async fn doomed_nodes(

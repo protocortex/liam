@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -69,6 +69,8 @@ const MAX_HEADER_LEN: usize = 1024;
 const NO_SCOPE_TOKEN: &str = "~";
 /// Unwrapped keys kept in memory. The cache is dropped whole when it fills.
 const KEY_CACHE_LIMIT: usize = 1024;
+/// Bytes read from the registry at a time while streaming it.
+const READ_CHUNK_LEN: usize = 8 * 1024;
 
 const SECRET_AAD: &[u8] = b"liam registry secret";
 const DATA_AAD: &[u8] = b"data";
@@ -106,10 +108,11 @@ struct SecretHeader {
     wrapped: Vec<u8>,
 }
 
+/// Borrows its text so reading a record allocates nothing per key.
 #[derive(Serialize, Deserialize)]
-struct KeyHeader {
-    key_id: String,
-    master_key_id: String,
+struct KeyHeader<'a> {
+    key_id: &'a str,
+    master_key_id: &'a str,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,9 +144,9 @@ struct Inner {
     end: u64,
     master: Arc<dyn MasterKeyProvider>,
     secret: Zeroizing<Vec<u8>>,
-    entries: HashMap<String, Entry>,
-    by_subject: HashMap<[u8; HASH_LEN], String>,
-    cache: HashMap<String, KeyMaterial>,
+    entries: HashMap<Uuid, Entry>,
+    by_subject: HashMap<[u8; HASH_LEN], Uuid>,
+    cache: HashMap<Uuid, KeyMaterial>,
     hook: Option<FaultHook>,
 }
 
@@ -201,27 +204,33 @@ impl KeyRegistry {
     ) -> Result<String, CryptoError> {
         let mut inner = self.lock();
         let hash = inner.subject_hash(scope, subject)?;
-        if let Some(key_id) = inner.by_subject.get(&hash).cloned() {
+        if let Some(key_id) = inner.by_subject.get(&hash).copied() {
             return match inner.entries.get(&key_id).map(|entry| entry.state) {
-                Some(KeyState::Active) => Ok(key_id),
-                _ => Err(CryptoError::KeyGroupLocked { key_id }),
+                Some(KeyState::Active) => Ok(key_id.to_string()),
+                _ => Err(CryptoError::KeyGroupLocked {
+                    key_id: key_id.to_string(),
+                }),
             };
         }
-        inner.add_key(Some(hash))
+        inner.add_key(Some(hash)).map(|key_id| key_id.to_string())
     }
 
     /// A new group for rows that have no subject. It is never found again by
     /// lookup, only by the id the caller stores with the row.
     pub fn new_event_key(&self) -> Result<String, CryptoError> {
-        self.lock().add_key(None)
+        self.lock().add_key(None).map(|key_id| key_id.to_string())
     }
 
     pub fn open_key(&self, key_id: &str) -> Result<KeyLookup, CryptoError> {
-        self.lock().open_key(key_id)
+        match parse_key_id(key_id) {
+            Some(key_id) => self.lock().open_key(key_id),
+            None => Ok(KeyLookup::Missing),
+        }
     }
 
     pub fn state(&self, key_id: &str) -> Option<KeyState> {
-        self.lock().entries.get(key_id).map(|entry| entry.state)
+        let key_id = parse_key_id(key_id)?;
+        self.lock().entries.get(&key_id).map(|entry| entry.state)
     }
 
     /// Marks a group so no writer may use it and readers treat its rows as
@@ -229,8 +238,9 @@ impl KeyRegistry {
     pub fn begin_destroy(&self, key_id: &str) -> Result<(), CryptoError> {
         let _gate = self.write_gate();
         let mut inner = self.lock();
-        match inner.state_of(key_id)? {
-            KeyState::Active => inner.set_state(key_id, KeyState::Destroying),
+        let id = inner.resolve(key_id)?;
+        match inner.state_of(id)? {
+            KeyState::Active => inner.set_state(id, KeyState::Destroying),
             KeyState::Destroying | KeyState::Destroyed => Ok(()),
         }
     }
@@ -240,9 +250,10 @@ impl KeyRegistry {
     /// re-run after a crash at any step finishes the job.
     pub fn finish_destroy(&self, key_id: &str) -> Result<(), CryptoError> {
         let mut inner = self.lock();
-        match inner.state_of(key_id)? {
+        let id = inner.resolve(key_id)?;
+        match inner.state_of(id)? {
             KeyState::Destroyed => Ok(()),
-            KeyState::Active | KeyState::Destroying => inner.destroy(key_id),
+            KeyState::Active | KeyState::Destroying => inner.destroy(id),
         }
     }
 
@@ -258,17 +269,16 @@ impl KeyRegistry {
     pub fn cancel_destroy(&self, key_id: &str) -> Result<(), CryptoError> {
         let _gate = self.write_gate();
         let mut inner = self.lock();
-        match inner.state_of(key_id)? {
+        let id = inner.resolve(key_id)?;
+        match inner.state_of(id)? {
             KeyState::Destroyed => Err(CryptoError::KeyDestroyed {
                 key_id: key_id.to_owned(),
             }),
             KeyState::Active => Ok(()),
-            KeyState::Destroying if inner.listed_in_index(key_id)? => {
-                Err(CryptoError::KeyDestroyed {
-                    key_id: key_id.to_owned(),
-                })
-            }
-            KeyState::Destroying => inner.set_state(key_id, KeyState::Active),
+            KeyState::Destroying if inner.listed_in_index(id)? => Err(CryptoError::KeyDestroyed {
+                key_id: key_id.to_owned(),
+            }),
+            KeyState::Destroying => inner.set_state(id, KeyState::Active),
         }
     }
 
@@ -290,7 +300,7 @@ impl Inner {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        let bytes = Zeroizing::new(fs::read(&path)?);
+        let len = file.metadata()?.len();
         let mut inner = Self {
             file,
             path,
@@ -303,7 +313,7 @@ impl Inner {
             cache: HashMap::new(),
             hook,
         };
-        if bytes.len() < FILE_HEADER_LEN || all_zero(&bytes) {
+        if len < FILE_HEADER_LEN as u64 || inner.zeros_from(0, len)? {
             // The file is new, or a crash cut its creation short.
             inner.ensure_no_sealed_records(dir)?;
             inner.file.set_len(0)?;
@@ -312,7 +322,7 @@ impl Inner {
             inner.checkpoint(Point::DirectorySync)?;
             sync_dir(dir)?;
         } else {
-            inner.load(&bytes)?;
+            inner.load(len)?;
             if inner.secret.is_empty() {
                 if !inner.entries.is_empty() {
                     return Err(
@@ -367,47 +377,60 @@ impl Inner {
         Ok(())
     }
 
-    /// Reads every record, rebuilding the index. A final record cut short or
+    /// Streams every record, rebuilding the index. A final record cut short or
     /// zeroed from some point on, or a tail of nothing but zeros, is a torn
     /// append and is dropped; any other complete record that fails its CRC is
     /// damage, wherever it sits.
-    fn load(&mut self, bytes: &[u8]) -> Result<(), CryptoError> {
-        if &bytes[..MAGIC.len()] != MAGIC {
+    fn load(&mut self, len: u64) -> Result<(), CryptoError> {
+        let mut reader = BufReader::with_capacity(READ_CHUNK_LEN, self.file.try_clone()?);
+        let mut file_header = [0u8; FILE_HEADER_LEN];
+        reader.read_exact(&mut file_header)?;
+        if &file_header[..MAGIC.len()] != MAGIC {
             return Err(self.corrupt("the file does not start with the registry magic"));
         }
-        let version = u32::from_le_bytes(
-            bytes[MAGIC.len()..FILE_HEADER_LEN]
-                .try_into()
-                .expect("four bytes"),
-        );
+        let version =
+            u32::from_le_bytes(file_header[MAGIC.len()..].try_into().expect("four bytes"));
         if version != FORMAT_VERSION {
             return Err(self.corrupt(&format!("unsupported format version {version}")));
         }
-        let mut offset = FILE_HEADER_LEN;
-        while offset < bytes.len() {
-            let Some(record) = self.parse_record(bytes, offset)? else {
+        let mut offset = FILE_HEADER_LEN as u64;
+        let mut scratch = Scratch::default();
+        while offset < len {
+            let Some(record) = self.read_record(&mut reader, offset, len, &mut scratch)? else {
                 tracing::warn!(path = %self.path.display(), offset, "discarding a torn final registry record");
-                self.file.set_len(offset as u64)?;
+                self.file.set_len(offset)?;
                 self.file.sync_all()?;
                 break;
             };
-            self.apply(&record, offset)?;
-            offset += record.total_len;
+            self.apply(record.tag, &scratch, offset)?;
+            offset += record.total_len as u64;
         }
-        self.end = offset as u64;
+        self.end = offset;
         Ok(())
     }
 
-    fn parse_record(&self, bytes: &[u8], offset: usize) -> Result<Option<Record>, CryptoError> {
-        let rest = &bytes[offset..];
+    /// Reads the record at `offset` into `scratch`, or `None` for a torn one.
+    fn read_record(
+        &self,
+        reader: &mut impl Read,
+        offset: u64,
+        len: u64,
+        scratch: &mut Scratch,
+    ) -> Result<Option<Record>, CryptoError> {
         // A power loss can keep an append's new length and lose its bytes,
         // which then read as zeros. No record starts with a zero tag.
-        if rest.len() < RECORD_PREFIX_LEN || all_zero(rest) {
+        if len - offset < RECORD_PREFIX_LEN as u64 {
             return Ok(None);
         }
-        let tag = rest[0];
+        let mut prefix = [0u8; RECORD_PREFIX_LEN];
+        reader.read_exact(&mut prefix)?;
+        let tag = prefix[0];
+        if tag == 0 && self.zeros_from(offset, len)? {
+            return Ok(None);
+        }
         let header_len =
-            u32::from_le_bytes(rest[1..RECORD_PREFIX_LEN].try_into().expect("four bytes")) as usize;
+            u32::from_le_bytes(prefix[1..RECORD_PREFIX_LEN].try_into().expect("four bytes"))
+                as usize;
         if !matches!(tag, TAG_SECRET | TAG_KEY | TAG_STATE) {
             return Err(self.corrupt(&format!("unknown record tag {tag} at offset {offset}")));
         }
@@ -418,58 +441,81 @@ impl Inner {
         }
         let slot_len = if tag == TAG_KEY { SLOT_LEN } else { 0 };
         let total_len = RECORD_PREFIX_LEN + header_len + CRC_BYTES + slot_len;
-        if rest.len() < total_len {
+        if len - offset < total_len as u64 {
             return Ok(None);
         }
-        let covered = RECORD_PREFIX_LEN + header_len;
-        let stored = u32::from_le_bytes(
-            rest[covered..covered + CRC_BYTES]
-                .try_into()
-                .expect("four bytes"),
-        );
-        if crc32fast::hash(&rest[..covered]) != stored {
-            if all_zero(&rest[covered..]) {
+        let covered = (RECORD_PREFIX_LEN + header_len) as u64;
+        scratch.header.resize(header_len, 0);
+        reader.read_exact(&mut scratch.header)?;
+        let mut stored = [0u8; CRC_BYTES];
+        reader.read_exact(&mut stored)?;
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&prefix);
+        crc.update(&scratch.header);
+        if crc.finalize() != u32::from_le_bytes(stored) {
+            if self.zeros_from(offset + covered, len)? {
                 return Ok(None);
             }
             return Err(self.corrupt(&format!("record at offset {offset} fails its checksum")));
         }
-        // The CRC skips the slot, so a key append that lost only its slot
-        // passes it. A destroyed key has a zeroed slot too and must be kept.
-        if tag == TAG_KEY && all_zero(&rest[covered + CRC_BYTES..]) {
-            let header: KeyHeader = decode(&rest[RECORD_PREFIX_LEN..covered])?;
-            if !self.listed_in_index(&header.key_id)? {
-                return Ok(None);
+        if tag == TAG_KEY {
+            reader.read_exact(&mut scratch.slot)?;
+            // The CRC skips the slot, so a key append that lost only its slot
+            // passes it. A destroyed key has a zeroed slot too and must be kept.
+            let slot_end = offset + total_len as u64;
+            if all_zero(&scratch.slot) && self.zeros_from(slot_end, len)? {
+                let header: KeyHeader = decode(&scratch.header)?;
+                let Some(key_id) = parse_key_id(header.key_id) else {
+                    return Err(self.corrupt("a key record holds an id that is not a uuid"));
+                };
+                if !self.listed_in_index(key_id)? {
+                    return Ok(None);
+                }
             }
         }
-        Ok(Some(Record {
-            tag,
-            header: rest[RECORD_PREFIX_LEN..covered].to_vec(),
-            slot: (slot_len > 0).then(|| rest[covered + CRC_BYTES..total_len].to_vec()),
-            total_len,
-        }))
+        Ok(Some(Record { tag, total_len }))
     }
 
-    fn apply(&mut self, record: &Record, offset: usize) -> Result<(), CryptoError> {
-        match record.tag {
+    /// Whether every byte from `from` to `len` is zero.
+    fn zeros_from(&self, from: u64, len: u64) -> Result<bool, CryptoError> {
+        let mut chunk = [0u8; READ_CHUNK_LEN];
+        let mut at = from;
+        while at < len {
+            let take = chunk.len().min((len - at) as usize);
+            self.file.read_exact_at(&mut chunk[..take], at)?;
+            if !all_zero(&chunk[..take]) {
+                return Ok(false);
+            }
+            at += take as u64;
+        }
+        Ok(true)
+    }
+
+    fn apply(&mut self, tag: u8, scratch: &Scratch, offset: u64) -> Result<(), CryptoError> {
+        match tag {
             TAG_SECRET => {
-                let header: SecretHeader = decode(&record.header)?;
+                let header: SecretHeader = decode(&scratch.header)?;
                 self.check_master(&header.master_key_id)?;
                 self.secret = self
                     .master
                     .unwrap(SECRET_AAD, &Wrapped::from_bytes(header.wrapped))?;
             }
             TAG_KEY => {
-                let header: KeyHeader = decode(&record.header)?;
-                self.check_master(&header.master_key_id)?;
-                let slot = record.slot.as_deref().expect("a key record has a slot");
+                let header: KeyHeader = decode(&scratch.header)?;
+                self.check_master(header.master_key_id)?;
+                let Some(key_id) = parse_key_id(header.key_id) else {
+                    return Err(self.corrupt("a key record holds an id that is not a uuid"));
+                };
                 let slot_offset =
-                    (offset + RECORD_PREFIX_LEN + record.header.len() + CRC_BYTES) as u64;
-                let hash: [u8; HASH_LEN] = slot[HASH_AT..].try_into().expect("a fixed-width hash");
+                    offset + (RECORD_PREFIX_LEN + scratch.header.len() + CRC_BYTES) as u64;
+                let hash: [u8; HASH_LEN] = scratch.slot[HASH_AT..]
+                    .try_into()
+                    .expect("a fixed-width hash");
                 if hash != [0u8; HASH_LEN] {
-                    self.by_subject.insert(hash, header.key_id.clone());
+                    self.by_subject.insert(hash, key_id);
                 }
                 self.entries.insert(
-                    header.key_id,
+                    key_id,
                     Entry {
                         state: KeyState::Active,
                         slot_offset,
@@ -477,8 +523,10 @@ impl Inner {
                 );
             }
             _ => {
-                let header: StateHeader = decode(&record.header)?;
-                let Some(entry) = self.entries.get_mut(&header.key_id) else {
+                let header: StateHeader = decode(&scratch.header)?;
+                let Some((key_id, entry)) = parse_key_id(&header.key_id)
+                    .and_then(|key_id| Some((key_id, self.entries.get_mut(&key_id)?)))
+                else {
                     return Err(
                         self.corrupt("a state record names a key the registry does not hold")
                     );
@@ -488,7 +536,7 @@ impl Inner {
                 }
                 entry.state = header.state;
                 if header.state == KeyState::Destroyed {
-                    self.by_subject.retain(|_, key_id| *key_id != header.key_id);
+                    self.by_subject.retain(|_, mapped| *mapped != key_id);
                 }
             }
         }
@@ -513,19 +561,19 @@ impl Inner {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        let listed: HashSet<&str> = listed.lines().filter(|line| !line.is_empty()).collect();
-        let mut pending: Vec<&str> = listed
+        let listed: HashSet<Uuid> = listed.lines().filter_map(parse_key_id).collect();
+        let mut pending: Vec<Uuid> = listed
             .into_iter()
             .filter(|key_id| {
                 self.entries
-                    .get(*key_id)
+                    .get(key_id)
                     .is_some_and(|entry| entry.state != KeyState::Destroyed)
             })
             .collect();
         pending.sort_unstable();
         for key_id in pending {
             tracing::warn!(
-                key = key_id,
+                key = %key_id,
                 "finishing a destroy the registry copy did not show as done"
             );
             self.destroy(key_id)?;
@@ -533,12 +581,22 @@ impl Inner {
         Ok(())
     }
 
-    fn state_of(&self, key_id: &str) -> Result<KeyState, CryptoError> {
-        self.entries
-            .get(key_id)
-            .map(|entry| entry.state)
+    /// The id of a key the caller named, if it is a well-formed id the
+    /// registry holds.
+    fn resolve(&self, key_id: &str) -> Result<Uuid, CryptoError> {
+        parse_key_id(key_id)
+            .filter(|id| self.entries.contains_key(id))
             .ok_or_else(|| CryptoError::KeyMissing {
                 key_id: key_id.to_owned(),
+            })
+    }
+
+    fn state_of(&self, key_id: Uuid) -> Result<KeyState, CryptoError> {
+        self.entries
+            .get(&key_id)
+            .map(|entry| entry.state)
+            .ok_or_else(|| CryptoError::KeyMissing {
+                key_id: key_id.to_string(),
             })
     }
 
@@ -591,52 +649,54 @@ impl Inner {
         Ok(())
     }
 
-    fn add_key(&mut self, subject_hash: Option<[u8; HASH_LEN]>) -> Result<String, CryptoError> {
-        let key_id = Uuid::now_v7().to_string();
+    fn add_key(&mut self, subject_hash: Option<[u8; HASH_LEN]>) -> Result<Uuid, CryptoError> {
+        let key_id = Uuid::now_v7();
         let data = DataKey::random()?;
         let dedup = DedupKey::random()?;
         let mut slot = Vec::with_capacity(SLOT_LEN);
         slot.extend_from_slice(
             self.master
-                .wrap(&slot_aad(&key_id, DATA_AAD), data.as_bytes())?
+                .wrap(&slot_aad(key_id, DATA_AAD), data.as_bytes())?
                 .as_bytes(),
         );
         slot.extend_from_slice(
             self.master
-                .wrap(&slot_aad(&key_id, DEDUP_AAD), dedup.as_bytes())?
+                .wrap(&slot_aad(key_id, DEDUP_AAD), dedup.as_bytes())?
                 .as_bytes(),
         );
         slot.extend_from_slice(&subject_hash.unwrap_or([0u8; HASH_LEN]));
         debug_assert_eq!(slot.len(), SLOT_LEN);
+        let mut text = Uuid::encode_buffer();
         let header = KeyHeader {
-            key_id: key_id.clone(),
-            master_key_id: self.master.master_key_id().to_owned(),
+            key_id: key_id.hyphenated().encode_lower(&mut text),
+            master_key_id: self.master.master_key_id(),
         };
-        let at = self.append(&encode_record(TAG_KEY, &header, Some(&slot))?)?;
-        let slot_offset = at + (RECORD_PREFIX_LEN + postcard_len(&header)? + CRC_BYTES) as u64;
+        let record = encode_record(TAG_KEY, &header, Some(&slot))?;
+        let slot_offset = self.end + (record.len() - SLOT_LEN) as u64;
+        self.append(&record)?;
         self.entries.insert(
-            key_id.clone(),
+            key_id,
             Entry {
                 state: KeyState::Active,
                 slot_offset,
             },
         );
         if let Some(hash) = subject_hash {
-            self.by_subject.insert(hash, key_id.clone());
+            self.by_subject.insert(hash, key_id);
         }
-        self.cache_insert(&key_id, KeyMaterial { data, dedup });
+        self.cache_insert(key_id, KeyMaterial { data, dedup });
         Ok(key_id)
     }
 
-    fn cache_insert(&mut self, key_id: &str, material: KeyMaterial) {
+    fn cache_insert(&mut self, key_id: Uuid, material: KeyMaterial) {
         if self.cache.len() >= KEY_CACHE_LIMIT {
             self.cache.clear();
         }
-        self.cache.insert(key_id.to_owned(), material);
+        self.cache.insert(key_id, material);
     }
 
-    fn open_key(&mut self, key_id: &str) -> Result<KeyLookup, CryptoError> {
-        let Some(entry) = self.entries.get(key_id) else {
+    fn open_key(&mut self, key_id: Uuid) -> Result<KeyLookup, CryptoError> {
+        let Some(entry) = self.entries.get(&key_id) else {
             return Ok(KeyLookup::Missing);
         };
         match entry.state {
@@ -644,7 +704,7 @@ impl Inner {
             KeyState::Destroyed => return Ok(KeyLookup::Destroyed),
             KeyState::Active => {}
         }
-        if let Some(material) = self.cache.get(key_id) {
+        if let Some(material) = self.cache.get(&key_id) {
             return Ok(KeyLookup::Active(material.clone()));
         }
         let mut slot = [0u8; SLOT_LEN];
@@ -665,16 +725,16 @@ impl Inner {
         Ok(KeyLookup::Active(material))
     }
 
-    fn set_state(&mut self, key_id: &str, state: KeyState) -> Result<(), CryptoError> {
+    fn set_state(&mut self, key_id: Uuid, state: KeyState) -> Result<(), CryptoError> {
         let header = StateHeader {
-            key_id: key_id.to_owned(),
+            key_id: key_id.to_string(),
             state,
         };
         self.append(&encode_record(TAG_STATE, &header, None)?)?;
-        if let Some(entry) = self.entries.get_mut(key_id) {
+        if let Some(entry) = self.entries.get_mut(&key_id) {
             entry.state = state;
         }
-        self.cache.remove(key_id);
+        self.cache.remove(&key_id);
         if state == KeyState::Destroying {
             self.checkpoint(Point::AfterDestroyingRecord)?;
         }
@@ -683,30 +743,30 @@ impl Inner {
 
     /// The destroy sequence. Each step is safe to repeat, so a crash anywhere
     /// is finished by calling this again.
-    fn destroy(&mut self, key_id: &str) -> Result<(), CryptoError> {
+    fn destroy(&mut self, key_id: Uuid) -> Result<(), CryptoError> {
         if self.state_of(key_id)? == KeyState::Active {
             self.set_state(key_id, KeyState::Destroying)?;
         }
-        self.cache.remove(key_id);
+        self.cache.remove(&key_id);
         self.record_in_index(key_id)?;
         self.checkpoint(Point::AfterIndexLine)?;
         self.wipe_slot(key_id)?;
         self.checkpoint(Point::AfterSlotOverwrite)?;
         self.set_state(key_id, KeyState::Destroyed)?;
-        self.by_subject.retain(|_, mapped| mapped != key_id);
+        self.by_subject.retain(|_, mapped| *mapped != key_id);
         Ok(())
     }
 
     /// Whether a destroy of `key_id` already reached the point of no return.
-    fn listed_in_index(&self, key_id: &str) -> Result<bool, CryptoError> {
+    fn listed_in_index(&self, key_id: Uuid) -> Result<bool, CryptoError> {
         match fs::read_to_string(&self.index_path) {
-            Ok(text) => Ok(text.lines().any(|line| line == key_id)),
+            Ok(text) => Ok(text.lines().any(|line| parse_key_id(line) == Some(key_id))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error.into()),
         }
     }
 
-    fn record_in_index(&self, key_id: &str) -> Result<(), CryptoError> {
+    fn record_in_index(&self, key_id: Uuid) -> Result<(), CryptoError> {
         let existed = self.index_path.exists();
         let mut index = OpenOptions::new()
             .create(true)
@@ -727,13 +787,13 @@ impl Inner {
         Ok(())
     }
 
-    fn wipe_slot(&mut self, key_id: &str) -> Result<(), CryptoError> {
+    fn wipe_slot(&mut self, key_id: Uuid) -> Result<(), CryptoError> {
         let offset = self
             .entries
-            .get(key_id)
+            .get(&key_id)
             .map(|entry| entry.slot_offset)
             .ok_or_else(|| CryptoError::KeyMissing {
-                key_id: key_id.to_owned(),
+                key_id: key_id.to_string(),
             })?;
         self.file.write_all_at(&[0u8; SLOT_LEN], offset)?;
         self.file.sync_all()?;
@@ -757,14 +817,37 @@ fn ends_a_line(file: &File) -> io::Result<bool> {
 
 struct Record {
     tag: u8,
-    header: Vec<u8>,
-    slot: Option<Vec<u8>>,
     total_len: usize,
+}
+
+/// Buffers reused for every record while streaming the file.
+struct Scratch {
+    header: Vec<u8>,
+    slot: [u8; SLOT_LEN],
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            header: Vec::with_capacity(MAX_HEADER_LEN),
+            slot: [0; SLOT_LEN],
+        }
+    }
+}
+
+/// The id a registry stores, which is a lowercase hyphenated uuid. Any other
+/// spelling of the same uuid is not an id of this registry.
+fn parse_key_id(text: &str) -> Option<Uuid> {
+    let id = Uuid::try_parse(text).ok()?;
+    let mut buffer = Uuid::encode_buffer();
+    (&*id.hyphenated().encode_lower(&mut buffer) == text).then_some(id)
 }
 
 /// What a slot's wrapped keys are bound to, so one key's wrap cannot stand in
 /// for another's.
-fn slot_aad(key_id: &str, purpose: &[u8]) -> Vec<u8> {
+fn slot_aad(key_id: Uuid, purpose: &[u8]) -> Vec<u8> {
+    let mut text = Uuid::encode_buffer();
+    let key_id = key_id.hyphenated().encode_lower(&mut text);
     let mut aad = Vec::with_capacity(key_id.len() + 1 + purpose.len());
     aad.extend_from_slice(key_id.as_bytes());
     aad.push(0);
@@ -788,12 +871,6 @@ fn encode_record<H: Serialize>(
         bytes.extend_from_slice(slot);
     }
     Ok(bytes)
-}
-
-fn postcard_len<H: Serialize>(header: &H) -> Result<usize, CryptoError> {
-    Ok(postcard::to_stdvec(header)
-        .map_err(CryptoError::Decode)?
-        .len())
 }
 
 fn decode<'a, H: Deserialize<'a>>(bytes: &'a [u8]) -> Result<H, CryptoError> {
