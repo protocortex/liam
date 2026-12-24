@@ -1,3 +1,4 @@
+- The first start on a database from an earlier version rewrites it once, so that it can shrink, unless it is over 256 MiB. This needs free disk space. See [Disk and retention](docs/operations/disk-and-retention.md#retention).
 # Changelog
 
 All notable changes to LIAM are recorded here. The format follows
@@ -12,9 +13,10 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Changed
 
-- The first start on a database from an earlier version rewrites it once, so that it can shrink, unless it is over 256 MiB. This needs free disk space. See [Disk and retention](docs/operations/disk-and-retention.md#retention).
+- A scan of the event log holds one batch of a Parquet segment in memory at a time, not the whole segment.
 - `liam upgrade` does not start while a delete job is open. Resume or cancel the job first.
 - `remember` refuses a `kind`, `label`, `subject`, entity name or type, or edge kind over 500 characters. `relate` refuses a `type` over the same limit.
+- The near-duplicate pass reads at most 500 nodes from the database instead of loading every change, and does not scan when no embedder is configured.
 - The text of an entity page is sealed under a key of its own, in a version 8 record of the event log. An older build refuses a log that holds one. Every other record stays at version 7. See [Event log](docs/concepts/event-log.md#entity-pages).
 - The dedup filter is sized from the number of stored hashes, so a small store holds about 12 KB for it, not about 120 KB.
 - The memory metric reads only the daemon's own process, not every process on the machine, so the sampler holds about 0.25 MB less and no longer peaks near 0.7 MB on each first sample. The metric no longer counts child processes such as `tar`.
@@ -25,20 +27,22 @@ All notable changes to LIAM are recorded here. The format follows
 - Archiving never replaces a file in `archive.dir`. When another file holds a partition's name, the partition is archived under a numbered name, so two logs can share the directory.
 - `liam setup` looks for the event log where `database_path` and `log.dir` put it. With a custom path it no longer refuses a good key and advises `liam uninstall --purge`, or makes a new key over an existing log.
 - `liam stats`, `rebuild`, `consolidate` and `key` no longer start a daemon you stopped.
+- The database file now shrinks after a retention sweep and after a delete, as the docs say. Before, it never gave free space back.
 - Running `liam setup` again restarts the daemon, so re-running `install.sh` no longer leaves the old one running.
 - Consolidation and `liamd delete` remove only snapshot files in run folders that belong to their database, so other files in `consolidation.snapshot_dir` stay. Run folders that 0.2.0 or earlier left are removed only from the default snapshot directory. In another directory, `liamd delete` keeps and names them.
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).
 - A finished delete no longer leaves the subject's name in the database, the delete job file or the daemon log. Names that an earlier version left in finished jobs are removed at the next start.
 - `liamd` logs the id of an entity when it rebuilds its page, not the name.
 - `liamd delete` ends an unfinished consolidation run before it removes the run's snapshot, so no later rollback looks for it. It refuses while a rollback is half done.
+- `liamd` in stdio mode stops cleanly on SIGTERM or SIGINT, a shutdown no longer waits out the drain for clients with no request running, and recovery of an interrupted upgrade reports on stderr instead of stdout.
 - `liamd delete` removes the store copies that `liam upgrade` keeps in the `upgrade-snapshot*` and `upgrade-failed*` folders of `~/.liam`, if they are copies of the database it deletes from. It keeps and names a folder when it cannot tell.
-- The database file now shrinks after a retention sweep and after a delete, as the docs say. Before, it never gave free space back.
 - `liamd delete` takes the requests and responses that hold the subject's name out of a daemon log written at debug level.
 - `liamd`, at start and on a delete, first finishes a rewrite of the event log that a crash cut short.
 - An episode is deleted only once it was also written longer ago than the retention time. A backdated episode now gets the full time.
 - The `remember` schema says that an `episode` expires.
 - The archive manifest stores a path relative to the log directory's parent for an archive inside it, so a moved or restored data directory still reads it. Absolute paths in older manifests still read. An older build cannot read a relative path.
 - `liamd encrypt-log` stops when a partition's WAL holds fewer events than its Parquet file, and keeps both files.
+- Declaring an entity again no longer adds a copy of its `mentions` links. They move to the new version, and the event log gets no record per link. Links that an earlier version copied stay. See [Event log](docs/concepts/event-log.md#mentions-on-a-new-version).
 - An unreachable archived partition error names the path that was looked at.
 - A key registry that has lost its secret while the log holds sealed records is refused, with no new secret made. Restore it from your `liam key export` copy.
 - A zero-filled tail in the key registry is discarded as a torn append, so `liamd` starts after a power loss that leaves one.

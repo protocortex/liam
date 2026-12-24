@@ -524,6 +524,30 @@ jobs:
             --nocapture 2>&1 | tee probe.log
           grep -q ' 1 passed' probe.log
 
+  # Linux: no weights. Seeds a 10k fact store and fails when the startup or
+  # consolidation heap peak is over its ceiling in bench/memory-peak.toml.
+  memory-peak:
+    needs: model-gate
+    if: needs.model-gate.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Memory peaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p liam-daemon --test memory_peak -- --ignored --exact \
+            startup_and_consolidation_peaks_stay_under_their_stored_ceilings \
+            --nocapture 2>&1 | tee peak.log
+          grep -q ' 1 passed' peak.log
+
   # macOS: the tests that use the real login keychain and launchd. Opt-in, so
   # no nightly or pull request run touches them.
   keychain:
