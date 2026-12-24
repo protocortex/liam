@@ -630,6 +630,37 @@ async fn seed_graph_expansion_edges(
     Ok(())
 }
 
+/// Opens a store over the seeded golden corpus and its graph expansion edges,
+/// each vector from `embedder`. For tests that exercise the recall path on a
+/// store shaped like the retrieval eval's.
+pub async fn open_golden_store(embedder: &dyn Embedder) -> anyhow::Result<DefaultGraph> {
+    use liam_store::{FixedClock, GraphConfig};
+
+    let base = Millis::now();
+    let clock = Arc::new(FixedClock::new(base));
+    let store =
+        DefaultGraph::open_with_clock(":memory:", GraphConfig::new(embedder.dims()), clock.clone())
+            .await?;
+    let ids = seed_corpus(
+        &store,
+        &clock,
+        base,
+        Some(embedder),
+        &mut EmbedTimings::default(),
+    )
+    .await?;
+    seed_graph_expansion_edges(&store, &ids).await?;
+    Ok(store)
+}
+
+/// The query text of every golden question that runs without a knob, in order.
+pub fn golden_query_texts() -> impl Iterator<Item = &'static str> {
+    QUESTIONS
+        .iter()
+        .filter(|q| matches!(q.knob, Knob::None))
+        .map(|q| q.query_text)
+}
+
 /// Turn one question's raw `query_explained` hits into the
 /// `retrieved`/`relevant` pair the metric functions (`precision_at_k`,
 /// `recall_at_k`, `reciprocal_rank`) expect. Shared by both tiers for the

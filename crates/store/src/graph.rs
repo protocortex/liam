@@ -259,6 +259,23 @@ fn live_at(alias: &str, t: usize) -> String {
     )
 }
 
+/// `?first,?first+1,...` for `count` bound parameters, as the body of an `IN`.
+pub(crate) fn placeholders(first: usize, count: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(count * PLACEHOLDER_WIDTH_ESTIMATE);
+    for index in first..first + count {
+        if index > first {
+            out.push(',');
+        }
+        let _ = write!(out, "?{index}");
+    }
+    out
+}
+
+/// Room per placeholder for a comma, a `?` and a three-digit index.
+const PLACEHOLDER_WIDTH_ESTIMATE: usize = 5;
+
 /// Scope-hierarchy read predicate: `col` matches the scope bound at `?{n}`
 /// exactly, or is a descendant separated by `/` (e.g. `work` also matches
 /// `work/liam`, but not `work-archive`). SQLite lets a numbered placeholder
@@ -1327,9 +1344,9 @@ impl<B: Backend> Graph<B> {
     ) -> Result<Vec<NodeId>> {
         let rows = self
             .backend
-            .query(
+            .query_owned(
                 &neighbors_sql(include_inferred),
-                &[seed.as_str().into(), as_of.into()],
+                vec![seed.as_str().into(), as_of.into()],
             )
             .await?;
         ids_from(&rows)
@@ -1356,7 +1373,7 @@ impl<B: Backend> Graph<B> {
             let mut params: Vec<Value> = frontier.iter().map(|id| id.as_str().into()).collect();
             params.push(crate::types::relation::SAME_AS.into());
             params.push(as_of.into());
-            let rows = self.backend.query(&sql, &params).await?;
+            let rows = self.backend.query_owned(&sql, params).await?;
             let mut next_frontier = Vec::new();
             for id in ids_from(&rows)? {
                 if visited.insert(id.clone()) {
@@ -1401,7 +1418,7 @@ impl<B: Backend> Graph<B> {
             filters.push_str(&format!(" AND {}", scope_within("n.scope", next)));
             params.push(scope.into());
         }
-        filters.push_str(&row_not_inferred("n", include_inferred));
+        push_row_not_inferred(&mut filters, "n", include_inferred);
         let sql = format!(
             "SELECT n.id FROM nodes_fts
              JOIN nodes n ON n.rowid = nodes_fts.rowid
@@ -1409,7 +1426,7 @@ impl<B: Backend> Graph<B> {
              ORDER BY bm25(nodes_fts), n.rowid LIMIT ?3",
             live = live_at("n", 2),
         );
-        let rows = self.backend.query(&sql, &params).await?;
+        let rows = self.backend.query_owned(&sql, params).await?;
         ids_from(&rows)
     }
 
@@ -1423,16 +1440,13 @@ impl<B: Backend> Graph<B> {
         let ids: Vec<&str> = ids.collect();
         let mut out = HashMap::with_capacity(ids.len());
         for chunk in ids.chunks(CHUNK) {
-            let placeholders = (1..=chunk.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let placeholders = placeholders(1, chunk.len());
             let params: Vec<Value> = chunk.iter().map(|id| (*id).into()).collect();
             let rows = self
                 .backend
-                .query(
+                .query_owned(
                     &format!("SELECT id, rowid FROM nodes WHERE id IN ({placeholders})"),
-                    &params,
+                    params,
                 )
                 .await?;
             for row in &rows {
@@ -1452,14 +1466,11 @@ impl<B: Backend> Graph<B> {
         let ids: Vec<&str> = ids.collect();
         let mut out = HashMap::new();
         for chunk in ids.chunks(CHUNK) {
-            let placeholders = (1..=chunk.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let placeholders = placeholders(1, chunk.len());
             let params: Vec<Value> = chunk.iter().map(|id| (*id).into()).collect();
             let rows = self
                 .backend
-                .query(
+                .query_owned(
                     &format!(
                         "SELECT l.node_id, SUM(CASE WHEN f.correct = 1 THEN 1 ELSE -1 END)
                          FROM node_lineage l
@@ -1467,7 +1478,7 @@ impl<B: Backend> Graph<B> {
                          WHERE f.counted = 1 AND l.node_id IN ({placeholders})
                          GROUP BY l.node_id"
                     ),
-                    &params,
+                    params,
                 )
                 .await?;
             for row in &rows {
@@ -1495,15 +1506,8 @@ impl<B: Backend> Graph<B> {
             // `?1` is the live-at instant; `?2..` are the ids; the scope and
             // kind filters, if any, take the parameters after those.
             let mut params: Vec<Value> = vec![now.into()];
-            let placeholders = chunk
-                .iter()
-                .enumerate()
-                .map(|(i, id)| {
-                    params.push(id.as_str().into());
-                    format!("?{}", i + 2)
-                })
-                .collect::<Vec<_>>()
-                .join(",");
+            params.extend(chunk.iter().map(|id| Value::from(id.as_str())));
+            let placeholders = placeholders(2, chunk.len());
             // Both filters are applied HERE, not only on the retrieval paths:
             // graph expansion adds a seed's neighbours to the candidate set
             // without consulting the query at all, so a neighbour of another
@@ -1525,31 +1529,29 @@ impl<B: Backend> Graph<B> {
                  ORDER BY rowid",
                 live = live_at("nodes", 1),
             );
-            let rows = self.backend.query(&sql, &params).await?;
-            let row_ids: Vec<String> = rows
+            let rows = self.backend.query_owned(&sql, params).await?;
+            let row_ids: Vec<&str> = rows
                 .iter()
-                .map(|row| row.get_string(0))
+                .map(|row| row.get_str(0))
                 .collect::<Result<_>>()?;
-            let mut listed = self
-                .listed_events(&row_ids.iter().map(String::as_str).collect::<Vec<_>>())
-                .await?;
-            for row in &rows {
-                let events = listed.remove(&row.get_string(0)?).unwrap_or_default();
+            let mut listed = self.listed_events(&row_ids).await?;
+            for mut row in rows {
+                let events = listed.remove(row.get_str(0)?).unwrap_or_default();
                 out.push(Candidate {
                     rowid: row.get_i64(8)?,
-                    id: NodeId::from_raw(row.get_string(0)?),
-                    kind: row.get_string(1)?,
-                    label: row.get_string(2)?,
+                    id: NodeId::from_raw(row.take_string(0)?),
+                    kind: row.take_string(1)?,
+                    label: row.take_string(2)?,
                     retrieved: retrieved(
-                        Derivation::parse(&row.get_string(10)?)?,
-                        row.get_string(3)?,
+                        Derivation::parse(row.get_str(10)?)?,
+                        row.take_string(3)?,
                         events,
                     ),
-                    scope: opt_string(row, 4)?,
-                    attributes: serde_json::from_str(&row.get_string(5)?)?,
-                    confidence: row_f64(row, 6),
+                    scope: opt_string(&row, 4)?,
+                    attributes: serde_json::from_str(row.get_str(5)?)?,
+                    confidence: row_f64(&row, 6),
                     valid_from: Millis(row.get_i64(7)?),
-                    producer: row.get_string(9)?,
+                    producer: row.take_string(9)?,
                 });
             }
         }
@@ -2503,53 +2505,74 @@ struct Filter<'a> {
 
 /// The nodes one live edge away from `?1` at `?2`, in either direction.
 fn neighbors_sql(include_inferred: bool) -> String {
-    let dst_ok = not_inferred("edges.dst", include_inferred);
-    let src_ok = not_inferred("edges.src", include_inferred);
-    format!(
-        "SELECT dst FROM edges WHERE src = ?1 AND tx_from <= ?2 AND tx_to > ?2{dst_ok}
-         UNION SELECT src FROM edges WHERE dst = ?1 AND tx_from <= ?2 AND tx_to > ?2{src_ok}"
-    )
+    let mut sql = String::with_capacity(NEIGHBORS_SQL_CAPACITY);
+    sql.push_str("SELECT dst FROM edges WHERE src = ?1 AND tx_from <= ?2 AND tx_to > ?2");
+    push_not_inferred(&mut sql, "edges.dst", include_inferred);
+    sql.push_str(" UNION SELECT src FROM edges WHERE dst = ?1 AND tx_from <= ?2 AND tx_to > ?2");
+    push_not_inferred(&mut sql, "edges.src", include_inferred);
+    sql
 }
+
+/// Room for `neighbors_sql` with both inferred filters, so it grows at most once.
+const NEIGHBORS_SQL_CAPACITY: usize = 480;
 
 /// One step of the `same_as` walk from `frontier_len` ids, then the edge type and the instant.
 fn same_as_sql(frontier_len: usize, include_inferred: bool) -> String {
-    let dst_ok = not_inferred("edges.dst", include_inferred);
-    let src_ok = not_inferred("edges.src", include_inferred);
-    let placeholders = (1..=frontier_len)
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    use std::fmt::Write as _;
+
+    let placeholders = placeholders(1, frontier_len);
     let type_idx = frontier_len + 1;
     let as_of_idx = frontier_len + 2;
-    format!(
-        "SELECT dst FROM edges WHERE src IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}{dst_ok}
-         UNION SELECT src FROM edges WHERE dst IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}{src_ok}"
-    )
+    let mut sql = String::with_capacity(NEIGHBORS_SQL_CAPACITY + 2 * placeholders.len());
+    let _ = write!(
+        sql,
+        "SELECT dst FROM edges WHERE src IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}"
+    );
+    push_not_inferred(&mut sql, "edges.dst", include_inferred);
+    let _ = write!(
+        sql,
+        "
+         UNION SELECT src FROM edges WHERE dst IN ({placeholders}) AND type = ?{type_idx} AND tx_from <= ?{as_of_idx} AND tx_to > ?{as_of_idx}"
+    );
+    push_not_inferred(&mut sql, "edges.src", include_inferred);
+    sql
 }
 
-/// A predicate that leaves out an inferred node named by `column`, an edge end,
-/// or nothing when inferred nodes are wanted. `column` names its table, since
-/// the subquery reads another. The lookup is by id: `NOT IN` over the inferred
-/// rows scans all of `nodes` on every call.
-fn not_inferred(column: &str, include_inferred: bool) -> String {
+/// Appends a predicate that leaves out an inferred node named by `column`, an
+/// edge end, or nothing when inferred nodes are wanted. `column` names its
+/// table, since the subquery reads another. The lookup is by id: `NOT IN` over
+/// the inferred rows scans all of `nodes` on every call.
+fn push_not_inferred(sql: &mut String, column: &str, include_inferred: bool) {
+    use std::fmt::Write as _;
+
     if include_inferred {
-        return String::new();
+        return;
     }
-    format!(
+    let _ = write!(
+        sql,
         " AND NOT EXISTS (SELECT 1 FROM nodes WHERE nodes.id = {column} AND nodes.derivation = '{}')",
         Derivation::Inferred.as_str()
-    )
+    );
 }
 
-/// `not_inferred` for a query that already reads the `nodes` row as `alias`.
-fn row_not_inferred(alias: &str, include_inferred: bool) -> String {
+/// `push_not_inferred` for a query that already reads the `nodes` row as `alias`.
+fn push_row_not_inferred(sql: &mut String, alias: &str, include_inferred: bool) {
+    use std::fmt::Write as _;
+
     if include_inferred {
-        return String::new();
+        return;
     }
-    format!(
+    let _ = write!(
+        sql,
         " AND {alias}.derivation != '{}'",
         Derivation::Inferred.as_str()
-    )
+    );
+}
+
+fn row_not_inferred(alias: &str, include_inferred: bool) -> String {
+    let mut sql = String::new();
+    push_row_not_inferred(&mut sql, alias, include_inferred);
+    sql
 }
 
 /// A stored row's text as the type its derivation says it is. An inferred row
@@ -2654,12 +2677,26 @@ fn opt_string(row: &Row, i: usize) -> Result<Option<String>> {
 /// The consolidation probes share this function, so they get the same dedupe.
 fn fts5_query(text: &str) -> String {
     let mut seen = HashSet::new();
-    text.split_whitespace()
-        .map(str::to_lowercase)
-        .filter(|t| seen.insert(t.clone()))
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(" OR ")
+    let mut query = String::with_capacity(text.len() * 2);
+    for word in text.split_whitespace() {
+        let token = word.to_lowercase();
+        if seen.contains(&token) {
+            continue;
+        }
+        if !query.is_empty() {
+            query.push_str(" OR ");
+        }
+        query.push('"');
+        for c in token.chars() {
+            if c == '"' {
+                query.push('"');
+            }
+            query.push(c);
+        }
+        query.push('"');
+        seen.insert(token);
+    }
+    query
 }
 
 /// Turn live edge rows of `(src, dst, type)` into the dense node labels and the

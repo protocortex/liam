@@ -32,6 +32,9 @@ fn ratio(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then(|| part as f64 / whole as f64)
 }
 
+/// Most timings a window keeps, which sizes the stack buffer a percentile sorts.
+pub const MAX_TIMINGS: usize = 50;
+
 /// The most recent timings of one operation, in milliseconds.
 #[derive(Debug)]
 pub struct LatencyWindow {
@@ -40,9 +43,10 @@ pub struct LatencyWindow {
 }
 
 impl LatencyWindow {
-    /// Keeps at least one timing, whatever `capacity` says.
+    /// Keeps at least one timing and at most `MAX_TIMINGS`, whatever
+    /// `capacity` says.
     pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
+        let capacity = capacity.clamp(1, MAX_TIMINGS);
         Self {
             capacity,
             timings: VecDeque::with_capacity(capacity),
@@ -61,7 +65,11 @@ impl LatencyWindow {
         if self.timings.is_empty() {
             return None;
         }
-        let mut sorted: Vec<f64> = self.timings.iter().copied().collect();
+        let mut buffer = [0.0; MAX_TIMINGS];
+        let sorted = &mut buffer[..self.timings.len()];
+        for (slot, timing) in sorted.iter_mut().zip(&self.timings) {
+            *slot = *timing;
+        }
         sorted.sort_by(f64::total_cmp);
         let rank = (usize::try_from(percent).ok()? * sorted.len()).div_ceil(100);
         sorted.get(rank.max(1) - 1).copied()
