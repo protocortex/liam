@@ -255,3 +255,18 @@ fn a_directory_adds_up_every_file_under_it_and_a_missing_one_is_empty() {
     assert_eq!(present.value, 123.0);
     assert_eq!(missing.value, 0.0);
 }
+
+#[test]
+fn a_percentile_allocates_nothing() {
+    // Arrange
+    let window = window_of(1..=50);
+
+    // Act
+    let before = crate::alloc_count::allocations();
+    let p95 = window.percentile(95);
+    let allocated = crate::alloc_count::allocations() - before;
+
+    // Assert
+    assert_eq!(p95, Some(48.0));
+    assert_eq!(allocated, 0);
+}

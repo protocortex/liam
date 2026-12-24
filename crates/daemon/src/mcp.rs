@@ -15,6 +15,8 @@
 mod admin;
 #[cfg(test)]
 mod admin_tests;
+#[cfg(test)]
+mod alloc_tests;
 mod argument_errors;
 mod consolidate;
 #[cfg(test)]

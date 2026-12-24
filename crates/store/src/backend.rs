@@ -61,6 +61,11 @@ pub trait Backend: Send + Sync + Sized {
     /// Read. Does not serialize with writes or with other reads; see the
     /// trait's concurrency contract above.
     async fn query(&self, sql: &str, params: &[Value]) -> Result<Vec<Row>>;
+    /// `query` for a caller that has no further use for `params`, so a backend
+    /// can move the values into the statement instead of copying them.
+    async fn query_owned(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Row>> {
+        self.query(sql, &params).await
+    }
     /// Write. Serializes with every other write; see the trait's
     /// concurrency contract above.
     async fn execute_batch(&self, sql: &str) -> Result<()>;
