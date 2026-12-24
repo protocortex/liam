@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "liam-daemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "liam-log"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "arrow-array",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "liam-model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "fastembed",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "liam-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "futures-util",
