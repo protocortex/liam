@@ -18,6 +18,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Fixed
 
+- `liam setup` looks for the event log where `database_path` and `log.dir` put it. With a custom path it no longer refuses a good key and advises `liam uninstall --purge`, or makes a new key over an existing log.
 - `liam stats`, `rebuild`, `consolidate` and `key` no longer start a daemon you stopped.
 - Running `liam setup` again restarts the daemon, so re-running `install.sh` no longer leaves the old one running.
 - `liamd delete` removes what the entity pages of other subjects quote about the deleted one, from the database, the log and the archive. The entity keeps its row and its other mentions, and the next maintenance run writes its page again from the memories that are left. Pages an earlier version wrote are covered too. See [Deleting a subject](docs/operations/deleting-a-subject.md).

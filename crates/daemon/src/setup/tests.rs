@@ -605,11 +605,14 @@ fn failing_keychain() -> Arc<FakeKeychain> {
 /// Seeds the registry in `data/log` with the key in `keychain`, as a daemon
 /// that ran earlier would have.
 fn seed_registry(home: &Path, keychain: &Arc<dyn KeychainItems>) {
-    let log_dir = home.join(".liam/data/log");
-    std::fs::create_dir_all(&log_dir).unwrap();
+    seed_registry_in(&home.join(".liam/data/log"), keychain);
+}
+
+fn seed_registry_in(log_dir: &Path, keychain: &Arc<dyn KeychainItems>) {
+    std::fs::create_dir_all(log_dir).unwrap();
     let master =
         KeychainMaster::open_or_create(keychain, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
-    liam_log::crypto::KeyRegistry::open(&log_dir, Arc::new(master)).unwrap();
+    liam_log::crypto::KeyRegistry::open(log_dir, Arc::new(master)).unwrap();
 }
 
 fn stored_key(fakes: &Fakes) -> Option<Vec<u8>> {
@@ -638,6 +641,54 @@ fn an_existing_keychain_item_that_matches_the_registry_is_adopted() {
     assert_eq!(fakes.keychain.adds.load(Ordering::SeqCst), adds);
     let config = std::fs::read_to_string(home.path().join(".liam/liam.toml")).unwrap();
     assert!(config.contains("master_key = \"keychain\""), "{config}");
+}
+
+/// Configs that move the log, each with where it then lives under the home.
+const MOVED_LOGS: [(&str, &str); 4] = [
+    ("[log]\ndir = \"~/custom-log\"\n", "custom-log"),
+    ("[log]\ndir = \"wal\"\n", ".liam/data/wal"),
+    ("database_path = \"store/a.db\"\n", ".liam/store/a.log"),
+    ("", ".liam/data/liam.log"),
+];
+
+#[test]
+fn a_key_that_matches_the_log_where_the_config_puts_it_is_adopted() {
+    for (config, log_dir) in MOVED_LOGS {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        let fakes = Fakes::default();
+        let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
+        write_config(home.path(), config);
+        seed_registry_in(&home.path().join(log_dir), &keychain);
+        let before = stored_key(&fakes);
+
+        // Act
+        let result = run(home.path(), &fakes, &options());
+
+        // Assert
+        assert!(result.is_ok(), "{config:?}: {result:?}");
+        assert_eq!(stored_key(&fakes), before, "{config:?}");
+    }
+}
+
+#[test]
+fn a_moved_log_with_no_key_is_refused_and_no_new_key_is_made() {
+    for (config, log_dir) in MOVED_LOGS {
+        // Arrange
+        let home = tempfile::tempdir().unwrap();
+        let fakes = Fakes::default();
+        write_config(home.path(), config);
+        let log_dir = home.path().join(log_dir);
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join(REGISTRY_FILE), "").unwrap();
+
+        // Act
+        let result = run(home.path(), &fakes, &options());
+
+        // Assert
+        assert!(result.is_err(), "{config:?}");
+        assert!(stored_key(&fakes).is_none(), "{config:?}");
+    }
 }
 
 #[test]
@@ -1524,7 +1575,10 @@ fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
     let mut fakes = Fakes::default();
     let keychain: Arc<dyn KeychainItems> = fakes.keychain.clone();
     seed_registry(home.path(), &keychain);
-    let config = write_config(home.path(), "[embedder]\nprovider = \"local\"\n");
+    let config = write_config(
+        home.path(),
+        "[embedder]\nprovider = \"local\"\n[log]\ndir = \"~/.liam/data/log\"\n",
+    );
     fakes.readiness.fail = true;
 
     // Act
@@ -1538,7 +1592,7 @@ fn an_adopted_key_that_rewrote_the_config_restores_it_on_rollback() {
     );
     assert_eq!(
         std::fs::read_to_string(config).unwrap(),
-        "[embedder]\nprovider = \"local\"\n"
+        "[embedder]\nprovider = \"local\"\n[log]\ndir = \"~/.liam/data/log\"\n"
     );
 }
 

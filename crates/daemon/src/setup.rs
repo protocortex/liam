@@ -24,7 +24,9 @@ use crate::config::{
 };
 use crate::event_log::{check_master_key, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE};
 use crate::health::{probe_health, Health};
-use crate::models::{resolve_path_with_home, EmbedderLoader, LOCAL_PROVIDER};
+use crate::models::{
+    resolve_log_dir_with_home, resolve_path_with_home, EmbedderLoader, LOCAL_PROVIDER,
+};
 use crate::receipt::{self, detect_method, InstallMethod, Receipt};
 use crate::service::launchd::{CommandRunner, Launchd, SystemRunner, HOMEBREW_BIN_DIR};
 use crate::service::{Plist, ServiceManager};
@@ -41,8 +43,6 @@ const DEFAULT_CACHE_DIR: &str = "~/.liam/models";
 const DEFAULT_PROVIDER_LINE: &str = "provider  = \"none\"";
 const LOCAL_PROVIDER_LINE: &str = "provider  = \"local\"";
 pub(crate) const SOCKET_FILE: &str = "liamd.sock";
-/// Where the log, and so its key registry, lives under `~/.liam`.
-const LOG_DIR: &str = "data/log";
 
 /// How long setup waits for the daemon to answer after the job is installed.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -685,7 +685,7 @@ impl<'a> Run<'a> {
         let configured = encryption.master_key;
         let key_file = key_file_of(&encryption, self.env.home);
         let source = configured.unwrap_or(self.options.key_source);
-        let log_dir = self.liam_dir().join(LOG_DIR);
+        let log_dir = self.log_dir(&text, &config_path, home)?;
 
         if self.key_exists(source, &key_file)? {
             self.adopt_key(source, &key_file, &log_dir, configured.is_some())?;
@@ -700,13 +700,28 @@ impl<'a> Run<'a> {
                 "a log already exists in {} but its key is missing, so no new key is made for it",
                 log_dir.display()
             );
-            self.create_key(source, &key_file, &config_path, text, configured)?;
+            self.create_key(source, &key_file, &registry, &config_path, text, configured)?;
         }
         self.say(&format!(
             "Any process running as your user can read the master key, in the keychain or in {}.",
             key_file.display()
         ));
         Ok(())
+    }
+
+    /// Where the daemon keeps the log, and so its key registry, under the
+    /// config in `text`.
+    fn log_dir(&self, text: &str, config_path: &Path, home: &str) -> anyhow::Result<PathBuf> {
+        let mut table: toml::Table = toml::from_str(text)
+            .with_context(|| format!("could not parse {}", config_path.display()))?;
+        // The key step completes this section, so it may not load as it stands.
+        table.remove("encryption");
+        let config = Config::from_value(toml::Value::Table(table), home)
+            .with_context(|| format!("could not load {}", config_path.display()))?;
+        let database = resolve_path_with_home("database_path", &config.database_path, home)?;
+        // A relative path is taken from the daemon's working directory.
+        let database = self.liam_dir().join(database);
+        resolve_log_dir_with_home(&config, &database, home)
     }
 
     fn key_exists(&self, source: MasterKeySource, key_file: &Path) -> anyhow::Result<bool> {
@@ -765,6 +780,7 @@ impl<'a> Run<'a> {
         &mut self,
         source: MasterKeySource,
         key_file: &Path,
+        registry: &Path,
         config_path: &Path,
         text: String,
         configured: Option<MasterKeySource>,
@@ -797,7 +813,7 @@ impl<'a> Run<'a> {
             }
         }
         let config_path = config_path.to_path_buf();
-        let registry = self.liam_dir().join(LOG_DIR).join(REGISTRY_FILE);
+        let registry = registry.to_path_buf();
         let out = self.env.out;
         let location = match source {
             MasterKeySource::Keychain => source.describe().to_owned(),
