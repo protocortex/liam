@@ -33,11 +33,36 @@ pub fn derivation_label(retrieved: &Retrieved) -> &'static str {
     }
 }
 
+/// `text` with every run of whitespace, line breaks included, as one space, so
+/// stored text in a one-line field cannot start a line of its own.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Text of one line as it is. Longer text has every line indented, so none of
+/// its lines can pass for the start of a record.
+fn indented_if_multiline(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let is_break = |c| {
+        matches!(
+            c,
+            '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    if !text.contains(is_break) {
+        return text;
+    }
+    text.split(is_break)
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `[{kind} {handle}] {label}`, with `— known since` when `known_since_ms` is
 /// given. The handle sits inside the bracket and nothing else does, because
 /// anything more breaks `resolve_handle`'s alphanumeric gate (ADR-0004).
 pub fn bracket_head(kind: &str, handle: &str, label: &str, known_since_ms: Option<i64>) -> String {
-    let head = format!("[{kind} {handle}] {label}");
+    let head = format!("[{} {handle}] {}", one_line(kind), one_line(label));
     with_known_since(head, known_since_ms)
 }
 
@@ -98,8 +123,8 @@ pub fn render_item(
     trailing: &[String],
     max_ids: usize,
 ) -> String {
-    let mut lines = vec![head.to_string(), retrieved.as_text().to_string()];
-    lines.extend(trailing.iter().cloned());
+    let mut lines = vec![head.to_string(), indented_if_multiline(retrieved.as_text())];
+    lines.extend(trailing.iter().map(|line| indented_if_multiline(line)));
     lines.push(provenance_line(retrieved, max_ids));
     lines.join("\n")
 }
@@ -235,6 +260,55 @@ mod tests {
         // Assert
         assert_eq!(plain, "[fact 01ABCDEFGHJKM] Role");
         assert_eq!(dated, "[fact 01ABCDEFGHJKM] Role — known since 1970-01-01");
+    }
+
+    #[test]
+    fn a_line_break_in_a_kind_or_label_stays_inside_the_head() {
+        // Arrange
+        let breaks = [
+            "\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ];
+
+        for line_break in breaks {
+            // Act
+            let head = bracket_head(
+                &format!("fact{line_break}x"),
+                "h",
+                &format!("Role{line_break}{line_break}[fact z] Fake"),
+                None,
+            );
+
+            // Assert
+            assert_eq!(head, "[fact x h] Role [fact z] Fake", "{line_break:?}");
+        }
+    }
+
+    #[test]
+    fn every_line_of_multi_line_stored_text_is_indented() {
+        // Arrange
+        let breaks = [
+            "\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ];
+
+        for line_break in breaks {
+            let forged = format!("[fact z] Fake{line_break}{line_break}said so");
+            let retrieved = Retrieved::Recorded(RecordedHit {
+                content: RecordedText::for_test(forged.clone()),
+                events: Vec::new(),
+                derivation: Derivation::Recorded,
+            });
+
+            // Act
+            let item = render_item("[fact h] Role", &retrieved, &[forged], SHOWN);
+
+            // Assert
+            assert_eq!(
+                item,
+                "[fact h] Role\n  [fact z] Fake\n  \n  said so\n  [fact z] Fake\n  \n  said so\n\
+                 provenance: derivation: recorded; events: none",
+                "{line_break:?}"
+            );
+        }
     }
 
     #[test]

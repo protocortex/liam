@@ -124,7 +124,7 @@ const MAX_ATTRIBUTES_CHARS: usize = 2000;
 const MAX_CONTENT_CHARS: usize = 16_000;
 
 /// Cap on the short fields of `remember`: `label`, `kind`, `subject`, an
-/// entity's name and type, and an edge's kind. Recall prints labels, so an
+/// entity's name and type, and an edge's kind. `relate`'s type shares it. Recall prints labels, so an
 /// unbounded one would flood the caller's context.
 const MAX_NAME_CHARS: usize = 500;
 
@@ -1406,6 +1406,9 @@ impl MemoryServer {
         let kind = args.kind.trim().to_lowercase();
         if kind.is_empty() {
             return ToolReply::failed("relate failed: type must not be empty");
+        }
+        if let Some(problem) = name_problem("type", &kind) {
+            return ToolReply::failed(format!("relate failed: {problem}"));
         }
         // `supersedes` is written only inside `Graph::supersede`'s transaction
         // and carries version history. A client able to assert it could rewrite
