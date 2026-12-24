@@ -15,9 +15,9 @@ use crate::alloc_count::allocations;
 const DIMS: usize = 8;
 const SYNTHESIS_TIMEOUT_SECS: u64 = 30;
 const RECALL_K: usize = 8;
-/// Allocations on the calling thread per recall, measured at 726 with a little
+/// Allocations on the calling thread per recall, measured at 703 with a little
 /// room; reads run on blocking threads and are not counted here.
-const RECALL_ALLOCATION_BUDGET: usize = 760;
+const RECALL_ALLOCATION_BUDGET: usize = 715;
 /// SHA-256 of every reply to the golden queries with minted ids hidden.
 const GOLDEN_REPLY_DIGEST: &str =
     "3a26519592d9cd504ca0cf8a3fc5113fd23b1ab989401e63e68fe6e1efe0bad3";
