@@ -86,6 +86,21 @@ const SOCKET_RISK: &str =
 /// once `run` has returned, kept well under launchd's 20 s ExitTimeOut.
 const BLOCKING_TASK_GRACE: Duration = Duration::from_secs(5);
 
+/// Async worker threads. The daemon's work is short I/O waits plus blocking
+/// store calls that run on the blocking pool, so more workers only idle.
+const WORKER_THREADS: usize = 2;
+/// Blocking threads: the store's read connections plus the writer, with room
+/// for one model load or maintenance job. More tasks queue instead of spawning.
+const MAX_BLOCKING_THREADS: usize = 6;
+
+fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKER_THREADS)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .enable_all()
+        .build()
+}
+
 /// How the runtime is torn down after `run` returns.
 #[derive(Debug, PartialEq, Eq)]
 enum RuntimeExit {
@@ -131,9 +146,7 @@ fn main() -> anyhow::Result<()> {
     }
     let config = Config::load(config_path.as_ref())?;
     let is_proxy = mode == cli::Mode::Proxy;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let runtime = build_runtime()?;
     let result = runtime.block_on(run(mode, config));
     if let Err(error) = &result {
         // The returned error reaches only stderr, which under launchd is the
@@ -966,6 +979,30 @@ mod tests {
         fn release(&self) {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn the_runtime_has_two_workers_and_runs_more_blocking_jobs_than_its_pool_holds() {
+        // Arrange
+        let runtime = build_runtime().unwrap();
+
+        // Act
+        let workers = runtime.metrics().num_workers();
+        let finished = runtime.block_on(async {
+            let tasks: Vec<_> = (0..MAX_BLOCKING_THREADS * 2)
+                .map(|n| tokio::task::spawn_blocking(move || n))
+                .collect();
+            let mut done = 0;
+            for task in tasks {
+                task.await.unwrap();
+                done += 1;
+            }
+            done
+        });
+
+        // Assert
+        assert_eq!(workers, 2);
+        assert_eq!(finished, MAX_BLOCKING_THREADS * 2);
     }
 
     #[test]
