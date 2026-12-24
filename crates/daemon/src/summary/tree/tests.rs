@@ -916,3 +916,66 @@ fn a_similarity_that_is_not_finite_is_negative_infinity_so_it_never_ranks() {
     assert_eq!(against_itself, f32::NEG_INFINITY);
     assert_eq!(sound.similarity(&sound), 1.0);
 }
+
+mod allocation {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// Counts the bytes the current thread asks for while a measurement runs.
+    struct Counting;
+
+    thread_local! {
+        static BYTES: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    // SAFETY: every call is forwarded to the system allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let _ = BYTES.try_with(|bytes| {
+                if let Some(total) = bytes.get() {
+                    bytes.set(Some(total + layout.size()));
+                }
+            });
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn bytes_allocated_by(work: impl FnOnce()) -> usize {
+        BYTES.with(|bytes| bytes.set(Some(0)));
+        work();
+        BYTES.with(|bytes| bytes.take()).unwrap_or(0)
+    }
+
+    const POINTS: usize = 500;
+    /// Room for the edge set and one scoring buffer, far below what a buffer
+    /// built anew for every point costs.
+    const BYTES_PER_POINT_BOUND: usize = 2 * 1024;
+
+    #[test]
+    fn linking_the_items_reuses_one_scoring_buffer_instead_of_one_per_item() {
+        // Arrange
+        let points: Vec<Point> = (0..POINTS)
+            .map(|n| point(&format!("p{n:04}"), axis(n % DIMS), 0))
+            .collect();
+
+        // Act
+        let bytes = bytes_allocated_by(|| {
+            build_graph(&points, 8, 0.5, WINDOW);
+        });
+
+        // Assert
+        assert!(
+            bytes < POINTS * BYTES_PER_POINT_BOUND,
+            "build_graph allocated {bytes} bytes for {POINTS} items"
+        );
+    }
+}

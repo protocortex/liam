@@ -263,17 +263,30 @@ pub fn build_graph(
     time_window: Millis,
 ) -> Vec<(usize, usize)> {
     let mut pairs = BTreeSet::new();
+    // One buffer for every item: a fresh one per item is a quadratic churn.
+    let mut scored: Vec<(f32, usize)> = Vec::with_capacity(points.len());
+    // The index ends the order, so it is total and a partial selection of the
+    // nearest gives the same set a full sort would.
+    let nearer = |(score_a, a): &(f32, usize), (score_b, b): &(f32, usize)| {
+        score_b
+            .total_cmp(score_a)
+            .then_with(|| points[*a].id.cmp(&points[*b].id))
+            .then_with(|| a.cmp(b))
+    };
     for (i, point) in points.iter().enumerate() {
-        let mut scored: Vec<(f32, usize)> = (0..points.len())
-            .filter(|&j| j != i)
-            .map(|j| (point.features.similarity(&points[j].features), j))
-            .collect();
-        scored.sort_by(|(score_a, a), (score_b, b)| {
-            score_b
-                .total_cmp(score_a)
-                .then_with(|| points[*a].id.cmp(&points[*b].id))
-        });
-        for &(score, j) in scored.iter().take(knn) {
+        scored.clear();
+        scored.extend(
+            (0..points.len())
+                .filter(|&j| j != i)
+                .map(|j| (point.features.similarity(&points[j].features), j)),
+        );
+        let nearest = knn.min(scored.len());
+        if nearest < scored.len() {
+            scored.select_nth_unstable_by(nearest, nearer);
+            scored.truncate(nearest);
+        }
+        scored.sort_unstable_by(nearer);
+        for &(score, j) in &scored {
             let apart = point.time.0.abs_diff(points[j].time.0);
             if score >= min_similarity && apart <= time_window.0.unsigned_abs() {
                 pairs.insert((i.min(j), i.max(j)));
