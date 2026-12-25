@@ -785,7 +785,7 @@ async fn the_maintenance_step_reports_a_stopping_daemon_so_it_is_not_recorded_do
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     let server = harness.server(store);
     let maintenance = DaemonMaintenance {
-        server: server.clone(),
+        deps: server.tick_deps(),
         policy: harness.config.gc_policy(),
         resynthesis: Resynthesis::from_config(&harness.config),
     };
@@ -807,7 +807,7 @@ async fn the_maintenance_step_is_done_when_the_daemon_keeps_running() {
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     let server = harness.server(store);
     let maintenance = DaemonMaintenance {
-        server: server.clone(),
+        deps: server.tick_deps(),
         policy: harness.config.gc_policy(),
         resynthesis: Resynthesis::from_config(&harness.config),
     };

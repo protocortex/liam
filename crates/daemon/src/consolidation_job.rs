@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use liam_log::crypto::KeyRegistry;
 
 use crate::extraction::setup::{self as extraction_setup, DaemonFiles};
+use crate::maintenance::steps::{maintenance_steps, Resynthesis, TickDeps};
 use crate::mcp::MemoryServer;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
@@ -39,12 +40,11 @@ use crate::summary::hooks::SummaryHooks;
 use crate::summary::tree::SummaryBasis;
 use crate::system_ram::SystemRam;
 use crate::tiering::hooks::TierHooks;
-use crate::{maintenance_steps, Resynthesis};
 
 /// Runs the tick's steps over the store the run guards, stamping every log
 /// write with the run's source so a rollback cancels them.
 struct DaemonMaintenance {
-    server: MemoryServer,
+    deps: TickDeps,
     policy: RetentionPolicy,
     resynthesis: Resynthesis,
 }
@@ -53,7 +53,7 @@ struct DaemonMaintenance {
 impl Maintenance for DaemonMaintenance {
     async fn run(&self, store: &DefaultGraph, source: &str) -> anyhow::Result<()> {
         let finished = maintenance_steps(
-            &self.server,
+            &self.deps,
             store,
             &self.policy,
             Some(self.resynthesis),
@@ -247,7 +247,7 @@ impl ConsolidationJob {
             relief,
         } = setup;
         let maintenance = DaemonMaintenance {
-            server: server.clone(),
+            deps: server.tick_deps(),
             policy: config.gc_policy(),
             resynthesis: Resynthesis::from_config(config),
         };

@@ -77,6 +77,7 @@ use crate::consolidation_job::ConsolidationJob;
 use crate::degraded::Degraded;
 use crate::deletion::DeletePreview;
 use crate::maintenance::page::{embed_if_loaded, PageBuilder};
+use crate::maintenance::steps::TickDeps;
 use crate::metrics::recorder::{Metrics, ToolTimer};
 use crate::metrics::sink::{Stage, Tool};
 use crate::recall::{candidate_pool, clamp_recall_k, lexical_text};
@@ -725,10 +726,22 @@ impl MemoryServer {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn page_retries(&self) -> &crate::page_retry::PageRetries {
         &self.page_retries
     }
 
+    /// What the maintenance tick needs from this server.
+    pub(crate) fn tick_deps(&self) -> TickDeps {
+        TickDeps {
+            pages: PageBuilder::new(self.embedder.clone()),
+            retries: self.page_retries.clone(),
+            shutdown: self.shutdown.clone(),
+            producer: self.producer(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn shutdown_token(&self) -> CancellationToken {
         self.shutdown.clone()
     }
