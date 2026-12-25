@@ -6,6 +6,10 @@ rules:
       # label PRs from forks. It checks out `main` only and never runs PR head
       # code (see the SAFETY note at the top of the file).
       - cla-dco.yml
+      # ci-retry reacts to a finished CI run. It checks out nothing, uses no
+      # data from the run except ids and branch names, and only reruns jobs or
+      # edits one issue.
+      - ci-retry.yml
   template-injection:
     ignore:
       # Informational findings in the same workflow: the expanded values are
