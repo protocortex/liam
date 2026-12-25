@@ -4,7 +4,7 @@
 
 ## Status
 
-LIAM is pre-1.0. The latest release is v0.2.1 (macOS on Apple Silicon). `main` carries more since. It re-extracts the memory core of the retired v0 (the archived `liam-archive` repo, a larger code-intelligence engine), rebuilt smaller with RRF fusion and a full bitemporal model.
+LIAM is pre-1.0. The latest release is v0.2.2 (macOS on Apple Silicon). `main` carries more since. It re-extracts the memory core of the retired v0 (the archived `liam-archive` repo, a larger code-intelligence engine), rebuilt smaller with RRF fusion and a full bitemporal model.
 
 What is built:
 
