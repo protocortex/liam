@@ -6,6 +6,14 @@ All notable changes to LIAM are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-25
+
+### Changed
+
+- Updated 28 Rust dependencies, including fastembed 7. `hf-hub` stays at 0.5 because 1.0 has no sync client. The GitHub Actions the workflows use are also updated.
+- `KeyRegistry` holds its master key without an `Arc`, and the keychain functions borrow it. This removes indirection and does not change behaviour or memory use.
+- The maintenance steps and entity page building live in their own module, and the consolidation job no longer depends on the MCP server. Behaviour does not change.
+
 ## [0.2.1] - 2026-12-25
 
 ### Added
