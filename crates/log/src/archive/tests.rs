@@ -267,7 +267,7 @@ async fn archived_rows_of_a_destroyed_key_still_read_as_shredded() {
     // Arrange
     let env = Env::new();
     let keys = tempfile::tempdir().unwrap();
-    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(3))).unwrap());
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Box::new(TestMaster::new(3))).unwrap());
     let plain = log_event("sealed-0", LogPayload::NodeWrite(node_row("n-0", "secret")));
     let sealed = Sealer::new(Arc::clone(&registry))
         .seal(

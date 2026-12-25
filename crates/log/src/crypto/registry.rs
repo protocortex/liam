@@ -142,7 +142,7 @@ struct Inner {
     path: PathBuf,
     index_path: PathBuf,
     end: u64,
-    master: Arc<dyn MasterKeyProvider>,
+    master: Box<dyn MasterKeyProvider>,
     secret: Zeroizing<Vec<u8>>,
     entries: HashMap<Uuid, Entry>,
     by_subject: HashMap<[u8; HASH_LEN], Uuid>,
@@ -164,13 +164,13 @@ impl KeyRegistry {
     /// is discarded, a damaged record is [`CryptoError::RegistryCorrupt`], and
     /// every key `keys.destroyed` lists is destroyed again if the registry
     /// still shows it as live.
-    pub fn open(dir: &Path, master: Arc<dyn MasterKeyProvider>) -> Result<Self, CryptoError> {
+    pub fn open(dir: &Path, master: Box<dyn MasterKeyProvider>) -> Result<Self, CryptoError> {
         Self::open_with(dir, master, None)
     }
 
     pub(crate) fn open_with(
         dir: &Path,
-        master: Arc<dyn MasterKeyProvider>,
+        master: Box<dyn MasterKeyProvider>,
         hook: Option<FaultHook>,
     ) -> Result<Self, CryptoError> {
         let mut inner = Inner::open(dir, master, hook)?;
@@ -179,6 +179,15 @@ impl KeyRegistry {
             inner: Mutex::new(inner),
             write_gate: Mutex::new(()),
         })
+    }
+
+    /// Gives the master key back, for a caller that opened the registry only
+    /// to check the key against it.
+    pub fn into_master(self) -> Box<dyn MasterKeyProvider> {
+        self.inner
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .master
     }
 
     /// Writers hold this from sealing a record until it is appended.
@@ -290,7 +299,7 @@ impl KeyRegistry {
 impl Inner {
     fn open(
         dir: &Path,
-        master: Arc<dyn MasterKeyProvider>,
+        master: Box<dyn MasterKeyProvider>,
         hook: Option<FaultHook>,
     ) -> Result<Self, CryptoError> {
         let path = dir.join(REGISTRY_FILE);

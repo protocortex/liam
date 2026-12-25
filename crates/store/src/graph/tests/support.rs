@@ -574,7 +574,7 @@ impl Env {
 /// A key registry in a directory of its own.
 pub(super) fn key_registry() -> (TempDir, Arc<KeyRegistry>) {
     let dir = TempDir::new().unwrap();
-    let registry = KeyRegistry::open(dir.path(), Arc::new(TestMaster::new(5))).expect("registry");
+    let registry = KeyRegistry::open(dir.path(), Box::new(TestMaster::new(5))).expect("registry");
     (dir, Arc::new(registry))
 }
 

@@ -17,7 +17,7 @@ mod hint_tests;
 const SCOPE: &str = "work";
 
 fn registry(dir: &std::path::Path) -> Arc<KeyRegistry> {
-    Arc::new(KeyRegistry::open(dir, Arc::new(TestMaster::new(3))).expect("registry"))
+    Arc::new(KeyRegistry::open(dir, Box::new(TestMaster::new(3))).expect("registry"))
 }
 
 struct Fixture {
