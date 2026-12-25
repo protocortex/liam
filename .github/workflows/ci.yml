@@ -80,8 +80,8 @@ jobs:
   # Decides whether the build jobs other than `test` run. Push to main is
   # already path filtered, so it always builds. A pull request or merge group
   # builds unless every changed file is docs: `*.md` anywhere, `docs/`, LICENSE, or issue templates.
-  # This job is a required check too: if it fails, every job that needs it
-  # skips, and only its own failure keeps the merge blocked.
+  # If this job fails, every job that needs it skips. `pr-gate` needs it, so
+  # its failure turns the gate red.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -301,4 +301,6 @@ jobs:
       - uses: AmplifiedEngineer/workflows/ci/gate@c3be72cd57f586e6be8d3d41900285dfcd41189d # v0.5.0
         with:
           needs: ${{ toJSON(needs) }}
-          allow-skipped: false
+          # A docs-only pull request skips coverage and macos on purpose. A
+          # push to main always builds, so the gate there accepts no skip.
+          allow-skipped: ${{ github.event_name != 'push' }}
