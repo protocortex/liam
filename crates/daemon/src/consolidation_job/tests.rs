@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::mcp::MemoryServer;
 use async_trait::async_trait;
 use liam_daemon::config::Config;
 use liam_daemon::consolidation::maintenance::refresh_clusters;
@@ -149,7 +150,8 @@ impl Harness {
                 log_dir: &log_dir_in(&self.root),
                 log: self.log.clone(),
                 embedder: embedder(),
-                server,
+                store: server.shared_store(),
+                tick: server.tick_deps(),
                 shutdown: &self.shutdown,
                 metrics,
                 relief,
@@ -979,7 +981,8 @@ fn archiving_job(
             log_dir,
             log: harness.log.clone(),
             embedder: embedder(),
-            server,
+            store: server.shared_store(),
+            tick: server.tick_deps(),
             shutdown: &harness.shutdown,
             metrics: None,
             relief: Arc::new(NoRelief),
