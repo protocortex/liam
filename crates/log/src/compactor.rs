@@ -1202,7 +1202,7 @@ pub(crate) mod tests {
         let registry = Arc::new(
             crate::crypto::KeyRegistry::open(
                 keys.path(),
-                Arc::new(crate::crypto::TestMaster::new(1)),
+                Box::new(crate::crypto::TestMaster::new(1)),
             )
             .expect("registry"),
         );

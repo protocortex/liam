@@ -309,6 +309,42 @@ pub trait KeychainItems: Send + Sync {
     fn remove(&self, service: &str, account: &str) -> Result<(), CryptoError>;
 }
 
+impl<T: KeychainItems + ?Sized> KeychainItems for Box<T> {
+    fn read(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
+        (**self).read(service, account)
+    }
+
+    fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), CryptoError> {
+        (**self).add(service, account, secret)
+    }
+
+    fn remove(&self, service: &str, account: &str) -> Result<(), CryptoError> {
+        (**self).remove(service, account)
+    }
+}
+
+impl<T: KeychainItems + ?Sized> KeychainItems for Arc<T> {
+    fn read(
+        &self,
+        service: &str,
+        account: &str,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, CryptoError> {
+        (**self).read(service, account)
+    }
+
+    fn add(&self, service: &str, account: &str, secret: &[u8]) -> Result<(), CryptoError> {
+        (**self).add(service, account, secret)
+    }
+
+    fn remove(&self, service: &str, account: &str) -> Result<(), CryptoError> {
+        (**self).remove(service, account)
+    }
+}
+
 /// An in-memory keychain for tests.
 #[derive(Default)]
 pub struct MemoryKeychain {
@@ -387,19 +423,19 @@ impl KeychainMaster {
     /// the read and the add, that key is the one used. A failed read is never
     /// retried, so a locked keychain stops here.
     pub fn open_or_create(
-        items: &Arc<dyn KeychainItems>,
+        items: &dyn KeychainItems,
         service: &str,
         account: &str,
     ) -> Result<Self, CryptoError> {
-        if let Some(key) = read_key(items.as_ref(), service, account)? {
+        if let Some(key) = read_key(items, service, account)? {
             return Ok(Self(Master::new(key)));
         }
         let key = DataKey::random()?;
         match items.add(service, account, key.as_bytes()) {
             Ok(()) => Ok(Self(Master::new(key))),
             Err(CryptoError::KeychainItemExists) => {
-                let stored = read_key(items.as_ref(), service, account)?
-                    .ok_or(CryptoError::KeychainItemMissing)?;
+                let stored =
+                    read_key(items, service, account)?.ok_or(CryptoError::KeychainItemMissing)?;
                 Ok(Self(Master::new(stored)))
             }
             Err(error) => Err(error),
@@ -409,12 +445,11 @@ impl KeychainMaster {
     /// Reads the item and fails when there is none, so a command that only
     /// copies the key never makes one.
     pub fn open_existing(
-        items: &Arc<dyn KeychainItems>,
+        items: &dyn KeychainItems,
         service: &str,
         account: &str,
     ) -> Result<Self, CryptoError> {
-        let key =
-            read_key(items.as_ref(), service, account)?.ok_or(CryptoError::KeychainItemMissing)?;
+        let key = read_key(items, service, account)?.ok_or(CryptoError::KeychainItemMissing)?;
         Ok(Self(Master::new(key)))
     }
 }

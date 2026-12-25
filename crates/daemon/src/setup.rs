@@ -206,7 +206,7 @@ pub struct SetupEnv<'a> {
     pub exe: &'a Path,
     pub version: &'a str,
     pub service: &'a dyn ServiceManager,
-    pub keychain: &'a Arc<dyn KeychainItems>,
+    pub keychain: &'a dyn KeychainItems,
     pub loader: &'a dyn EmbedderLoader,
     pub readiness: &'a dyn Readiness,
     /// Says whether the pinned model files are in the given cache directory.
@@ -755,8 +755,8 @@ impl<'a> Run<'a> {
             );
             return Ok(());
         }
-        let master: Arc<dyn MasterKeyProvider> = match source {
-            MasterKeySource::Keychain => Arc::new(
+        let master: Box<dyn MasterKeyProvider> = match source {
+            MasterKeySource::Keychain => Box::new(
                 KeychainMaster::open_existing(
                     self.env.keychain,
                     KEYCHAIN_SERVICE,
@@ -765,12 +765,12 @@ impl<'a> Run<'a> {
                 .context("could not read the master key from the keychain")?,
             ),
             MasterKeySource::File => {
-                Arc::new(FileMaster::open(key_file).with_context(|| {
+                Box::new(FileMaster::open(key_file).with_context(|| {
                     format!("could not read the key file {}", key_file.display())
                 })?)
             }
         };
-        check_master_key(log_dir, master)
+        check_master_key(log_dir, master).map(drop)
     }
 
     /// Makes a key this run owns, and records the source in the config when it
@@ -852,7 +852,7 @@ impl<'a> Run<'a> {
                     KEYCHAIN_ACCOUNT,
                 )
                 .context("could not store the master key in the keychain")?;
-                let items = Arc::clone(self.env.keychain);
+                let items = self.env.keychain;
                 Box::new(move || {
                     items
                         .remove(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
