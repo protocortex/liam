@@ -22,6 +22,14 @@ on:
   # Deliberately NOT treated as docs: Cargo.toml, Cargo.lock, deny.toml,
   # rust-toolchain and anything under .github/workflows. Those change what
   # gets built even when no .rs file moves.
+  #
+  # Two gate jobs stand for the checks above, so a ruleset names one check
+  # each. `pr-gate` covers the fast Linux jobs and accepts skipped ones, so a
+  # docs-only change passes. `release-gate` covers every job, macOS and
+  # coverage included, and accepts no skipped job. Only a run on main is named
+  # `release-gate`; any other run is `release-gate (preview)`, so a tag never
+  # counts a result made off main. A docs-only commit on main does not run this
+  # workflow, so it has no `release-gate` and cannot be tagged.
   pull_request:
   merge_group:
   push:
@@ -265,3 +273,32 @@ jobs:
       # nothing.
       - name: Build
         run: cargo build --locked -p liam-daemon
+
+  # One check for a pull request or merge group, so the ruleset names one
+  # job. `always()` is needed: without it a failed need would skip this job,
+  # and a skipped check counts as passed. `changes` is a need so that its own
+  # failure turns the gate red.
+  pr-gate:
+    needs: [changes, lint, test, deny]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: AmplifiedEngineer/workflows/ci/gate@c3be72cd57f586e6be8d3d41900285dfcd41189d # v0.5.0
+        with:
+          needs: ${{ toJSON(needs) }}
+          allow-skipped: true
+
+  # Full CI result for one commit. A `v*` tag ruleset requires the check named
+  # `release-gate`, which only a push to main produces.
+  release-gate:
+    name: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'release-gate' || 'release-gate (preview)' }}
+    needs: [changes, lint, test, deny, coverage, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: AmplifiedEngineer/workflows/ci/gate@c3be72cd57f586e6be8d3d41900285dfcd41189d # v0.5.0
+        with:
+          needs: ${{ toJSON(needs) }}
+          allow-skipped: false
