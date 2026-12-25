@@ -225,7 +225,7 @@ async fn the_next_maintenance_tick_builds_the_page_again_from_bobs_note_and_logs
     crate::test_logs::capture();
 
     // Act
-    crate::maintenance_tick(&server, &policy, 5, 30, false).await;
+    crate::maintenance::test_support::maintenance_tick(&server, &policy, 5, 30, false).await;
 
     // Assert
     let page = store

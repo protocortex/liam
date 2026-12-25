@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use liam_log::crypto::KeyRegistry;
 
 use crate::extraction::setup::{self as extraction_setup, DaemonFiles};
-use crate::mcp::MemoryServer;
+use crate::maintenance::steps::{maintenance_steps, Resynthesis, TickDeps};
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sources::RunSources;
 use crate::shutdown::Shutdown;
@@ -39,12 +39,11 @@ use crate::summary::hooks::SummaryHooks;
 use crate::summary::tree::SummaryBasis;
 use crate::system_ram::SystemRam;
 use crate::tiering::hooks::TierHooks;
-use crate::{maintenance_steps, Resynthesis};
 
 /// Runs the tick's steps over the store the run guards, stamping every log
 /// write with the run's source so a rollback cancels them.
 struct DaemonMaintenance {
-    server: MemoryServer,
+    deps: TickDeps,
     policy: RetentionPolicy,
     resynthesis: Resynthesis,
 }
@@ -53,7 +52,7 @@ struct DaemonMaintenance {
 impl Maintenance for DaemonMaintenance {
     async fn run(&self, store: &DefaultGraph, source: &str) -> anyhow::Result<()> {
         let finished = maintenance_steps(
-            &self.server,
+            &self.deps,
             store,
             &self.policy,
             Some(self.resynthesis),
@@ -79,7 +78,10 @@ pub struct JobSetup<'a> {
     /// The key registry of a sealed log, so the extraction pass reads it open.
     pub keys: Option<Arc<KeyRegistry>>,
     pub embedder: Arc<dyn Embedder>,
-    pub server: &'a MemoryServer,
+    /// The store slot the run guards and measures.
+    pub store: Arc<SharedStore>,
+    /// What the tick's steps need besides the store.
+    pub tick: TickDeps,
     pub shutdown: &'a Shutdown,
     /// Where the run reports its measurements, when metrics are on.
     pub metrics: Option<Arc<Metrics>>,
@@ -241,13 +243,14 @@ impl ConsolidationJob {
             log,
             keys: _,
             embedder,
-            server,
+            store,
+            tick,
             shutdown,
             metrics,
             relief,
         } = setup;
         let maintenance = DaemonMaintenance {
-            server: server.clone(),
+            deps: tick,
             policy: config.gc_policy(),
             resynthesis: Resynthesis::from_config(config),
         };
@@ -271,7 +274,7 @@ impl ConsolidationJob {
         let archive = ArchiveRun::from_config(config, database_path, log_dir);
         let metrics = metrics.map(|metrics| RunMetrics {
             sources: RunSources::new(
-                server.shared_store(),
+                Arc::clone(&store),
                 database_path.to_path_buf(),
                 log_dir.to_path_buf(),
                 Some(archive.dir.clone()),
@@ -297,7 +300,7 @@ impl ConsolidationJob {
             running: tokio::sync::Mutex::new(()),
             archive,
             consolidator,
-            store: server.shared_store(),
+            store,
             shutdown: shutdown.clone(),
             metrics,
             relief,
