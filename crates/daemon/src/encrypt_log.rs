@@ -22,7 +22,7 @@ pub async fn encrypt_log(
     config: &Config,
     database_path: &Path,
     log_dir: &Path,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<MigrateReport> {
     let registry = event_log::open_key_registry_for_sealing(log_dir, &config.encryption, keychain)?;
     let lineage_nodes = lineage_nodes(config, database_path).await?;
@@ -50,7 +50,7 @@ async fn backfill_node_keys(
     config: &Config,
     database_path: &Path,
     log_dir: &Path,
-    keychain: &Arc<dyn KeychainItems>,
+    keychain: &dyn KeychainItems,
 ) -> anyhow::Result<()> {
     if !database_path.exists() {
         return Ok(());

@@ -604,15 +604,15 @@ fn failing_keychain() -> Arc<FakeKeychain> {
 
 /// Seeds the registry in `data/log` with the key in `keychain`, as a daemon
 /// that ran earlier would have.
-fn seed_registry(home: &Path, keychain: &Arc<dyn KeychainItems>) {
+fn seed_registry(home: &Path, keychain: &dyn KeychainItems) {
     seed_registry_in(&home.join(".liam/data/log"), keychain);
 }
 
-fn seed_registry_in(log_dir: &Path, keychain: &Arc<dyn KeychainItems>) {
+fn seed_registry_in(log_dir: &Path, keychain: &dyn KeychainItems) {
     std::fs::create_dir_all(log_dir).unwrap();
     let master =
         KeychainMaster::open_or_create(keychain, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap();
-    liam_log::crypto::KeyRegistry::open(log_dir, Arc::new(master)).unwrap();
+    liam_log::crypto::KeyRegistry::open(log_dir, Box::new(master)).unwrap();
 }
 
 fn stored_key(fakes: &Fakes) -> Option<Vec<u8>> {
@@ -736,7 +736,7 @@ fn a_key_file_that_matches_the_registry_is_adopted_and_one_that_does_not_is_refu
         };
         liam_log::crypto::KeyRegistry::open(
             &log_dir,
-            Arc::new(FileMaster::open(&sealed_with).unwrap()),
+            Box::new(FileMaster::open(&sealed_with).unwrap()),
         )
         .unwrap();
         let before = std::fs::read(&key_path).unwrap();

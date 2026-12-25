@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -28,7 +28,7 @@ use crate::setup::{encryption_of, home_is_real_home, key_file_of, SetupLock};
 pub struct UninstallEnv<'a> {
     pub home: &'a Path,
     pub service: &'a dyn ServiceManager,
-    pub keychain: &'a Arc<dyn KeychainItems>,
+    pub keychain: &'a dyn KeychainItems,
     /// Whether stdin is a terminal; the purge question is only asked then.
     pub stdin_is_terminal: bool,
     pub input: &'a Mutex<dyn BufRead + Send>,

@@ -65,7 +65,7 @@ struct Fixture {
 async fn plaintext_log() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
-    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Box::new(TestMaster::new(2))).unwrap());
     let config = WalConfig {
         segment_max_bytes: 1_500,
         rotate_interval_secs: u64::MAX,
@@ -296,7 +296,7 @@ async fn a_duplicate_pointer_keeps_its_target_and_loses_its_header_hash() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
-    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Box::new(TestMaster::new(2))).unwrap());
     let mut duplicate = node_event(1);
     duplicate.payload = LogPayload::DuplicateOf {
         first_event_id: "event-000".into(),
@@ -360,7 +360,7 @@ type Verdict = Option<bool>;
 
 fn sealed_event(index: usize) -> LogEvent {
     let keys = tempfile::tempdir().unwrap();
-    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Box::new(TestMaster::new(2))).unwrap());
     let plain = node_event(index);
     let hints = NodeKeyHints::default().hints(&plain);
     Sealer::new(registry).seal(&plain, &hints).unwrap()
@@ -458,7 +458,7 @@ const PAGE_TEXT_VERSION: u32 = 8;
 async fn log_with_an_old_page() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
-    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Box::new(TestMaster::new(2))).unwrap());
     let page = page("page");
     let note = node_event(1);
     let sealed = [
@@ -575,7 +575,7 @@ async fn only_a_record_with_a_page_text_row_is_stored_under_the_newer_version() 
     let dir = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let archive = tempfile::tempdir().unwrap();
-    let registry = Arc::new(KeyRegistry::open(keys.path(), Arc::new(TestMaster::new(2))).unwrap());
+    let registry = Arc::new(KeyRegistry::open(keys.path(), Box::new(TestMaster::new(2))).unwrap());
     let sealer = Sealer::new(registry);
     let seal = |event: &LogEvent| sealer.seal(event, &KeyHints::default()).unwrap();
     let events = [
