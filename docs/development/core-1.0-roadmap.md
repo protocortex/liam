@@ -28,7 +28,7 @@ Selected code observations:
 - `crates/store/src/graph.rs` uses hierarchical scope predicates. The existing M2 epic #485 explicitly identifies scopes as filters, not security boundaries, and describes same_as traversal and producer identity issues. Do not expose the present socket as a multi-tenant network service.
 - `crates/daemon/src/store_open.rs` provides database and log opening functions. Reuse those paths behind an explicit authorised store lifecycle rather than duplicating the storage engine.
 - `crates/store/src/backend.rs` exposes backend transactions. Document the actual acknowledged-write boundary across the authoritative event log and derived SQLite projection; do not assume two separate files are one atomic transaction.
-- `crates/daemon/src/event_log.rs` contains master-key and registry handling. A hosted deployment must inject state paths and key custody without depending on an interactive macOS login.
+- `crates/daemon/src/event_log.rs` contains master-key and registry handling. A managed deployment must inject state paths and key custody without depending on an interactive macOS login.
 - `crates/daemon/src/transport.rs` separates Unix socket transport and ordered shutdown. Preserve local transports while introducing the M2 versioned contract; re-test old shutdown and backpressure findings before changing working code.
 - `crates/daemon/src/receipt.rs` is an installation receipt, not a durable business-operation idempotency receipt.
 - The recall contract returns ranked top-k results (k capped at 32). This is suitable for contextual retrieval, not guaranteed complete enumeration of facts used by deterministic solvers.
@@ -175,7 +175,7 @@ The core subset of #533 and #535-539 covers knowledge states, credibility, evide
 
 ### 5.7 Native distribution and clients
 
-Follow #540-545: platform abstraction, Linux x86_64/ARM64, Windows named pipes and service, macOS x86_64, and native lifecycle CI. Prioritise Linux for hosted deployments, retain macOS local experience, and test every advertised platform before claiming support. Confirm the declared MSRV and pin release toolchain. Support clean install, upgrade, crash recovery, uninstall and portability of authorised backups.
+Follow #540-545: platform abstraction, Linux x86_64/ARM64, Windows named pipes and service, macOS x86_64, and native lifecycle CI. Prioritise Linux for managed deployments, retain macOS local experience, and test every advertised platform before claiming support. Confirm the declared MSRV and pin release toolchain. Support clean install, upgrade, crash recovery, uninstall and portability of authorised backups.
 
 Follow #492, #547-548, #550-551 for versioned IPC, Rust SDK, TypeScript/Bun SDK and existing CLI/MCP compatibility. Thin clients contain no second knowledge engine. Use typed error codes, stable request/result types and golden compatibility fixtures. Python SDK #549 can follow core 1.0 only if the proposed M10 scope split is accepted. No mandatory Python runtime for consumers.
 
