@@ -46,9 +46,7 @@ use liam_daemon::idle_release::Activity;
 use liam_model::Embedder;
 use liam_model::TextKind;
 use liam_store::types::{EpisodeEdge, EpisodeRef};
-use liam_store::{
-    relation, DefaultGraph, EventRef, EventRole, Millis, NewNode, NodeId, Query, Vocabulary,
-};
+use liam_store::{relation, DefaultGraph, Millis, NewNode, NodeId, Query, Vocabulary};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
@@ -78,7 +76,7 @@ use crate::config::{
 use crate::consolidation_job::ConsolidationJob;
 use crate::degraded::Degraded;
 use crate::deletion::DeletePreview;
-use crate::entity_page;
+use crate::maintenance::page::{embed_if_loaded, PageBuilder};
 use crate::metrics::recorder::{Metrics, ToolTimer};
 use crate::metrics::sink::{Stage, Tool};
 use crate::recall::{candidate_pool, clamp_recall_k, lexical_text};
@@ -141,23 +139,6 @@ const MAX_QUERY_CHARS: usize = 4000;
 /// plan's Architecture section, "Cost of the transaction staying open for
 /// the whole call."
 const MAX_EPISODE_ITEMS: usize = 100;
-
-/// Safety cap on `Graph::mentions` reads per triggered entity: generous
-/// relative to `MAX_EPISODE_ITEMS`, not a tuning knob.
-const MENTIONS_FETCH_LIMIT: usize = 200;
-
-/// The origin events of `mentions`, each listed once, for the page written from
-/// them.
-async fn mention_basis(
-    store: &DefaultGraph,
-    mentions: &[liam_store::Candidate],
-) -> liam_store::Result<Vec<EventRef>> {
-    let mut basis = std::collections::BTreeSet::new();
-    for mention in mentions {
-        basis.extend(store.node_event_ids(&mention.id, EventRole::Origin).await?);
-    }
-    Ok(basis.into_iter().collect())
-}
 
 /// Default and upper bound on the number of mentions `timeline` shows.
 /// WHY: caller-supplied `limit` is otherwise unbounded, and each mention's
@@ -1064,6 +1045,21 @@ impl MemoryServer {
         }
     }
 
+    /// Rebuilds one entity's page with the write under `write_source`, or the
+    /// server's producer when there is none.
+    pub(crate) async fn resynthesize_entity_as(
+        &self,
+        store: &DefaultGraph,
+        entity_id: liam_store::NodeId,
+        deadline: tokio::time::Instant,
+        write_source: Option<&str>,
+    ) -> Result<(), String> {
+        let producer = write_source.map_or_else(|| self.producer(), str::to_owned);
+        PageBuilder::new(self.embedder.clone())
+            .resynthesize_entity_as(store, entity_id, deadline, &producer)
+            .await
+    }
+
     /// Rebuilds one entity's page from its mentions within `remember`'s shared
     /// batch deadline; a failure is reported, never panicked.
     pub(crate) async fn resynthesize_entity(
@@ -1087,147 +1083,6 @@ impl MemoryServer {
             _ => entity_id.as_str().to_owned(),
         };
         Err(format!("{name}: {error}"))
-    }
-
-    /// `resynthesize_entity` with the new page written under `write_source`
-    /// instead of the server's producer, so a consolidation run's rollback
-    /// cancels the write and the supersession that comes with it. Works on the
-    /// caller's `store`, never locking the slot again: a second read behind a
-    /// queued restore would deadlock.
-    ///
-    /// An error does not name the entity, because the daemon logs it and a
-    /// delete must not leave a subject's name there.
-    ///
-    /// The steps: read the entity and its recorded mentions, give each a
-    /// vector, build the page, embed it, write it. An entity with no mention
-    /// gets no page.
-    pub(crate) async fn resynthesize_entity_as(
-        &self,
-        store: &DefaultGraph,
-        entity_id: liam_store::NodeId,
-        deadline: tokio::time::Instant,
-        write_source: Option<&str>,
-    ) -> Result<(), String> {
-        let now = liam_store::Millis::now();
-        let candidate = match store.get(&entity_id, now).await {
-            Ok(Some(c)) => c,
-            Ok(None) => return Err("the entity vanished before its page could be built".to_owned()),
-            Err(e) => return Err(e.to_string()),
-        };
-        self.write_page(store, candidate, deadline, write_source)
-            .await
-    }
-
-    /// The steps after the entity is read.
-    async fn write_page(
-        &self,
-        store: &DefaultGraph,
-        candidate: liam_store::Candidate,
-        deadline: tokio::time::Instant,
-        write_source: Option<&str>,
-    ) -> Result<(), String> {
-        let entity = candidate.id.clone();
-        let mut rows = store
-            .mentions(
-                &candidate.id,
-                liam_store::Millis::now(),
-                MENTIONS_FETCH_LIMIT,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        // A summary or an earlier page that mentions the entity is derived
-        // text, so a page built from it would state a statement twice removed.
-        rows.retain(|row| !row.retrieved.is_inferred());
-        // A scoped entity is read inside its scope, so its page may quote only
-        // memories a reader of that scope can already see.
-        if let Some(scope) = &candidate.scope {
-            rows.retain(|row| {
-                row.scope
-                    .as_deref()
-                    .is_some_and(|s| liam_store::scope_is_within(s, scope))
-            });
-        }
-        tracing::debug!(
-            entity = entity.as_str(),
-            mentions = rows.len(),
-            "building the entity page"
-        );
-        let mentions = tokio::time::timeout_at(deadline, self.page_mentions(store, &rows))
-            .await
-            .map_err(|_| "timed out embedding the mentions".to_string())??;
-        let page = entity_page::build_page(&candidate.kind, &candidate.label, &mentions);
-        // A page a model wrote is replaced even when no mention is left to build
-        // from, by an entity row with no text, so it is not tried again.
-        let legacy = candidate.retrieved.is_inferred()
-            && entity_page::is_legacy_page(candidate.retrieved.as_text(), &candidate.attributes);
-        if page.source_ids.is_empty() && !legacy {
-            tracing::debug!(
-                entity = entity.as_str(),
-                "the entity has no mention, so it gets no page"
-            );
-            return Ok(());
-        }
-        let sources: Vec<liam_store::Candidate> = rows
-            .into_iter()
-            .filter(|row| page.source_ids.contains(&row.id))
-            .collect();
-        let basis = mention_basis(store, &sources)
-            .await
-            .map_err(|e| e.to_string())?;
-        // The page is not embedded: it is read through `timeline` and kept out
-        // of the vector index, so it cannot take a place in a search.
-        let mut node = NewNode::entity(candidate.kind, candidate.label)
-            .with_attributes(entity_page::stamped(candidate.attributes))
-            .with_basis(basis)
-            .with_producer(write_source.map_or_else(|| self.producer(), str::to_owned));
-        if let Some(scope) = candidate.scope.clone() {
-            node = node.with_scope(scope);
-        }
-        node.content = page.text;
-        store
-            .upsert_by(node)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
-    /// Each row as a page mention: with the vector the store holds for it, or
-    /// one from the embedder when the store holds none (a demoted memory), or
-    /// none when there is no embedder.
-    async fn page_mentions(
-        &self,
-        store: &DefaultGraph,
-        rows: &[liam_store::Candidate],
-    ) -> Result<Vec<entity_page::Mention>, String> {
-        let mut mentions = Vec::with_capacity(rows.len());
-        for row in rows {
-            let text = row.retrieved.as_text().to_string();
-            let stored = store.embedding(&row.id).await.map_err(|e| e.to_string())?;
-            let embedding = match stored {
-                Some(vector) => Some(vector),
-                None => match self.embed_if_loaded(&text).await? {
-                    Some(vector) => Some(vector),
-                    // Without a loaded model the page is cut from the words. A
-                    // page build is maintenance, so it never wakes the model.
-                    None if matches!(
-                        self.embedder.mode(),
-                        liam_daemon::models::EmbedderMode::Absent
-                            | liam_daemon::models::EmbedderMode::Dormant
-                    ) =>
-                    {
-                        None
-                    }
-                    None => return Err("the embedder is not loaded yet".to_string()),
-                },
-            };
-            mentions.push(entity_page::Mention {
-                id: row.id.clone(),
-                valid_from_ms: row.valid_from.0,
-                text,
-                embedding,
-            });
-        }
-        Ok(mentions)
     }
 
     // `pub(crate)` so the tool-eval grounding harness (see `tool_eval.rs`) drives
@@ -1267,23 +1122,11 @@ impl MemoryServer {
     /// model starts loading without the caller waiting for it, and the
     /// backfill after the load gives the node its vector.
     async fn embed_document(&self, text: &str) -> Result<Option<Vec<f32>>, String> {
-        let embedded = self.embed_if_loaded(text).await;
+        let embedded = embed_if_loaded(&self.embedder, text).await;
         if matches!(embedded, Ok(None)) {
             self.embedder.wake();
         }
         embedded
-    }
-
-    /// As `embed_document`, but never starts a load.
-    async fn embed_if_loaded(&self, text: &str) -> Result<Option<Vec<f32>>, String> {
-        match self.embedder.try_acquire() {
-            Ok(embedder) => embedder
-                .embed(text, TextKind::Document)
-                .await
-                .map(Some)
-                .map_err(|e| e.to_string()),
-            Err(_) => Ok(None),
-        }
     }
 
     /// Embeds `text` as a query. An embedder error is logged and reported as
@@ -1550,7 +1393,7 @@ impl MemoryServer {
         // A page a model composed is never shown, so the header carries no text
         // until the next maintenance tick replaces it.
         let header = if entity.retrieved.is_inferred()
-            && entity_page::is_legacy_page(entity.retrieved.as_text(), &entity.attributes)
+            && crate::entity_page::is_legacy_page(entity.retrieved.as_text(), &entity.attributes)
         {
             let provenance =
                 render::provenance_line(&entity.retrieved, self.max_basis_ids_rendered);

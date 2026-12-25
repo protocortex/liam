@@ -3,7 +3,7 @@
 //! happens when the embedder fails.
 
 use liam_model::{Embedder, MockEmbedder};
-use liam_store::{Millis, NodeId};
+use liam_store::{EventRole, Millis, NodeId};
 
 use super::test_doubles::GatedEmbedder;
 use super::*;

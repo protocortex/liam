@@ -15,6 +15,7 @@ mod embedder_backfill;
 mod entity_page;
 mod extraction;
 mod log_startup;
+mod maintenance;
 mod mcp;
 mod metrics;
 mod page_retry;
