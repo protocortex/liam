@@ -284,7 +284,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: AmplifiedEngineer/workflows/ci/gate@c3be72cd57f586e6be8d3d41900285dfcd41189d # v0.5.0
+      - uses: AmplifiedEngineer/workflows/ci/gate@049197f8b8458724343f414789b1269378b7619a # v0.8.1
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: true
@@ -298,7 +298,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: AmplifiedEngineer/workflows/ci/gate@c3be72cd57f586e6be8d3d41900285dfcd41189d # v0.5.0
+      - uses: AmplifiedEngineer/workflows/ci/gate@049197f8b8458724343f414789b1269378b7619a # v0.8.1
         with:
           needs: ${{ toJSON(needs) }}
           # A docs-only pull request skips coverage and macos on purpose. A
