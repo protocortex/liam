@@ -17,7 +17,14 @@ fn axis(axis: usize) -> Vec<f32> {
 
 async fn tick(server: &MemoryServer) {
     let policy = liam_store::RetentionPolicy::keep("nonexistent-kind", Millis(1));
-    crate::maintenance_tick(server, &policy, TICK_CAP, TICK_TIMEOUT_SECS, false).await;
+    crate::maintenance::test_support::maintenance_tick(
+        server,
+        &policy,
+        TICK_CAP,
+        TICK_TIMEOUT_SECS,
+        false,
+    )
+    .await;
 }
 
 async fn timeline_of(server: &MemoryServer, entity: &liam_store::NodeId) -> String {

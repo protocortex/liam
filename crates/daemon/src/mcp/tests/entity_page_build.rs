@@ -3,7 +3,7 @@
 //! happens when the embedder fails.
 
 use liam_model::{Embedder, MockEmbedder};
-use liam_store::{Millis, NodeId};
+use liam_store::{EventRole, Millis, NodeId};
 
 use super::test_doubles::GatedEmbedder;
 use super::*;
@@ -753,10 +753,10 @@ async fn an_absent_embedder_builds_the_page_from_words_and_records_no_retry() {
         .unwrap();
 
     // Act: the maintenance pass is what records a failed build
-    crate::resynthesize_stale(
-        &server,
+    crate::maintenance::steps::resynthesize_stale(
+        &server.tick_deps(),
         &store,
-        &crate::Resynthesis {
+        &crate::maintenance::steps::Resynthesis {
             max_per_tick: 5,
             synthesis_timeout_secs: 5,
         },
@@ -789,10 +789,10 @@ async fn a_dormant_embedder_builds_the_page_from_words_and_loads_nothing() {
         .unwrap();
 
     // Act
-    crate::resynthesize_stale(
-        &server,
+    crate::maintenance::steps::resynthesize_stale(
+        &server.tick_deps(),
         &store,
-        &crate::Resynthesis {
+        &crate::maintenance::steps::Resynthesis {
             max_per_tick: 5,
             synthesis_timeout_secs: 5,
         },

@@ -15,6 +15,7 @@ mod embedder_backfill;
 mod entity_page;
 mod extraction;
 mod log_startup;
+mod maintenance;
 mod mcp;
 mod metrics;
 mod page_retry;
@@ -43,8 +44,6 @@ use anyhow::Context;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use liam_store::DefaultGraph;
-
 #[cfg(test)]
 #[global_allocator]
 static ALLOCATOR: alloc_count::CountingAlloc = alloc_count::CountingAlloc;
@@ -59,7 +58,6 @@ pub use liam_daemon::recall;
 
 use config::Config;
 use consolidation_job::{ConsolidationJob, JobSetup};
-use liam_daemon::consolidation::maintenance::standard_steps;
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::idle_release::{spawn_idle_release, Activity};
 use liam_daemon::memory_relief::{release_off_thread, FreedMemory, SystemAllocator};
@@ -466,7 +464,8 @@ async fn serve_until(
         log,
         keys: keys.clone(),
         embedder: job_embedder,
-        server: &server,
+        store: server.shared_store(),
+        tick: server.tick_deps(),
         shutdown: &shutdown,
         metrics: metrics.clone(),
         relief: Arc::clone(&relief),
@@ -729,248 +728,13 @@ fn spawn_gc(config: &Config, job: Arc<ConsolidationJob>, run_now: bool) -> JoinH
     })
 }
 
-/// The tick's steps without the consolidation envelope, for tests of a single
-/// step. Replay the log, sweep, repair, refresh clusters, then resynthesize stale
-/// entities unless `skip_resynthesis` is set. The
-/// tick stops after any step that left the daemon stopping, as a poisoned log
-/// does: the later steps would only be refused, and resynthesis would spend a
-/// model call on a write that cannot land.
-#[cfg(test)]
-async fn maintenance_tick(
-    server: &MemoryServer,
-    policy: &liam_store::RetentionPolicy,
-    max_resynth_per_tick: usize,
-    synthesis_timeout_secs: u64,
-    skip_resynthesis: bool,
-) {
-    let resynthesis = (!skip_resynthesis).then_some(Resynthesis {
-        max_per_tick: max_resynth_per_tick,
-        synthesis_timeout_secs,
-    });
-    match server.store().await {
-        Ok(store) => {
-            maintenance_steps(server, &store, policy, resynthesis, None).await;
-        }
-        Err(error) => tracing::warn!(%error, "the maintenance tick found no store"),
-    }
-}
-
-/// How much resynthesis a tick does.
-#[derive(Clone, Copy)]
-pub(crate) struct Resynthesis {
-    max_per_tick: usize,
-    synthesis_timeout_secs: u64,
-}
-
-impl Resynthesis {
-    pub(crate) fn from_config(config: &Config) -> Self {
-        Self {
-            max_per_tick: config.gc.max_resynth_per_tick,
-            synthesis_timeout_secs: config.ask_timeout_secs,
-        }
-    }
-}
-
-/// The tick's steps. With a `write_source`, every log write they make is
-/// stamped with it, so a consolidation run that calls them can have those
-/// writes cancelled by a rollback; without one they keep their own sources.
-/// Cluster assignments are derived rows kept out of the log, which a restore
-/// puts back with the rest of the database.
-pub(crate) async fn maintenance_steps(
-    server: &MemoryServer,
-    store: &DefaultGraph,
-    policy: &liam_store::RetentionPolicy,
-    resynthesis: Option<Resynthesis>,
-    write_source: Option<&str>,
-) -> bool {
-    let stopping = server.shutdown_token();
-    if !standard_steps(store, policy, write_source, &stopping).await {
-        return false;
-    }
-    if let Some(resynthesis) = resynthesis {
-        resynthesize_stale(server, store, &resynthesis, write_source).await;
-    }
-    !stopping.is_cancelled()
-}
-
-/// Writing a page supersedes the entity row, which takes the entity's mentions
-/// with it. A mention left on a row superseded before that was so is moved by
-/// repair, which runs here so the fingerprint recorded next counts it.
-async fn carry_mentions_to_the_new_page(store: &DefaultGraph, write_source: Option<&str>) {
-    let repaired = match write_source {
-        Some(source) => store.repair_superseded_mentions_from(source).await,
-        None => store.repair_superseded_mentions().await,
-    };
-    if let Err(e) = repaired {
-        tracing::warn!(error = %e, "carrying the mentions to the new entity page failed");
-    }
-}
-
-/// Records the mention count a fresh page was built from. It reads the store's
-/// clock again because the page write superseded the entity at a later instant
-/// than the one the tick began; resolving the entity at the earlier instant
-/// would find the closed row and the entity would look stale again on every
-/// following tick.
-async fn record_fingerprint(
-    store: &DefaultGraph,
-    subject: &str,
-    scope: Option<&str>,
-) -> liam_store::Result<()> {
-    let now = store.now();
-    let fingerprint = store
-        .entity_mentions_fingerprint(subject, scope, now)
-        .await?;
-    store
-        .mark_entity_synthesized(subject, scope, fingerprint, now)
-        .await
-}
-
-/// Up to `limit` entities whose page is due: the stale ones, oldest first, then
-/// entities whose page an earlier version wrote, which `timeline` does not show
-/// until a new page replaces it. `marker` is the attribute that tells the new
-/// pages from the old. A failed lookup of the old pages is logged and leaves the
-/// stale ones due.
-async fn due_for_rebuild(
-    store: &DefaultGraph,
-    limit: usize,
-    now: liam_store::Millis,
-    marker: &str,
-) -> liam_store::Result<Vec<(liam_store::NodeId, String, Option<String>)>> {
-    let mut due = store.stale_entities(limit, now).await?;
-    let room = limit.saturating_sub(due.len());
-    if room > 0 {
-        let legacy = match store
-            .pages_without_marker(marker, room + due.len(), now)
-            .await
-        {
-            Ok(legacy) => legacy,
-            Err(e) => {
-                tracing::warn!(error = %e, "lookup of the pages an earlier version wrote failed");
-                Vec::new()
-            }
-        };
-        let already: Vec<liam_store::NodeId> = due.iter().map(|(id, _, _)| id.clone()).collect();
-        due.extend(
-            legacy
-                .into_iter()
-                .filter(|(id, _, _)| !already.contains(id))
-                .take(room),
-        );
-    }
-    Ok(due)
-}
-
-/// Resynthesizes up to `max_resynth_per_tick` stale entities, oldest first.
-/// Entities are processed one at a time, never concurrently, so a tick's page
-/// builds do not crowd out the embedder calls of concurrent user requests.
-async fn resynthesize_stale(
-    server: &MemoryServer,
-    store: &DefaultGraph,
-    resynthesis: &Resynthesis,
-    write_source: Option<&str>,
-) {
-    let now = store.now();
-    forget_retries_with_new_mentions(server, store, now).await;
-    let paused = server.page_retries().paused(now);
-    let stale = match due_for_rebuild(
-        store,
-        resynthesis.max_per_tick + paused.len(),
-        now,
-        entity_page::PAGE_MARKER_KEY,
-    )
-    .await
-    {
-        Ok(stale) => stale,
-        Err(e) => {
-            tracing::warn!(error = %e, "stale entity lookup failed");
-            return;
-        }
-    };
-    let stale = stale
-        .into_iter()
-        .filter(|(id, _, _)| !paused.contains(id))
-        .take(resynthesis.max_per_tick);
-
-    for (node_id, subject, scope) in stale {
-        let deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_secs(resynthesis.synthesis_timeout_secs.max(1));
-        match server
-            .resynthesize_entity_as(store, node_id.clone(), deadline, write_source)
-            .await
-        {
-            Ok(()) => {
-                server.page_retries().clear(&node_id);
-                carry_mentions_to_the_new_page(store, write_source).await;
-                match record_fingerprint(store, &subject, scope.as_deref()).await {
-                    Ok(()) => tracing::info!(entity = node_id.as_str(), "entity resynthesized"),
-                    Err(e) => {
-                        tracing::warn!(entity = node_id.as_str(), error = %e, "failed to mark entity synthesized")
-                    }
-                }
-            }
-            Err(e) => {
-                note_failed_build(server, store, &node_id, &subject, scope.as_deref(), &e, now)
-                    .await;
-            }
-        }
-    }
-}
-
-/// Drops the failures of an entity that has had a mention added or removed
-/// since, so new input gets a fresh set of attempts. An entity whose mentions
-/// cannot be read keeps its failures.
-async fn forget_retries_with_new_mentions(
-    server: &MemoryServer,
-    store: &DefaultGraph,
-    now: liam_store::Millis,
-) {
-    for (id, subject, scope, seen) in server.page_retries().recorded() {
-        let current = store
-            .entity_mentions_fingerprint(&subject, scope.as_deref(), now)
-            .await;
-        if current.as_ref().is_ok_and(|current| *current != seen) {
-            server.page_retries().clear(&id);
-        }
-    }
-}
-
-/// Logs a failed page build by the id of the entity, never its name, which a
-/// delete could not take back out of the log, and remembers it: a warning the first time and
-/// again when the entity is given up on for now, a debug line between.
-async fn note_failed_build(
-    server: &MemoryServer,
-    store: &DefaultGraph,
-    id: &liam_store::NodeId,
-    subject: &str,
-    scope: Option<&str>,
-    error: &str,
-    now: liam_store::Millis,
-) {
-    let failure = match store.entity_mentions_fingerprint(subject, scope, now).await {
-        Ok(seen) => server
-            .page_retries()
-            .record_failure(id, subject, scope, seen, now),
-        // Nothing to compare a later mention set with, so it is not recorded.
-        Err(_) => page_retry::Failure::First,
-    };
-    match failure {
-        page_retry::Failure::First => {
-            tracing::warn!(entity = id.as_str(), %error, "entity resynthesis failed");
-        }
-        page_retry::Failure::Again => {
-            tracing::debug!(entity = id.as_str(), %error, "entity resynthesis failed again");
-        }
-        page_retry::Failure::GivenUp => tracing::warn!(
-            entity = id.as_str(), %error,
-            "entity resynthesis failed again; giving up on it until it changes or the pause ends"
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::maintenance::steps::{due_for_rebuild, maintenance_steps};
+    use crate::maintenance::test_support::maintenance_tick;
     use liam_daemon::consolidation::maintenance::refresh_clusters;
+    use liam_store::DefaultGraph;
     use liam_store::{
         relation, FixedClock, GraphConfig, Millis, NewEdge, NewNode, RetentionPolicy,
     };
@@ -2242,7 +2006,14 @@ mod tests {
             store.insert(old).await.unwrap();
 
             // Act
-            maintenance_steps(&server, &store, &sweep_old_facts(), None, Some(RUN_SOURCE)).await;
+            maintenance_steps(
+                &server.tick_deps(),
+                &store,
+                &sweep_old_facts(),
+                None,
+                Some(RUN_SOURCE),
+            )
+            .await;
 
             // Assert
             let sources = sources_of(dir.path(), |p| matches!(p, LogPayload::Tombstone(_))).await;
@@ -2272,7 +2043,14 @@ mod tests {
             store.upsert_by(renewed).await.unwrap();
 
             // Act
-            maintenance_steps(&server, &store, &nothing_to_sweep(), None, Some(RUN_SOURCE)).await;
+            maintenance_steps(
+                &server.tick_deps(),
+                &store,
+                &nothing_to_sweep(),
+                None,
+                Some(RUN_SOURCE),
+            )
+            .await;
 
             // Assert
             let sources = sources_of(dir.path(), |p| matches!(p, LogPayload::EdgeWrite(_))).await;

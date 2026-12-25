@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::mcp::MemoryServer;
 use async_trait::async_trait;
 use liam_daemon::config::Config;
 use liam_daemon::consolidation::maintenance::refresh_clusters;
@@ -149,7 +150,8 @@ impl Harness {
                 log_dir: &log_dir_in(&self.root),
                 log: self.log.clone(),
                 embedder: embedder(),
-                server,
+                store: server.shared_store(),
+                tick: server.tick_deps(),
                 shutdown: &self.shutdown,
                 metrics,
                 relief,
@@ -785,7 +787,7 @@ async fn the_maintenance_step_reports_a_stopping_daemon_so_it_is_not_recorded_do
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     let server = harness.server(store);
     let maintenance = DaemonMaintenance {
-        server: server.clone(),
+        deps: server.tick_deps(),
         policy: harness.config.gc_policy(),
         resynthesis: Resynthesis::from_config(&harness.config),
     };
@@ -807,7 +809,7 @@ async fn the_maintenance_step_is_done_when_the_daemon_keeps_running() {
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     let server = harness.server(store);
     let maintenance = DaemonMaintenance {
-        server: server.clone(),
+        deps: server.tick_deps(),
         policy: harness.config.gc_policy(),
         resynthesis: Resynthesis::from_config(&harness.config),
     };
@@ -979,7 +981,8 @@ fn archiving_job(
             log_dir,
             log: harness.log.clone(),
             embedder: embedder(),
-            server,
+            store: server.shared_store(),
+            tick: server.tick_deps(),
             shutdown: &harness.shutdown,
             metrics: None,
             relief: Arc::new(NoRelief),
