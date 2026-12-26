@@ -29,15 +29,15 @@ const DELTA_PCT: f64 = 20.0;
 struct Staged {
     metrics: Arc<Metrics>,
     sink: Arc<MemorySink>,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     server: MemoryServer,
     _dir: tempfile::TempDir,
 }
 
 async fn staged() -> Staged {
     let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::new(Millis(0)));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(Millis(0));
+    let sink = Arc::new(MemorySink::new(clock));
     let config = MetricsConfig {
         min_samples: 1,
         rollback_ceiling: ROLLBACK_CEILING,
@@ -45,12 +45,10 @@ async fn staged() -> Staged {
         delta_pct: DELTA_PCT,
         ..MetricsConfig::default()
     };
-    let metrics = Arc::new(
-        Metrics::new(sink.clone(), clock.clone(), MIN_SAMPLES).with_alerts(
-            state_path_for(&dir.path().join("liam.db")),
-            crate::metrics::rules(&config, DEADLINE_DAYS),
-        ),
-    );
+    let metrics = Arc::new(Metrics::new(sink.clone(), clock, MIN_SAMPLES).with_alerts(
+        state_path_for(&dir.path().join("liam.db")),
+        crate::metrics::rules(&config, DEADLINE_DAYS),
+    ));
     let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
         .await
         .unwrap();

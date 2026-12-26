@@ -17,8 +17,8 @@ use crate::DefaultBackend;
 const UNKNOWN_FORMAT: u64 = 9999;
 const NOT_A_UUID: &str = "not-a-uuid";
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn taken_snapshot() -> (Snapshot, Env, TempDir) {

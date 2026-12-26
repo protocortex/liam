@@ -39,7 +39,7 @@ struct Alerting {
 
 pub struct Metrics {
     sink: Arc<dyn MetricsSink>,
-    clock: Arc<dyn Clock>,
+    clock: &'static dyn Clock,
     timer: Arc<dyn Monotonic>,
     min_samples: usize,
     windows: Mutex<Windows>,
@@ -53,7 +53,7 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub fn new(sink: Arc<dyn MetricsSink>, clock: Arc<dyn Clock>, min_samples: usize) -> Self {
+    pub fn new(sink: Arc<dyn MetricsSink>, clock: &'static dyn Clock, min_samples: usize) -> Self {
         Self {
             sink,
             clock,

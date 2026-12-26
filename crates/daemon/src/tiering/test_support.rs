@@ -25,7 +25,7 @@ use crate::config::LogConfig;
 use crate::system_ram::FreeRam;
 
 /// An in-memory store on an event log under `dir`, read through `clock`.
-pub async fn logged_store(dir: &Path, clock: Arc<FixedClock>, dims: usize) -> DefaultGraph {
+pub async fn logged_store(dir: &Path, clock: &'static FixedClock, dims: usize) -> DefaultGraph {
     logged_store_with_log(dir, clock, dims).await.0
 }
 
@@ -40,7 +40,7 @@ pub fn shared_test_log(dir: &Path) -> SharedLog {
 /// Like `logged_store`, and the log handle beside it, for tests that rebuild.
 pub async fn logged_store_with_log(
     dir: &Path,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     dims: usize,
 ) -> (DefaultGraph, SharedLog) {
     let log = shared_test_log(dir);
@@ -248,7 +248,7 @@ pub const RUN: &str = "run-1";
 pub struct Fixture {
     pub store: DefaultGraph,
     pub log: SharedLog,
-    pub clock: Arc<FixedClock>,
+    pub clock: &'static FixedClock,
     _dir: tempfile::TempDir,
 }
 
@@ -257,7 +257,7 @@ impl Fixture {
     pub fn over(
         store: DefaultGraph,
         log: SharedLog,
-        clock: Arc<FixedClock>,
+        clock: &'static FixedClock,
         dir: tempfile::TempDir,
     ) -> Self {
         Self {
@@ -273,8 +273,8 @@ impl Fixture {
 /// every item to be judged.
 pub async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::new(START));
-    let (store, log) = logged_store_with_log(dir.path(), clock.clone(), DIMS).await;
+    let clock = FixedClock::leak(START);
+    let (store, log) = logged_store_with_log(dir.path(), clock, DIMS).await;
     Fixture {
         store,
         log,
@@ -367,7 +367,7 @@ pub fn hooks(fixture: &Fixture, config: TieringConfig, embedder: Arc<dyn Embedde
         embedder,
         permits: Arc::new(Semaphore::new(1)),
         free_ram: Arc::new(FixedRam::plenty()),
-        clock: fixture.clock.clone(),
+        clock: fixture.clock,
         metrics: None,
     }
 }

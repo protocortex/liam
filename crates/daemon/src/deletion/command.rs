@@ -13,7 +13,7 @@ use anyhow::Context;
 use liam_daemon::event_log;
 use liam_log::envelope::Sealer;
 use liam_log::migrate::{finish_interrupted, holds_sealed_records, split_page_texts};
-use liam_store::{validate_scope, Clock, SystemClock};
+use liam_store::{validate_scope, Clock, SystemClock, SYSTEM_CLOCK};
 
 use super::job::{job_file_path_for, DeadlineAlert, DeleteJob, JobStore};
 use super::service::{DeleteError, DeleteService, RunOutcome, StoreParts};
@@ -92,7 +92,7 @@ pub async fn run(
         reader: event_log::log_reader(&log_dir, Some(&keys))?,
         store: &store,
         keys,
-        clock: Arc::new(SystemClock),
+        clock: &SYSTEM_CLOCK,
     };
     let service = DeleteService::open(config, &database_path, parts, Vec::new(), &lock)?;
     match action {

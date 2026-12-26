@@ -20,8 +20,8 @@ use crate::DefaultBackend;
 
 const DIMS: usize = 8;
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 fn subject_node(id: &str, subject: Option<&str>) -> NodeRow {
@@ -359,7 +359,7 @@ async fn gc_leaves_the_row_keys_of_the_nodes_it_removes() {
     let (_keys, registry) = key_registry();
     let clock = clock();
     let (graph, _log) = env
-        .open_over::<DefaultBackend>(env.sealing_log(&registry), "gc.db", Arc::clone(&clock))
+        .open_over::<DefaultBackend>(env.sealing_log(&registry), "gc.db", clock)
         .await;
     clock.set(Millis(100 * DAY));
     graph

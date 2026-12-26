@@ -13,8 +13,8 @@ use crate::DefaultBackend;
 const DIMS: usize = 8;
 const MENTIONS: &str = relation::MENTIONS;
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 /// A store with no log, in a file of its own.

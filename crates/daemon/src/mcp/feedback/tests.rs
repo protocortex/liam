@@ -24,14 +24,14 @@ const WINDOW_DAYS: i64 = 30;
 struct Fixture {
     server: MemoryServer,
     shared: Arc<SharedStore>,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     _dir: tempfile::TempDir,
 }
 
 async fn fixture(per_hour: Option<u32>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::new(START));
-    let store = logged_store(dir.path(), clock.clone(), DIMS).await;
+    let clock = FixedClock::leak(START);
+    let store = logged_store(dir.path(), clock, DIMS).await;
     let mut server = MemoryServer::new(store, Arc::new(MockEmbedder::new(DIMS)), 30);
     if let Some(per_hour) = per_hour {
         server = server.with_feedback(per_hour, MAX_ISSUED);

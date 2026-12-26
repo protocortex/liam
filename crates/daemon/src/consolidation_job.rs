@@ -24,7 +24,7 @@ use liam_log::archive::{
     archive_partitions, ArchiveError, ArchiveFault, ArchivePolicy, ArchiveReport, NoFault,
 };
 use liam_model::Embedder;
-use liam_store::{Clock, DefaultGraph, RetentionPolicy, SharedLog, SystemClock};
+use liam_store::{Clock, DefaultGraph, RetentionPolicy, SharedLog, SystemClock, SYSTEM_CLOCK};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -113,7 +113,7 @@ fn tiering_hook(setup: &JobSetup<'_>, permits: &Arc<Semaphore>) -> Option<Arc<dy
             embedder: setup.embedder.clone(),
             permits: permits.clone(),
             free_ram: Arc::new(SystemRam),
-            clock: Arc::new(SystemClock),
+            clock: &SYSTEM_CLOCK,
             metrics: setup.metrics.clone(),
         }) as Arc<dyn TierHook>
     })
@@ -279,7 +279,7 @@ impl ConsolidationJob {
                 log_dir.to_path_buf(),
                 Some(archive.dir.clone()),
                 extraction,
-                Arc::new(SystemClock),
+                &SYSTEM_CLOCK,
             ),
             metrics,
         });

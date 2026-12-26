@@ -30,13 +30,13 @@ const STANDARD_ROWS: usize = 9;
 /// standard nodes span three batches.
 const BATCH: usize = 2;
 
-fn clock_at(at: i64) -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(at)))
+fn clock_at(at: i64) -> &'static FixedClock {
+    FixedClock::leak(Millis(at))
 }
 
 /// A store with no log, as a database that predates the log is opened.
-async fn pre_log(env: &Env, db: &str, clock: &Arc<FixedClock>) -> DefaultGraph {
-    DefaultGraph::open_with_clock(&env.db(db), GraphConfig::new(DIMS), clock.clone())
+async fn pre_log(env: &Env, db: &str, clock: &'static FixedClock) -> DefaultGraph {
+    DefaultGraph::open_with_clock(&env.db(db), GraphConfig::new(DIMS), clock)
         .await
         .unwrap()
 }
@@ -47,15 +47,13 @@ struct Logged {
     graph: DefaultGraph,
     log: SharedLog,
     control: Arc<Control>,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
 }
 
 async fn open_logged(env: &Env, db: &str) -> Logged {
     let clock = clock_at(7000);
     let (log, control) = controlled_log(env);
-    let (graph, log) = env
-        .open_over::<DefaultBackend>(log, db, Arc::clone(&clock))
-        .await;
+    let (graph, log) = env.open_over::<DefaultBackend>(log, db, clock).await;
     Logged {
         graph,
         log,
@@ -403,7 +401,7 @@ async fn backfill_logs_every_live_row_once_and_marks_the_store_complete() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
     assert!(logged.graph.needs_backfill().await.unwrap());
 
@@ -433,8 +431,8 @@ async fn backfill_then_rebuild_matches_the_state_before_the_backfill() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let before = live_of(&pre).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
@@ -453,7 +451,7 @@ async fn backfill_on_a_completed_store_appends_nothing_and_leaves_the_state_alon
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
     logged.graph.backfill_log_from_projection().await.unwrap();
     let (state_before, cursor_before) = (
@@ -495,8 +493,8 @@ async fn backfill_covers_a_store_one_row_short_of_a_batch_exactly_and_one_over()
     for nodes in [0, 1, BATCH, BATCH + 1] {
         let env = Env::new();
         let clock = clock_at(1000);
-        let pre = pre_log(&env, "live.db", &clock).await;
-        seed_nodes(&pre, &clock, nodes).await;
+        let pre = pre_log(&env, "live.db", clock).await;
+        seed_nodes(&pre, clock, nodes).await;
         let before = live_of(&pre).await;
         drop(pre);
         let logged = open_logged(&env, "live.db").await;
@@ -525,8 +523,8 @@ async fn backfill_reports_rows_done_out_of_the_total_at_every_saved_resume_point
     // after the second and the fourth row
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_nodes(&pre, &clock, 5).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_nodes(&pre, clock, 5).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
     capture_logs();
@@ -549,8 +547,8 @@ async fn a_resumed_backfill_counts_its_total_from_the_resume_point() {
     // sits after the second node, so seven rows remain, one of them logged
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
     logged.control.fail_nth_from_now(4);
@@ -593,7 +591,7 @@ async fn backfill_stamps_each_event_from_the_stored_row() {
     // confidence, so every field of the envelope has a distinct source.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
     let a = pre.insert(fact_at("a")).await.unwrap();
     clock.set(Millis(1100));
     let b = pre.insert(fact("b")).await.unwrap();
@@ -654,7 +652,7 @@ async fn backfill_leaves_the_cursor_on_the_log_head_and_a_reopen_accepts_it() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
 
     // Act
@@ -675,8 +673,8 @@ async fn backfill_indexes_every_row_so_a_later_identical_insert_is_a_duplicate()
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let first = node_ids(&pre).await;
     let nodes = stored_nodes(&pre).await;
     let original = nodes
@@ -730,7 +728,7 @@ async fn backfill_logs_rows_that_share_a_content_hash_once_each_even_after_an_in
     // Arrange: a store from before dedup holds the same content three times.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
     for _ in 0..3 {
         pre.insert(fact_at("same")).await.unwrap();
     }
@@ -761,8 +759,8 @@ async fn backfill_of_a_supersede_chain_rebuilds_the_live_rows_and_closes_the_res
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_chain(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_chain(&pre, clock).await;
     let before = live_of(&pre).await;
     let all_before = (stored_nodes(&pre).await, stored_edges(&pre).await);
     let rows = all_rows(&pre).await;
@@ -792,16 +790,16 @@ async fn backfill_resumes_to_the_same_log_wherever_a_chain_store_is_interrupted(
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "probe.db", &clock).await;
-    seed_chain(&pre, &clock).await;
+    let pre = pre_log(&env, "probe.db", clock).await;
+    seed_chain(&pre, clock).await;
     let rows = all_rows(&pre).await;
     drop(pre);
 
     for appended in 0..rows {
         let env = Env::new();
         let clock = clock_at(1000);
-        let pre = pre_log(&env, "live.db", &clock).await;
-        seed_chain(&pre, &clock).await;
+        let pre = pre_log(&env, "live.db", clock).await;
+        seed_chain(&pre, clock).await;
         let before = live_of(&pre).await;
         drop(pre);
         let logged = open_logged(&env, "live.db").await;
@@ -845,8 +843,8 @@ async fn backfill_state_trails_the_log_by_less_than_a_batch_and_a_resume_appends
         // Arrange
         let env = Env::new();
         let clock = clock_at(1000);
-        let pre = pre_log(&env, "live.db", &clock).await;
-        seed_standard(&pre, &clock).await;
+        let pre = pre_log(&env, "live.db", clock).await;
+        seed_standard(&pre, clock).await;
         let before = live_of(&pre).await;
         drop(pre);
         let logged = open_logged(&env, "live.db").await;
@@ -892,8 +890,8 @@ async fn backfill_does_not_log_a_row_twice_that_the_log_holds_ahead_of_the_state
         // Arrange
         let env = Env::new();
         let clock = clock_at(1000);
-        let pre = pre_log(&env, "live.db", &clock).await;
-        seed_standard(&pre, &clock).await;
+        let pre = pre_log(&env, "live.db", clock).await;
+        seed_standard(&pre, clock).await;
         let before = live_of(&pre).await;
         drop(pre);
         if appended > 0 {
@@ -902,7 +900,7 @@ async fn backfill_does_not_log_a_row_twice_that_the_log_holds_ahead_of_the_state
             let failed = logged.graph.backfill_in_batches(BATCH).await;
             assert!(is_log_append(&failed), "{appended}: {failed:?}");
         }
-        let nodes = stored_nodes(&pre_log(&env, "live.db", &clock).await).await;
+        let nodes = stored_nodes(&pre_log(&env, "live.db", clock).await).await;
         let orphaned: Vec<LogEvent> = nodes[appended..appended + ahead]
             .iter()
             .map(|row| {
@@ -982,7 +980,7 @@ async fn backfill_is_needed_for_a_populated_store_that_has_no_state() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
 
     // Act
@@ -999,8 +997,8 @@ async fn backfill_needs_a_log_to_write_to() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let before = live_of(&pre).await;
 
     // Act
@@ -1024,7 +1022,7 @@ async fn backfill_refuses_a_poisoned_log_and_writes_nothing() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
     logged.log.lock().await.poison();
 
@@ -1043,7 +1041,7 @@ async fn backfill_holds_the_log_lock_for_the_whole_run_so_a_concurrent_insert_wa
         // Arrange: the first append is held, so the backfill is mid-run
         let env = Env::new();
         let clock = clock_at(1000);
-        seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+        seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
         let logged = open_logged(&env, "live.db").await;
         let (log, control) = (logged.log, logged.control);
         let graph = Arc::new(logged.graph);
@@ -1096,7 +1094,7 @@ async fn two_backfills_at_once_log_every_row_once_and_the_second_changes_nothing
         // Arrange: the first run is held at its first append, the second queued
         let env = Env::new();
         let clock = clock_at(1000);
-        seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+        seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
         let logged = open_logged(&env, "live.db").await;
         let (log, control, clock) = (logged.log, logged.control, logged.clock);
         let graph = Arc::new(logged.graph);
@@ -1139,8 +1137,8 @@ async fn backfill_leaves_a_closed_edge_out_of_the_log() {
     // Arrange: one of the three plain edges was closed before the log existed.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let closed = stored_edges(&pre).await.remove(0).id;
     pre.backend
         .execute(
@@ -1192,8 +1190,8 @@ async fn backfill_logs_a_closed_node_nothing_supersedes_as_stored_and_skips_the_
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_unsuperseded(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_unsuperseded(&pre, clock).await;
     let nodes = stored_nodes(&pre).await;
     assert_eq!(nodes.iter().filter(|n| n.tx_to != FOREVER.0).count(), 1);
     assert_eq!(count(&pre, "edges").await, 3, "the swept edge is gone");
@@ -1237,7 +1235,7 @@ async fn backfill_does_not_take_a_supersedes_edge_for_the_closer_of_a_node_close
     // Arrange: the node was closed later than its `supersedes` edge says.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
     let old = pre.insert(fact_at("old")).await.unwrap();
     clock.set(Millis(1100));
     pre.supersede(&old, fact_at("new")).await.unwrap();
@@ -1276,8 +1274,8 @@ async fn backfill_skips_a_live_edge_whose_end_is_not_a_node() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     insert_orphan_edge(&pre, "orphan").await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
@@ -1301,8 +1299,8 @@ async fn a_node_written_without_a_valid_time_is_not_deduplicated_against_its_bac
     // so its row is logged, and hashed, as if the time had been supplied.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
     logged.graph.backfill_log_from_projection().await.unwrap();
@@ -1327,8 +1325,8 @@ async fn backfill_logs_a_row_again_whose_earlier_log_record_was_voided() {
     // Arrange: the log holds a backfill write of one row followed by its void.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let before = live_of(&pre).await;
     let row = stored_nodes(&pre).await.remove(0);
     drop(pre);
@@ -1363,8 +1361,8 @@ async fn backfill_logs_a_row_again_after_its_commit_failed_and_the_write_was_voi
     // Arrange: the first row's append lands and its commit fails.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let before = live_of(&pre).await;
     drop(pre);
     let (graph, log) = env.open::<FailingBackend>("live.db", clock_at(7000)).await;
@@ -1401,8 +1399,8 @@ async fn backfill_carries_on_after_the_row_the_state_names() {
     // that holds none of them.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let ids = node_ids(&pre).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
@@ -1431,8 +1429,8 @@ async fn backfill_starts_in_the_phase_the_state_names() {
     // Arrange: the state says everything but the `supersedes` edges is done.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_chain(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_chain(&pre, clock).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
     write_unfinished_state(&logged.graph, "supersedes", None, None).await;
@@ -1462,8 +1460,8 @@ async fn backfill_logs_nodes_in_rowid_order_so_a_rebuild_keeps_ranking_ties() {
     // Arrange: ids that sort against the order the rows were inserted in
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_nodes(&pre, &clock, 3).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_nodes(&pre, clock, 3).await;
     // The vector rows keep the old ids, which the walk never reads.
     pre.backend
         .execute_batch(
@@ -1490,8 +1488,8 @@ async fn a_cursor_an_older_build_saved_by_id_restarts_the_nodes_without_logging_
     // cursor says two nodes are done and the log holds only the first
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let before = live_of(&pre).await;
     let ids = node_ids(&pre).await;
     drop(pre);
@@ -1546,7 +1544,7 @@ async fn backfill_refuses_a_state_in_an_unknown_phase_and_appends_nothing() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
     write_unfinished_state(&logged.graph, "bogus", None, None).await;
 
@@ -1571,8 +1569,8 @@ async fn a_store_with_a_state_in_an_unknown_phase_does_not_open_on_a_log() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     write_unfinished_state(&pre, "bogus", None, None).await;
 
     // Act
@@ -1593,7 +1591,7 @@ async fn a_pre_log_store_refuses_logged_writes_until_its_backfill_completes() {
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
     let rows = all_rows(&logged.graph).await;
     let sweep = RetentionPolicy::keep("episode", Millis(1)).without_reclaim();
@@ -1627,8 +1625,8 @@ async fn a_write_between_an_interrupted_backfill_and_its_resume_is_refused() {
     // Arrange: the run stops after two rows, with its state saved.
     let env = Env::new();
     let clock = clock_at(1000);
-    let pre = pre_log(&env, "live.db", &clock).await;
-    seed_standard(&pre, &clock).await;
+    let pre = pre_log(&env, "live.db", clock).await;
+    seed_standard(&pre, clock).await;
     let before = live_of(&pre).await;
     drop(pre);
     let logged = open_logged(&env, "live.db").await;
@@ -1671,7 +1669,7 @@ async fn after_a_backfill_writes_that_touch_old_rows_rebuild_to_the_same_store()
     // Arrange
     let env = Env::new();
     let clock = clock_at(1000);
-    seed_standard(&pre_log(&env, "live.db", &clock).await, &clock).await;
+    seed_standard(&pre_log(&env, "live.db", clock).await, clock).await;
     let logged = open_logged(&env, "live.db").await;
     logged.graph.backfill_log_from_projection().await.unwrap();
     let ids = node_ids(&logged.graph).await;

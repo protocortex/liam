@@ -61,12 +61,12 @@ async fn aged(harness: &Harness) -> Aged {
 
 struct Aged {
     server: MemoryServer,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     lineages: Vec<LineageKey>,
     ids: Vec<NodeId>,
 }
 
-fn tier_hooks(clock: &Arc<FixedClock>) -> ConsolidationHookSet {
+fn tier_hooks(clock: &'static FixedClock) -> ConsolidationHookSet {
     ConsolidationHookSet {
         tiering: Some(Arc::new(TierHooks {
             config: config_on(),
@@ -75,7 +75,7 @@ fn tier_hooks(clock: &Arc<FixedClock>) -> ConsolidationHookSet {
             embedder: Arc::new(ScriptedEmbedder::new(DIMS, &[])),
             permits: Arc::new(Semaphore::new(1)),
             free_ram: Arc::new(SystemRam),
-            clock: clock.clone(),
+            clock,
             metrics: None,
         })),
         ..Default::default()
@@ -116,7 +116,7 @@ async fn a_committed_run_demotes_the_unused_items_but_not_the_probed_one() {
         lineages,
         ..
     } = aged(&harness).await;
-    let job = harness.job_with_hooks(&server, honest(), None, tier_hooks(&clock));
+    let job = harness.job_with_hooks(&server, honest(), None, tier_hooks(clock));
 
     // Act
     let outcome = job.tick().await;
@@ -144,7 +144,7 @@ async fn a_rolled_back_run_puts_the_items_back_and_the_next_run_leaves_them_alon
         lineages,
         ..
     } = aged(&harness).await;
-    let rolled_back = harness.job_with_hooks(&server, regresses(), None, tier_hooks(&clock));
+    let rolled_back = harness.job_with_hooks(&server, regresses(), None, tier_hooks(clock));
 
     // Act
     let first = rolled_back.tick().await;
@@ -159,7 +159,7 @@ async fn a_rolled_back_run_puts_the_items_back_and_the_next_run_leaves_them_alon
     assert_eq!(history.cooldown.len(), NODES - 1);
 
     // Act
-    let retry = harness.job_with_hooks(&server, honest(), None, tier_hooks(&clock));
+    let retry = harness.job_with_hooks(&server, honest(), None, tier_hooks(clock));
     let second = retry.tick().await;
 
     // Assert
@@ -265,7 +265,7 @@ impl ProbeRunner for ParaphraseProbes {
 
 /// Demotes the lineages of the probed nodes whatever the planner would say.
 struct DemotesProbed {
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
 }
 
 #[async_trait]
@@ -343,7 +343,7 @@ async fn the_planner_keeps_the_probed_item_hot_so_the_run_passes_its_probes() {
     one_probe(&mut harness);
     let aged = aged(&harness).await;
     let probes = ParaphraseProbes::over(&aged.ids);
-    let job = harness.job_with_hooks(&aged.server, probes, None, tier_hooks(&aged.clock));
+    let job = harness.job_with_hooks(&aged.server, probes, None, tier_hooks(aged.clock));
 
     // Act
     let outcome = job.tick().await;
@@ -361,9 +361,7 @@ async fn a_forced_demotion_of_a_probed_item_rolls_the_run_back_and_the_next_run_
     let aged = aged(&harness).await;
     let probes = ParaphraseProbes::over(&aged.ids);
     let hooks = ConsolidationHookSet {
-        tiering: Some(Arc::new(DemotesProbed {
-            clock: aged.clock.clone(),
-        })),
+        tiering: Some(Arc::new(DemotesProbed { clock: aged.clock })),
         ..Default::default()
     };
     let forced = harness.job_with_hooks(&aged.server, probes.clone(), None, hooks);
@@ -378,7 +376,7 @@ async fn a_forced_demotion_of_a_probed_item_rolls_the_run_back_and_the_next_run_
     assert_eq!(cold_count(&aged.server, &aged.lineages).await, 0);
 
     // Act
-    let retry = harness.job_with_hooks(&aged.server, probes, None, tier_hooks(&aged.clock));
+    let retry = harness.job_with_hooks(&aged.server, probes, None, tier_hooks(aged.clock));
     let second = retry.tick().await;
 
     // Assert

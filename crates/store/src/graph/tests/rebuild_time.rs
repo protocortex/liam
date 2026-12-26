@@ -26,10 +26,8 @@ const NODES_100K: usize = 100_000;
 async fn fill_and_rebuild(nodes: usize) -> (RebuildReport, f64) {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(CLOCK_START)));
-    let (source, log) = env
-        .open::<DefaultBackend>("source.db", Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(Millis(CLOCK_START));
+    let (source, log) = env.open::<DefaultBackend>("source.db", clock).await;
     for episode in 0..nodes / EPISODE_NODES {
         let batch = (0..EPISODE_NODES)
             .map(|n| fact_at(&format!("episode-{episode}-{n}")))
@@ -46,9 +44,7 @@ async fn fill_and_rebuild(nodes: usize) -> (RebuildReport, f64) {
     }
     drop(source);
     drop(log);
-    let (fresh, fresh_log) = env
-        .open::<DefaultBackend>("fresh.db", Arc::clone(&clock))
-        .await;
+    let (fresh, fresh_log) = env.open::<DefaultBackend>("fresh.db", clock).await;
 
     // Act
     let started = std::time::Instant::now();

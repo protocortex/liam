@@ -16,13 +16,13 @@ const PRICE: &str = "price";
 /// A graph over a clock the test moves, with or without a log.
 struct Rig {
     g: DefaultGraph,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     appended: Option<Appended>,
 }
 
 async fn rig(logged: bool, t: Millis) -> Rig {
-    let clock = Arc::new(FixedClock::new(t));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(t);
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     if !logged {

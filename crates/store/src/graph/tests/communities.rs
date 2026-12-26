@@ -69,7 +69,7 @@ async fn opening_an_old_schema_database_adds_producer_with_no_data_loss() {
 
     // When it is opened with the new code (a fresh `Graph` over the same
     // path, running the new schema plus the guarded migration).
-    let clock = Arc::new(FixedClock::new(Millis(2000)));
+    let clock = FixedClock::leak(Millis(2000));
     let g = DefaultGraph::open_with_clock(path_str, GraphConfig::new(8), clock)
         .await
         .expect("open graph over old-schema database");
@@ -146,7 +146,7 @@ async fn opening_a_database_that_predates_cluster_state_creates_it_with_no_data_
     } // dropped, releasing the connection before reopening
 
     // When it is opened by the new code
-    let clock = Arc::new(FixedClock::new(Millis(2000)));
+    let clock = FixedClock::leak(Millis(2000));
     let g = DefaultGraph::open_with_clock(path_str, GraphConfig::new(8), clock)
         .await
         .expect("open graph over a database with no cluster_state");

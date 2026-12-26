@@ -222,7 +222,6 @@ mod tests {
     use liam_store::{FixedClock, GraphConfig, NewNode, BEGINNING, FOREVER};
     use rand_chacha::rand_core::SeedableRng;
     use rand_chacha::ChaCha8Rng;
-    use std::sync::Arc;
 
     const DIMS: usize = 4;
     /// Just before the end of time, so every live row is visible.
@@ -411,15 +410,12 @@ mod tests {
     /// Recorded, duplicate, empty, multi-byte, case-differing, page, closed and
     /// superseded nodes, the last closed at a finite time after `BETWEEN`.
     async fn mixed_store(dir: &tempfile::TempDir) -> DefaultGraph {
-        let clock = Arc::new(FixedClock::new(WRITTEN_AT));
+        let clock = FixedClock::leak(WRITTEN_AT);
         let path = dir.path().join("mixed.db");
-        let store = DefaultGraph::open_with_clock(
-            path.to_str().unwrap(),
-            GraphConfig::new(DIMS),
-            clock.clone(),
-        )
-        .await
-        .unwrap();
+        let store =
+            DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(DIMS), clock)
+                .await
+                .unwrap();
         for content in ["a", "B", "caf\u{e9} \u{2615}", "dup", "dup", "", "keep"] {
             store
                 .insert(NewNode::now("fact", content, content))

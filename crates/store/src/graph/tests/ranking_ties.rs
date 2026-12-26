@@ -13,7 +13,7 @@ const LEXICAL_TIES: usize = 30;
 const LEXICAL_TERM: &str = "alphaterm";
 
 async fn fresh_graph() -> DefaultGraph {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap()

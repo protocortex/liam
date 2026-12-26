@@ -30,7 +30,7 @@
 use anyhow::Context as _;
 use liam_daemon::retrieval_eval::ndcg_at_10;
 use liam_model::Embedder;
-use liam_store::{DefaultGraph, GraphConfig, SystemClock};
+use liam_store::{DefaultGraph, GraphConfig, SYSTEM_CLOCK};
 use rmcp::handler::server::wrapper::Parameters;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -250,10 +250,9 @@ async fn run_phase(
     runs: usize,
     timer: &Arc<dyn Monotonic>,
 ) -> anyhow::Result<PhaseReport> {
-    let sink = Arc::new(MemorySink::new(Arc::new(SystemClock)));
+    let sink = Arc::new(MemorySink::new(&SYSTEM_CLOCK));
     let metrics = Arc::new(
-        Metrics::new(sink.clone(), Arc::new(SystemClock), MIN_SAMPLES)
-            .with_monotonic(timer.clone()),
+        Metrics::new(sink.clone(), &SYSTEM_CLOCK, MIN_SAMPLES).with_monotonic(timer.clone()),
     );
     let metered = server.clone().with_metrics(metrics);
 

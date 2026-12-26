@@ -96,8 +96,8 @@ async fn degraded_lines(server: &MemoryServer) -> String {
 }
 
 fn recorder() -> (Arc<Metrics>, Arc<MemorySink>) {
-    let clock = Arc::new(FixedClock::new(AT));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(AT);
+    let sink = Arc::new(MemorySink::new(clock));
     let metrics =
         Metrics::new(sink.clone(), clock, 2).with_monotonic(Arc::new(TickingMonotonic::new(TICK)));
     (Arc::new(metrics), sink)

@@ -912,9 +912,9 @@ mod tests {
         assert_eq!(message, None);
     }
 
-    async fn seeded_pair(t0: Millis) -> (DefaultGraph, std::sync::Arc<FixedClock>) {
-        let clock = std::sync::Arc::new(FixedClock::new(t0));
-        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    async fn seeded_pair(t0: Millis) -> (DefaultGraph, &'static FixedClock) {
+        let clock = FixedClock::leak(t0);
+        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await
             .unwrap();
         let a = store.insert(NewNode::now("fact", "a", "x")).await.unwrap();
@@ -1080,8 +1080,8 @@ mod tests {
     #[tokio::test]
     async fn the_tick_repairs_a_superseded_facts_mentions_edge() {
         // Given a fact superseded since the watermark, cited by an entity
-        let clock = Arc::new(FixedClock::new(Millis(1000)));
-        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+        let clock = FixedClock::leak(Millis(1000));
+        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await
             .unwrap();
         let entity = store
@@ -1164,7 +1164,7 @@ mod tests {
     /// waiting.
     struct ClockAdvancingEmbedder {
         inner: liam_model::MockEmbedder,
-        clock: Arc<FixedClock>,
+        clock: &'static FixedClock,
         to: Millis,
     }
 
@@ -1260,7 +1260,7 @@ mod tests {
         let gated = GatedEmbedder::new(release);
         let clock = ClockAdvancingEmbedder {
             inner: liam_model::MockEmbedder::new(8),
-            clock: Arc::new(FixedClock::new(Millis(1))),
+            clock: FixedClock::leak(Millis(1)),
             to: Millis(2),
         };
 
@@ -1489,8 +1489,8 @@ mod tests {
         // embedder that moves the store's clock forward, so the page write
         // supersedes the entity later than the `now` `resynthesize_stale`
         // captured before its loop began
-        let clock = Arc::new(FixedClock::new(Millis(5_000)));
-        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+        let clock = FixedClock::leak(Millis(5_000));
+        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await
             .expect("open in-memory store");
         let entity = entity_with_a_mention(&store, "Mentioned Stale").await;
@@ -1596,8 +1596,8 @@ mod tests {
     ) {
         const MINUTE: i64 = 60_000;
         // Given a stale entity whose page build always fails
-        let clock = Arc::new(FixedClock::new(Millis(1000)));
-        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+        let clock = FixedClock::leak(Millis(1000));
+        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await
             .unwrap();
         let entity = entity_with_a_mention(&store, "Broken Guy").await;
@@ -1695,8 +1695,8 @@ mod tests {
     #[tokio::test]
     async fn skip_resynthesis_skips_only_resynthesis_not_the_rest_of_the_tick() {
         // Given a stale entity, and a superseded fact so repair has work to log
-        let clock = Arc::new(FixedClock::new(Millis(1000)));
-        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+        let clock = FixedClock::leak(Millis(1000));
+        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await
             .unwrap();
         let stale_entity = entity_with_a_mention(&store, "Skipped Guy").await;
@@ -1771,14 +1771,14 @@ mod tests {
         /// log holds past the cursor stays unapplied until something replays it.
         async fn reopen(
             dir: &std::path::Path,
-            clock: Arc<FixedClock>,
+            clock: &'static FixedClock,
         ) -> (Arc<SharedStore>, MemoryServer) {
             store_over(dir, clock, standalone_log(&log_dir_in(dir))).await
         }
 
         async fn store_over(
             dir: &std::path::Path,
-            clock: Arc<FixedClock>,
+            clock: &'static FixedClock,
             log: SharedLog,
         ) -> (Arc<SharedStore>, MemoryServer) {
             let store = DefaultGraph::open_with_clock(
@@ -1823,8 +1823,7 @@ mod tests {
                     }
                 })),
             );
-            let (shared, server) =
-                store_over(dir, Arc::new(FixedClock::new(Millis(1000))), log).await;
+            let (shared, server) = store_over(dir, FixedClock::leak(Millis(1000)), log).await;
             let store = shared.get().await.unwrap();
             link_two_facts(&store).await;
             bad.store(true, Ordering::SeqCst);
@@ -1856,8 +1855,8 @@ mod tests {
             // Arrange: a store that attached its log, then an event that a
             // double fault left in the log without a projection
             let dir = tempfile::tempdir().unwrap();
-            let clock = Arc::new(FixedClock::new(Millis(2000)));
-            drop(reopen(dir.path(), clock.clone()).await);
+            let clock = FixedClock::leak(Millis(2000));
+            drop(reopen(dir.path(), clock).await);
             append_unapplied_node(&log_dir_in(dir.path()), "leftover", "unapplied");
             let (store_slot, server) = reopen(dir.path(), clock).await;
             let store = store_slot.get().await.unwrap();
@@ -1878,8 +1877,8 @@ mod tests {
             // Arrange: the leftover is old enough to be swept. Replayed first,
             // it is swept with the rest; replayed after, it would outlive the sweep.
             let dir = tempfile::tempdir().unwrap();
-            let clock = Arc::new(FixedClock::new(Millis(100 * DAY)));
-            drop(reopen(dir.path(), clock.clone()).await);
+            let clock = FixedClock::leak(Millis(100 * DAY));
+            drop(reopen(dir.path(), clock).await);
             append_unapplied_node(&log_dir_in(dir.path()), "stale-leftover", "unapplied");
             let (store_slot, server) = reopen(dir.path(), clock).await;
             let store = store_slot.get().await.unwrap();
@@ -1934,8 +1933,8 @@ mod tests {
         async fn a_failing_replay_that_is_not_poison_leaves_the_rest_of_the_tick_running() {
             // Arrange: an event past the cursor and a reader that cannot read it
             let dir = tempfile::tempdir().unwrap();
-            let clock = Arc::new(FixedClock::new(Millis(1000)));
-            let (store_slot, first_server) = reopen(dir.path(), clock.clone()).await;
+            let clock = FixedClock::leak(Millis(1000));
+            let (store_slot, first_server) = reopen(dir.path(), clock).await;
             let store = store_slot.get().await.unwrap();
             link_two_facts(&store).await;
             drop(store);
@@ -2014,7 +2013,7 @@ mod tests {
         async fn a_sweep_in_a_run_is_stamped_with_the_runs_source() {
             // Arrange
             let dir = tempfile::tempdir().unwrap();
-            let clock = Arc::new(FixedClock::new(Millis(100 * DAY)));
+            let clock = FixedClock::leak(Millis(100 * DAY));
             let (store_slot, server) = reopen(dir.path(), clock).await;
             let store = store_slot.get().await.unwrap();
             let old = NewNode::now("fact", "label", "old").with_valid_from(Millis(10 * DAY));
@@ -2039,7 +2038,7 @@ mod tests {
         async fn a_provenance_repair_in_a_run_is_stamped_with_the_runs_source() {
             // Arrange: a fact mentions an entity that was then superseded
             let dir = tempfile::tempdir().unwrap();
-            let clock = Arc::new(FixedClock::new(Millis(1000)));
+            let clock = FixedClock::leak(Millis(1000));
             let (store_slot, server) = reopen(dir.path(), clock).await;
             let store = store_slot.get().await.unwrap();
             let entity = store
@@ -2077,7 +2076,7 @@ mod tests {
         async fn a_sweep_in_the_tick_is_logged_as_tombstones() {
             // Arrange: two facts written through the log, then aged past retention
             let dir = tempfile::tempdir().unwrap();
-            let clock = Arc::new(FixedClock::new(Millis(100 * DAY)));
+            let clock = FixedClock::leak(Millis(100 * DAY));
             let (store_slot, server) = reopen(dir.path(), clock).await;
             let store = store_slot.get().await.unwrap();
             let old = |content: &str| {

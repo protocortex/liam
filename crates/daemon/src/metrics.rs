@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use alerts::{Rule, RuleSet};
-use liam_store::SystemClock;
+use liam_store::SYSTEM_CLOCK;
 use recorder::Metrics;
 use sink::{LogSink, MemorySink, MetricId, MetricsSink};
 
@@ -24,10 +24,10 @@ use crate::config::{MetricsConfig, SinkKind};
 /// The recorder over the sink `config` names, judging each run against the
 /// previous one with the state kept beside `database_path`.
 pub fn build(config: &MetricsConfig, database_path: &Path, deadline_days: u32) -> Arc<Metrics> {
-    let clock = Arc::new(SystemClock);
+    let clock = &SYSTEM_CLOCK;
     let sink: Arc<dyn MetricsSink> = match config.sink {
-        SinkKind::Memory => Arc::new(MemorySink::new(clock.clone())),
-        SinkKind::Log => Arc::new(LogSink::new(clock.clone())),
+        SinkKind::Memory => Arc::new(MemorySink::new(clock)),
+        SinkKind::Log => Arc::new(LogSink::new(clock)),
     };
     let metrics = Metrics::new(sink, clock, config.min_samples as usize).with_alerts(
         alerts::state_path_for(database_path),

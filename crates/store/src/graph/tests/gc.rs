@@ -7,7 +7,7 @@ use super::*;
 async fn gc_ages_out_by_kind() {
     let (g, clock) = gc_graph().await;
 
-    support::gc_ages_out_by_kind(&g, &clock).await;
+    support::gc_ages_out_by_kind(&g, clock).await;
 }
 
 #[tokio::test]
@@ -33,21 +33,21 @@ async fn gc_with_a_non_positive_max_age_deletes_nothing() {
 async fn gc_sweeps_a_node_that_still_has_an_edge_pointing_at_it() {
     let (g, clock) = gc_graph().await;
 
-    support::gc_sweeps_a_node_that_still_has_an_edge_pointing_at_it(&g, &clock).await;
+    support::gc_sweeps_a_node_that_still_has_an_edge_pointing_at_it(&g, clock).await;
 }
 
 #[tokio::test]
 async fn gc_sweeps_a_node_that_still_has_a_community_assignment() {
     let (g, clock) = gc_graph().await;
 
-    support::gc_sweeps_a_node_that_still_has_a_community_assignment(&g, &clock).await;
+    support::gc_sweeps_a_node_that_still_has_a_community_assignment(&g, clock).await;
 }
 
 #[tokio::test]
 async fn gc_leaves_an_edge_whose_endpoints_both_survive() {
     let (g, clock) = gc_graph().await;
 
-    support::gc_leaves_an_edge_whose_endpoints_both_survive(&g, &clock).await;
+    support::gc_leaves_an_edge_whose_endpoints_both_survive(&g, clock).await;
 }
 
 #[tokio::test]

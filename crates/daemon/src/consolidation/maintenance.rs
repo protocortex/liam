@@ -109,7 +109,6 @@ pub async fn refresh_clusters(store: &DefaultGraph) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
 
     use liam_store::{FixedClock, GraphConfig, Millis, NewNode};
 
@@ -118,8 +117,8 @@ mod tests {
     const SOURCE: &str = "consolidation:test";
 
     async fn store_with_an_old_fact() -> (DefaultGraph, liam_store::NodeId) {
-        let clock = Arc::new(FixedClock::new(Millis(10)));
-        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+        let clock = FixedClock::leak(Millis(10));
+        let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await
             .unwrap();
         let old = store.insert(NewNode::now("fact", "a", "x")).await.unwrap();

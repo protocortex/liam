@@ -201,11 +201,10 @@ async fn an_edge_landing_during_a_recompute_leaves_the_fingerprint_behind_not_ah
     // Behind is safe, ahead is corruption: the assertion is that a second
     // call still finds work to do.
     let _guard = TEST_LOCK.lock().await;
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g: Graph<Interposing> =
-        Graph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
-            .await
-            .unwrap();
+    let clock = FixedClock::leak(Millis(1000));
+    let g: Graph<Interposing> = Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
+        .await
+        .unwrap();
     let a = g.insert(NewNode::now("fact", "a", "x")).await.unwrap();
     let b = g.insert(NewNode::now("fact", "b", "x")).await.unwrap();
     let c = g.insert(NewNode::now("fact", "c", "x")).await.unwrap();
@@ -253,11 +252,10 @@ async fn the_staleness_check_reads_state_and_live_in_one_statement() {
     // reads" for a write to land in. `MAX(tx_from),` (trailing comma) is
     // unique to this statement among the store's other fingerprint reads.
     let _guard = TEST_LOCK.lock().await;
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g: Graph<Interposing> =
-        Graph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
-            .await
-            .unwrap();
+    let clock = FixedClock::leak(Millis(1000));
+    let g: Graph<Interposing> = Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
+        .await
+        .unwrap();
     let a = g.insert(NewNode::now("fact", "a", "x")).await.unwrap();
     let b = g.insert(NewNode::now("fact", "b", "x")).await.unwrap();
     g.relate(&a, &b, "mentions").await.unwrap();

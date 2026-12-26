@@ -94,7 +94,7 @@ async fn seed_scoped(
 /// real clock on an in-memory store is flaky at that resolution; the
 /// clock is handed back so a test can `.set()` it between writes. Same
 /// neutral doubles as `plain_server` otherwise.
-async fn server_with_clock(clock: Arc<FixedClock>) -> MemoryServer {
+async fn server_with_clock(clock: &'static FixedClock) -> MemoryServer {
     let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .expect("open in-memory store");

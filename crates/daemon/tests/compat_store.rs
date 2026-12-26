@@ -21,7 +21,7 @@ use liam_log::dedup::BloomConfig;
 use liam_log::wal::WalConfig;
 use liam_store::{
     Clock, DefaultGraph, DeletionRecord, EventRole, FixedClock, GraphConfig, LineageStore,
-    LineageTarget, Millis, NewNode, NodeId, Query, RebuildMode, SharedLog, SystemClock,
+    LineageTarget, Millis, NewNode, NodeId, Query, RebuildMode, SharedLog, SYSTEM_CLOCK,
 };
 use support::regen::{regen_decision, Decision, REGENERATE_VAR};
 
@@ -112,7 +112,7 @@ fn restrict_key(dir: &Path) {
     }
 }
 
-async fn open_graph(dir: &Path, clock: Arc<dyn Clock>) -> anyhow::Result<DefaultGraph> {
+async fn open_graph(dir: &Path, clock: &'static dyn Clock) -> anyhow::Result<DefaultGraph> {
     let (log, _keys) = open_log(dir)?;
     Ok(
         DefaultGraph::open_with_clock(&database(dir), GraphConfig::new(DIMS), clock)
@@ -131,13 +131,12 @@ async fn generate(dir: &Path) -> anyhow::Result<()> {
     std::fs::write(dir.join("master.key"), test_key())?;
     restrict_key(dir);
 
-    let clock = Arc::new(FixedClock::new(Millis(T0)));
+    let clock = FixedClock::leak(Millis(T0));
     let (log, keys) = open_log(dir)?;
-    let graph =
-        DefaultGraph::open_with_clock(&database(dir), GraphConfig::new(DIMS), clock.clone())
-            .await?
-            .with_log(log)
-            .await?;
+    let graph = DefaultGraph::open_with_clock(&database(dir), GraphConfig::new(DIMS), clock)
+        .await?
+        .with_log(log)
+        .await?;
 
     let alice = graph.insert(NewNode::entity("person", "Alice")).await?;
     let acme = graph.insert(NewNode::entity("company", "Acme")).await?;
@@ -262,7 +261,7 @@ async fn fact_texts(
 /// every way it differs from what `generate` writes.
 async fn check_store(dir: &Path) -> Result<(), Vec<String>> {
     restrict_key(dir);
-    let graph = open_graph(dir, Arc::new(SystemClock))
+    let graph = open_graph(dir, &SYSTEM_CLOCK)
         .await
         .map_err(|error| vec![format!("could not open the store: {error:#}")])?;
     let mut found = Vec::new();

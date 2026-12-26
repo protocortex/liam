@@ -18,8 +18,8 @@ const MODEL: &str = "model-a";
 const PROMPT: &str = "prompt-1";
 const WRITER: &str = "consolidation:test";
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn open() -> DefaultGraph {
@@ -902,7 +902,7 @@ async fn summaries_come_back_by_level_then_id_with_closed_ones_left_out() {
 async fn only_summaries_known_and_finished_by_the_instant_are_returned_for_it() {
     // Arrange
     let clock = clock();
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let early = put_in(&g, "", 1, &["a"]).await;

@@ -69,12 +69,12 @@ impl Harness {
         }
     }
 
-    async fn store_at(&self, now: Millis) -> (DefaultGraph, Arc<FixedClock>) {
-        let clock = Arc::new(FixedClock::new(now));
+    async fn store_at(&self, now: Millis) -> (DefaultGraph, &'static FixedClock) {
+        let clock = FixedClock::leak(now);
         let store = DefaultGraph::open_with_clock(
             database_in(&self.root).to_str().unwrap(),
             GraphConfig::new(DIMS),
-            clock.clone(),
+            clock,
         )
         .await
         .unwrap()

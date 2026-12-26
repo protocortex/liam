@@ -739,7 +739,7 @@ mod tests {
     async fn the_real_store_gets_one_entry_per_lineage_and_each_flush_adds_to_it() {
         // Arrange
         let dir = tempfile::tempdir().unwrap();
-        let store = logged_store(dir.path(), Arc::new(FixedClock::new(AT)), DIMS).await;
+        let store = logged_store(dir.path(), FixedClock::leak(AT), DIMS).await;
         let first = store
             .insert(NewNode::now("fact", "ada", "ada's role").with_subject("ada"))
             .await

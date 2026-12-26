@@ -109,15 +109,15 @@ async fn script(g: &DefaultGraph, clock: &FixedClock, source: &str) {
 
 /// A live store that ran `script`, over the log in `env`.
 async fn scripted(env: &Env, db: &str, source: &str) -> (DefaultGraph, SharedLog) {
-    let clock = Arc::new(FixedClock::new(START));
-    let (g, log) = env.open::<DefaultBackend>(db, Arc::clone(&clock)).await;
-    script(&g, &clock, source).await;
+    let clock = FixedClock::leak(START);
+    let (g, log) = env.open::<DefaultBackend>(db, clock).await;
+    script(&g, clock, source).await;
     (g, log)
 }
 
 /// A second store over the log of `env`, which a first store has written.
 pub(super) async fn replica(env: &Env, log: &SharedLog, db: &str) -> DefaultGraph {
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let (g, _) = env
         .open_over::<DefaultBackend>(Arc::clone(log), db, clock)
         .await;
@@ -235,7 +235,7 @@ async fn a_replay_that_runs_twice_changes_nothing_the_second_time() {
 async fn a_no_op_assert_appends_nothing() {
     // Arrange
     let (log, appended) = RecordingLog::new();
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap()
@@ -276,14 +276,12 @@ async fn a_no_op_assert_appends_nothing() {
 async fn a_fact_write_beside_node_and_edge_writes_leaves_them_as_they_replay_alone() {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
-    let (live, log) = env
-        .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(START);
+    let (live, log) = env.open::<DefaultBackend>("live.db", clock).await;
     let from = live.insert(super::support::fact_at("alpha")).await.unwrap();
     let to = live.insert(super::support::fact_at("beta")).await.unwrap();
     live.relate(&from, &to, "mentions").await.unwrap();
-    script(&live, &clock, FACT_WRITER).await;
+    script(&live, clock, FACT_WRITER).await;
     let replica = replica(&env, &log, "replica.db").await;
 
     // Act
@@ -298,7 +296,7 @@ async fn a_fact_write_beside_node_and_edge_writes_leaves_them_as_they_replay_alo
 async fn a_write_whose_apply_fails_is_voided_and_a_replay_skips_it() {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let (g, log) = env.open::<FailingBackend>("live.db", clock).await;
     g.backend.set_fail_on_execute(0);
 
@@ -335,7 +333,7 @@ async fn a_failed_void_append_refuses_the_next_fact_write() {
     let path = dir.path().join("graph.db");
     let (log, appended) =
         RecordingLog::over(liam_log::test_support::FailingLogWriter::fail_on_nth(2));
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let g = Graph::<FailingBackend>::open_with_clock(
         path.to_str().unwrap(),
         GraphConfig::new(8),
@@ -381,7 +379,7 @@ async fn a_write_logged_but_never_applied_is_applied_by_the_next_catch_up() {
     // append and the commit.
     let env = Env::new();
     let (log, control) = controlled_log(&env);
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let (g, log) = env.open_over::<FailingBackend>(log, "live.db", clock).await;
     control.fail_nth_from_now(2);
     g.backend.set_fail_commit(true);
@@ -413,11 +411,9 @@ async fn a_rolled_back_run_stays_gone_after_a_rebuild_and_other_writes_stay() {
     // Arrange: runs "1" and "12" and a client write share the log, then run "1"
     // is marked rolled back.
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     {
-        let (g, _log) = env
-            .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-            .await;
+        let (g, _log) = env.open::<DefaultBackend>("live.db", clock).await;
         let caps = ArbitrationCaps::default();
         for (source, object, event) in [
             ("consolidation:1", "Sydney", "e1"),
@@ -433,9 +429,7 @@ async fn a_rolled_back_run_stays_gone_after_a_rebuild_and_other_writes_stay() {
         [0; 32],
         LogPayload::RunRolledBack { run_id: "1".into() },
     )]);
-    let (rebuilt, log) = env
-        .open::<DefaultBackend>("rebuilt.db", Arc::clone(&clock))
-        .await;
+    let (rebuilt, log) = env.open::<DefaultBackend>("rebuilt.db", clock).await;
 
     // Act
     rebuilt.catch_up().await.unwrap();
@@ -461,10 +455,8 @@ async fn a_rolled_back_run_stays_gone_after_a_rebuild_and_other_writes_stay() {
 async fn evicting_at_the_competing_cap_replays_with_its_suppression() {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
-    let (live, log) = env
-        .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(START);
+    let (live, log) = env.open::<DefaultBackend>("live.db", clock).await;
     let caps = ArbitrationCaps {
         max_competing_per_key: SMALL_CAP,
     };
@@ -513,11 +505,9 @@ async fn a_client_replace_built_on_a_rolled_back_replace_applies_without_the_mis
     // Arrange: a client's Sydney, then run 7 replaces it with Melbourne, then the
     // client replaces Melbourne with Perth, then run 7 is rolled back.
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     {
-        let (g, _log) = env
-            .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-            .await;
+        let (g, _log) = env.open::<DefaultBackend>("live.db", clock).await;
         let caps = ArbitrationCaps::default();
         let steps = [
             (OTHER_CLIENT, "Sydney", LOW_TRUST, "e1", 100),
@@ -560,10 +550,8 @@ async fn a_replay_resumed_on_the_unrestored_store_applies_a_client_replace_as_lo
     // Arrange: the store holds run 7's Melbourne and dies before it applies the
     // client's Perth, which the log has after the marker.
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
-    let (live, log) = env
-        .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(START);
+    let (live, log) = env.open::<DefaultBackend>("live.db", clock).await;
     let caps = ArbitrationCaps::default();
     let sydney = fact("Sydney", LOW_TRUST, "e1", 100);
     let melbourne = fact("Melbourne", HIGH_TRUST, "e2", 200);
@@ -685,10 +673,8 @@ async fn facts_written_before_a_snapshot_survive_a_restore_and_catch_up() {
     // Arrange
     let env = Env::new();
     let dir = tempfile::TempDir::new().unwrap();
-    let clock = Arc::new(FixedClock::new(START));
-    let (g, log) = env
-        .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(START);
+    let (g, log) = env.open::<DefaultBackend>("live.db", clock).await;
     g.assert_fact(
         fact("Sydney", LOW_TRUST, "e1", 100),
         &one(),

@@ -44,8 +44,8 @@ async fn the_fingerprint_falls_when_gc_sweeps_an_edge() {
     // The clock has to move: `gc` sweeps `valid_from < now - max_age`, so
     // with a fixed clock the nodes are never old enough to expire.
     let t0 = Millis(1_000_000);
-    let clock = Arc::new(FixedClock::new(t0));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(t0);
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let a = g.insert(NewNode::now("fact", "a", "x")).await.unwrap();
@@ -99,8 +99,8 @@ async fn a_store_that_has_never_clustered_reads_as_no_prior_run() {
 #[tokio::test]
 async fn the_entity_mentions_fingerprint_counts_live_mentions_edges() {
     // Arrange: an entity with two live `mentions` edges written at different instants.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let person = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -155,8 +155,8 @@ async fn the_entity_mentions_fingerprint_keeps_scopes_distinct_for_the_same_subj
     // Arrange: two entities sharing a subject, differing only by scope, each
     // with its own mention count, so resolving by subject alone would
     // conflate them.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let global = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -239,8 +239,8 @@ async fn the_entity_mentions_fingerprint_ignores_an_edge_closed_in_transaction_t
 #[tokio::test]
 async fn the_entity_mentions_fingerprint_ignores_an_edge_not_yet_live_at_as_of() {
     // Arrange: the mentions edge is written after the instant being fingerprinted.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let person = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -270,8 +270,8 @@ async fn the_entity_mentions_fingerprint_ignores_an_edge_not_yet_live_at_as_of()
 #[tokio::test]
 async fn the_entity_mentions_fingerprint_follows_a_superseded_entity_to_its_new_node() {
     // Arrange: the entity is superseded once; only the new node's mention counts.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -319,8 +319,8 @@ async fn the_entity_mentions_fingerprint_follows_a_superseded_entity_to_its_new_
 async fn stale_entities_reports_the_current_live_id_when_the_fingerprint_has_moved() {
     // Arrange: mark synthesized against the original node, then supersede
     // it and add a new mention, so the live id has changed since the mark.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -415,8 +415,8 @@ async fn stale_entities_honors_limit_and_orders_oldest_last_synthesized_first() 
     // long-ago-synthesized entity that has since drifted, a
     // recently-synthesized entity that has also since drifted, and an
     // up-to-date entity that must never appear.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
 
@@ -479,8 +479,8 @@ async fn stale_entities_honors_limit_and_orders_oldest_last_synthesized_first() 
 async fn stale_entities_omits_a_subject_marked_synthesized_after_its_id_changed() {
     // Arrange: mark synthesized, supersede, add a mention, then mark
     // synthesized again with the NEW node's fingerprint.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g.insert(NewNode::entity("person", "Ada")).await.unwrap();

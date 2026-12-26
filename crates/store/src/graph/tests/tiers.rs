@@ -151,7 +151,7 @@ async fn opening_a_store_backfills_lineage_before_it_takes_a_write() {
         DefaultGraph::open_with_clock(
             &path,
             GraphConfig::new(DIMS),
-            Arc::new(FixedClock::new(Millis(1000))),
+            FixedClock::leak(Millis(1000)),
         )
     };
     let g = open().await.unwrap();
@@ -668,8 +668,8 @@ async fn of_a_producers_verdicts_on_a_lineage_in_a_day_the_first_counts() {
 #[tokio::test]
 async fn the_snapshot_reads_each_lineage_with_its_usage_feedback_and_holdings() {
     // Arrange
-    let clock = Arc::new(FixedClock::new(Millis(100 * DAY)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+    let clock = FixedClock::leak(Millis(100 * DAY));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let held = g.insert(subject_node("held", 1)).await.unwrap();
@@ -858,8 +858,8 @@ async fn pruning_usage_keeps_the_window_and_the_earliest_epoch() {
 #[tokio::test]
 async fn pruning_tier_state_drops_a_lineage_no_node_has_and_leaves_the_others() {
     // Arrange
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let doomed = g

@@ -108,7 +108,7 @@ fn head_of(appended: &Appended) -> Option<LogOffset> {
 
 async fn open_clocked<B: Backend>(
     path: &str,
-    clock: Arc<impl Clock + 'static>,
+    clock: &'static impl Clock,
     log: SharedLog,
 ) -> Graph<B> {
     let graph = Graph::<B>::open_with_clock(path, GraphConfig::new(8), clock)
@@ -118,16 +118,16 @@ async fn open_clocked<B: Backend>(
 }
 
 pub(super) async fn open_with<B: Backend>(path: &str, t: Millis, log: SharedLog) -> Graph<B> {
-    open_clocked(path, Arc::new(FixedClock::new(t)), log).await
+    open_clocked(path, FixedClock::leak(t), log).await
 }
 
 /// Like `logged_graph`, with the clock a test moves between writes so a time
 /// the store reads twice for one write shows up as two different times.
-async fn clocked_graph<B: Backend>(t: Millis) -> (Graph<B>, Appended, String, Arc<FixedClock>) {
+async fn clocked_graph<B: Backend>(t: Millis) -> (Graph<B>, Appended, String, &'static FixedClock) {
     let (log, appended) = RecordingLog::new();
     let log_id = log.log_id().to_string();
-    let clock = Arc::new(FixedClock::new(t));
-    let graph = open_clocked(":memory:", Arc::clone(&clock), share(log)).await;
+    let clock = FixedClock::leak(t);
+    let graph = open_clocked(":memory:", clock, share(log)).await;
     (graph, appended, log_id, clock)
 }
 
@@ -1531,10 +1531,9 @@ async fn log_write_the_write_time_is_read_after_the_log_lock_and_the_transaction
         // Arrange: the write lock is held, so the insert holds the log lock and
         // waits in `begin`.
         let (log, appended) = RecordingLog::new();
-        let clock = Arc::new(FixedClock::new(Millis(1000)));
+        let clock = FixedClock::leak(Millis(1000));
         let shared = share(log);
-        let g =
-            Arc::new(open_clocked::<FailingBackend>(":memory:", Arc::clone(&clock), shared).await);
+        let g = Arc::new(open_clocked::<FailingBackend>(":memory:", clock, shared).await);
         let held = g.backend.begin().await.unwrap();
         g.backend.probe.begins.store(0, Ordering::SeqCst);
         let insert = tokio::spawn({
@@ -1622,7 +1621,7 @@ async fn log_write_concurrent_upserts_of_one_subject_never_leave_two_live_rows()
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("graph.db");
         let (log, _) = RecordingLog::new();
-        let clock = Arc::new(TickingClock(AtomicI64::new(1000)));
+        let clock = &*Box::leak(Box::new(TickingClock(AtomicI64::new(1000))));
         let g = Arc::new(
             open_clocked::<FailingBackend>(path.to_str().unwrap(), clock, share(log)).await,
         );

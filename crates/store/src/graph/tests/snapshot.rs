@@ -32,8 +32,8 @@ const OLD_WAL: &[u8] = b"committed frames not yet checkpointed";
 const OLD_SHM: &[u8] = b"index of the old wal";
 const SNAPSHOT_ID_STEM: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn open(env: &Env, db: &str) -> (DefaultGraph, SharedLog) {

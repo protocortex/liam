@@ -29,21 +29,18 @@ const BOUND: Duration = Duration::from_secs(10);
 struct Env {
     _dir: TempDir,
     server: MemoryServer,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
 }
 
 impl Env {
     async fn new() -> Self {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("facts.db");
-        let clock = Arc::new(FixedClock::new(Millis(T1)));
-        let store = DefaultGraph::open_with_clock(
-            path.to_str().unwrap(),
-            GraphConfig::new(DIMS),
-            clock.clone(),
-        )
-        .await
-        .unwrap();
+        let clock = FixedClock::leak(Millis(T1));
+        let store =
+            DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(DIMS), clock)
+                .await
+                .unwrap();
         let server = MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(DIMS)), 30);
         Self {
             _dir: dir,

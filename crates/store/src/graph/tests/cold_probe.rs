@@ -152,8 +152,8 @@ async fn a_query_with_the_wrong_width_fails_as_it_did_before_the_arm() {
 async fn the_arm_respects_kind_scope_time_supersession_and_the_strict_filter() {
     // Arrange: every item has the query's own signature, so only the filters
     // decide
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let signature = 0b0101_0101;
@@ -233,10 +233,9 @@ async fn the_arm_widens_its_ask_until_enough_candidates_pass_the_filters() {
     // Arrange: six nearer decoys out of scope, three passing items farther
     // away, and an index asked for only the pool at first
     let config = GraphConfig::new(DIMS).with_cold_arm(0.5, 0.35, 1, 24);
-    let g =
-        DefaultGraph::open_with_clock(":memory:", config, Arc::new(FixedClock::new(Millis(1000))))
-            .await
-            .unwrap();
+    let g = DefaultGraph::open_with_clock(":memory:", config, FixedClock::leak(Millis(1000)))
+        .await
+        .unwrap();
     let make = |label: &str, scope: &str, pattern: u8| {
         NewNode::now("fact", label, format!("text of {label}"))
             .with_scope(scope)
@@ -360,10 +359,9 @@ async fn the_hamming_top_ten_holds_most_of_the_exact_top_ten_of_vectors_with_a_n
         .collect();
     stored.extend((0..OTHERS).map(|_| vector(None, &mut random)));
     let config = GraphConfig::new(DIMS_64).with_cold_arm(0.5, 1.0, 4, 30);
-    let g =
-        DefaultGraph::open_with_clock(":memory:", config, Arc::new(FixedClock::new(Millis(1000))))
-            .await
-            .unwrap();
+    let g = DefaultGraph::open_with_clock(":memory:", config, FixedClock::leak(Millis(1000)))
+        .await
+        .unwrap();
     let mut by_id = Vec::new();
     for (index, embedding) in stored.iter().enumerate() {
         let id = g

@@ -18,7 +18,7 @@ async fn a_search_during_tier_moves_returns_each_item_at_most_once_and_never_mis
     // tier they are in, and the vector and cold arms overlap on them while a
     // move is half done
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let (graph, _log) = env.open::<DefaultBackend>("race.db", clock).await;
     let a = graph.insert(subject_node("a", 0b01)).await.unwrap();
     let b = graph.insert(subject_node("b", 0b10)).await.unwrap();

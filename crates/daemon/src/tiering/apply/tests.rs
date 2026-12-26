@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::time::Duration;
 
 use liam_model::{Embedder, ModelError, TextKind};
@@ -35,7 +34,7 @@ struct Fixture {
 
 async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let store = logged_store(dir.path(), Arc::new(FixedClock::new(START)), DIMS).await;
+    let store = logged_store(dir.path(), FixedClock::leak(START), DIMS).await;
     Fixture {
         store,
         verifier: StubVerifier::default(),

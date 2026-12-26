@@ -11,12 +11,12 @@ use liam_daemon::consolidation::tier_history::{self, history_path_for, Cooldown,
 use liam_daemon::embedder_fingerprint::EmbedderFingerprint;
 use liam_daemon::event_log;
 use liam_daemon::models::resolve_snapshot_dir;
+use liam_store::SummaryChild;
 use liam_store::{
     ArbitrationCaps, ChildKind, EventRef, EventRole, ExtractorName, FixedClock, LineageKey, Millis,
     NewEdge, NewFact, NewNode, NewSummary, NodeId, PredicateSpec, Tier, TierMove, UsageEntry,
     FOREVER, RUN_SOURCE_PREFIX,
 };
-use liam_store::{Clock, SummaryChild};
 use tempfile::TempDir;
 
 use crate::deletion::batch_lineage::BatchCanceller;
@@ -61,7 +61,7 @@ pub struct Fixture {
     pub dir: TempDir,
     pub subjects: Subjects,
     pub lock: StoreLock,
-    pub clock: Arc<FixedClock>,
+    pub clock: &'static FixedClock,
     pub usage: Arc<UsageRecorder>,
     pub alice_note: NodeId,
     pub bob_note: NodeId,
@@ -100,7 +100,7 @@ impl Fixture {
         })
         .await;
         let lock = StoreLock::acquire(&database_in(dir.path())).unwrap();
-        let clock = Arc::new(FixedClock::new(NOW));
+        let clock = FixedClock::leak(NOW);
         let usage = Arc::new(UsageRecorder::new(USAGE_CAPACITY));
         let mut fixture = Self {
             dir,
@@ -167,7 +167,7 @@ impl Fixture {
             store: &self.subjects.store,
             keys: Arc::clone(&self.subjects.keys),
             reader,
-            clock: Arc::clone(&self.clock) as Arc<dyn Clock>,
+            clock: self.clock,
         };
         match canceller {
             Some(canceller) => DeleteService::open_with(

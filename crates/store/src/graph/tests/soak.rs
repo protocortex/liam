@@ -122,9 +122,9 @@ fn soak_log(env: &Env, registry: Option<&Arc<KeyRegistry>>) -> SharedLog {
 async fn ingest_and_rebuild(rows: usize, registry: Option<&Arc<KeyRegistry>>) {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(CLOCK_START)));
+    let clock = FixedClock::leak(Millis(CLOCK_START));
     let (source, log) = env
-        .open_over::<DefaultBackend>(soak_log(&env, registry), "source.db", Arc::clone(&clock))
+        .open_over::<DefaultBackend>(soak_log(&env, registry), "source.db", clock)
         .await;
     let retention = RetentionPolicy::keep(EPHEMERAL_KIND, EPHEMERAL_MAX_AGE).without_reclaim();
 
@@ -155,7 +155,7 @@ async fn ingest_and_rebuild(rows: usize, registry: Option<&Arc<KeyRegistry>>) {
         .count();
 
     let (fresh, fresh_log) = env
-        .open_over::<DefaultBackend>(soak_log(&env, registry), "fresh.db", Arc::clone(&clock))
+        .open_over::<DefaultBackend>(soak_log(&env, registry), "fresh.db", clock)
         .await;
     let (rebuilt, report) = fresh
         .rebuild_from_log(fresh_log, RebuildMode::RequireEmpty)

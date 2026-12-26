@@ -44,7 +44,7 @@ fn sources(dir: &Path, store: liam_store::DefaultGraph) -> RunSources {
         log_dir_in(dir),
         None,
         None,
-        Arc::new(FixedClock::new(Millis(1_000))),
+        FixedClock::leak(Millis(1_000)),
     )
 }
 
@@ -71,8 +71,8 @@ async fn a_run_records_the_sizes_the_store_and_the_disk_hold() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let started = started_with_nodes(dir.path()).await;
-    let clock = Arc::new(FixedClock::new(Millis(1_000)));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(Millis(1_000));
+    let sink = Arc::new(MemorySink::new(clock));
 
     // Act
     let readings = sources(dir.path(), started.store).read().await;
@@ -116,8 +116,8 @@ async fn with_extraction_on_a_run_records_the_rules_backlog() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
     let started = started_with_nodes(dir.path()).await;
-    let clock = Arc::new(FixedClock::new(Millis(1_000)));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(Millis(1_000));
+    let sink = Arc::new(MemorySink::new(clock));
     let mut sources = sources(dir.path(), started.store);
     sources.extraction = Some(Arc::new(StagedExtraction));
     let total = events_after(&log_dir_in(dir.path()), None).await.unwrap();
