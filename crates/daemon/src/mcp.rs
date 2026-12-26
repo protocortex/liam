@@ -551,7 +551,7 @@ fn with_reasons(
 impl MemoryServer {
     #[cfg(test)]
     pub fn new(
-        store: Arc<DefaultGraph>,
+        store: DefaultGraph,
         embedder: Arc<dyn Embedder>,
         synthesis_timeout_secs: u64,
     ) -> Self {
@@ -563,12 +563,12 @@ impl MemoryServer {
     /// is empty, `remember` stores without a vector and `recall` searches by
     /// keyword and says so.
     pub fn with_embedder_slot(
-        store: Arc<DefaultGraph>,
+        store: DefaultGraph,
         embedder: Arc<liam_daemon::models::EmbedderSlot>,
         synthesis_timeout_secs: u64,
     ) -> Self {
         Self {
-            store: Arc::new(SharedStore::from_arc(store)),
+            store: Arc::new(SharedStore::new(store)),
             embedder,
             synthesis_timeout_secs,
             recall_timeout_secs: DEFAULT_RECALL_TIMEOUT_SECS,
@@ -780,6 +780,17 @@ impl MemoryServer {
     /// rollback swaps the store in it.
     pub(crate) fn shared_store(&self) -> Arc<SharedStore> {
         self.store.clone()
+    }
+
+    /// Takes the store out of its slot, for a test that serves it from a second
+    /// server after the first one has seeded it.
+    #[cfg(test)]
+    pub(crate) async fn take_store(&self) -> DefaultGraph {
+        self.store
+            .exclusive()
+            .await
+            .take()
+            .expect("the store is in its slot")
     }
 
     /// The store for one call. The guard holds back a rollback's restore, so

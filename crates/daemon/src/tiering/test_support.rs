@@ -246,7 +246,7 @@ pub const SOURCE: &str = "consolidation:run-1";
 pub const RUN: &str = "run-1";
 
 pub struct Fixture {
-    pub store: Arc<DefaultGraph>,
+    pub store: DefaultGraph,
     pub log: SharedLog,
     pub clock: &'static FixedClock,
     _dir: tempfile::TempDir,
@@ -255,7 +255,7 @@ pub struct Fixture {
 impl Fixture {
     /// A fixture over a store and log the test opened itself under `dir`.
     pub fn over(
-        store: Arc<DefaultGraph>,
+        store: DefaultGraph,
         log: SharedLog,
         clock: &'static FixedClock,
         dir: tempfile::TempDir,
@@ -276,7 +276,7 @@ pub async fn fixture() -> Fixture {
     let clock = FixedClock::leak(START);
     let (store, log) = logged_store_with_log(dir.path(), clock, DIMS).await;
     Fixture {
-        store: Arc::new(store),
+        store,
         log,
         clock,
         _dir: dir,

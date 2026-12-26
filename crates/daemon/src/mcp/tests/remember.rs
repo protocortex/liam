@@ -13,11 +13,7 @@ async fn remember_stamps_the_servers_producer_on_the_written_node() {
     let store = DefaultGraph::open(db_path_str, GraphConfig::new(8))
         .await
         .expect("open file-backed store");
-    let server = MemoryServer::new(
-        Arc::new(store),
-        Arc::new(liam_model::MockEmbedder::new(8)),
-        30,
-    );
+    let server = MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30);
     server.set_producer("agent-a");
 
     // When remember writes a node
@@ -66,11 +62,7 @@ async fn remember_collapses_entity_pages_across_producers_via_episode() {
     let store = DefaultGraph::open(db_path_str, GraphConfig::new(8))
         .await
         .expect("open file-backed store");
-    let template = MemoryServer::new(
-        Arc::new(store),
-        Arc::new(liam_model::MockEmbedder::new(8)),
-        30,
-    );
+    let template = MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30);
     let server_a = template.clone();
     server_a.set_producer("agent-a");
     let server_b = template.clone();
@@ -578,20 +570,17 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
     let log =
         liam_daemon::event_log::shared_log(writer, &log_dir, BloomConfig::default(), None, None)
             .unwrap();
-    let store = Arc::new(
-        DefaultGraph::open_with_clock(
-            ":memory:",
-            GraphConfig::new(LOGGED_DIMS),
-            FixedClock::leak(Millis(LOGGED_CLOCK_MS)),
-        )
-        .await
-        .unwrap()
-        .with_log(log)
-        .await
-        .unwrap(),
-    );
-    let server =
-        MemoryServer::with_embedder_slot(Arc::clone(&store), Arc::new(EmbedderSlot::absent()), 30);
+    let store = DefaultGraph::open_with_clock(
+        ":memory:",
+        GraphConfig::new(LOGGED_DIMS),
+        FixedClock::leak(Millis(LOGGED_CLOCK_MS)),
+    )
+    .await
+    .unwrap()
+    .with_log(log)
+    .await
+    .unwrap();
+    let server = MemoryServer::with_embedder_slot(store, Arc::new(EmbedderSlot::absent()), 30);
 
     // Act
     let first = server
@@ -604,7 +593,11 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
     // Assert
     let first_id = first.strip_prefix(REMEMBERED_PREFIX).expect(&first);
     assert_eq!(second, format!("{REMEMBERED_PREFIX}{first_id}"));
-    let live = store
+    let live = server
+        .shared_store()
+        .get()
+        .await
+        .unwrap()
         .changes_since(BEGINNING)
         .await
         .unwrap()

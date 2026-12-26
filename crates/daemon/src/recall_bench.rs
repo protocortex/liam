@@ -206,7 +206,7 @@ async fn open_server(dir: &Path, embedder: Arc<dyn Embedder>) -> anyhow::Result<
         .context("opening the benchmark store")?;
     let defaults = Config::default();
     // Without these the record_usage and issue_handles stages would never run.
-    let server = MemoryServer::new(Arc::new(store), embedder, SYNTHESIS_TIMEOUT_SECS);
+    let server = MemoryServer::new(store, embedder, SYNTHESIS_TIMEOUT_SECS);
     Ok(server
         .with_usage_recorder(Arc::new(UsageRecorder::new(
             defaults.tiering.max_tracked_items,

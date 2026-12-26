@@ -417,7 +417,7 @@ impl World {
         summarize(&store).await;
         refresh_clusters(&store).await;
         let server = MemoryServer::new(
-            Arc::new(store),
+            store,
             Arc::new(MockEmbedder::new(DIMS)),
             SYNTHESIS_TIMEOUT_SECS,
         );

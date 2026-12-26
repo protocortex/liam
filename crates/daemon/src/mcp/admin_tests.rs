@@ -6,9 +6,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
+use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::event_log;
-use liam_log::crypto::KeyState;
-use liam_store::{NewNode, BEGINNING};
+use liam_log::crypto::{KeyRegistry, KeyState};
+use liam_store::{NewNode, NodeId, BEGINNING};
 use rmcp::handler::server::wrapper::Parameters;
 use tempfile::TempDir;
 
@@ -25,7 +26,9 @@ const REFUSED: &str = "[admin].producers";
 
 struct Fixture {
     dir: TempDir,
-    subjects: Subjects,
+    keys: Arc<KeyRegistry>,
+    alice: NodeId,
+    shared: Arc<SharedStore>,
     server: MemoryServer,
 }
 
@@ -42,14 +45,19 @@ impl Fixture {
             Vec::new(),
         )
         .unwrap();
-        let server = MemoryServer::new(Arc::clone(&subjects.store), embedder(), 30)
+        let Subjects {
+            keys, store, alice, ..
+        } = subjects;
+        let server = MemoryServer::new(store, embedder(), 30)
             .with_admin(AdminConfig {
                 producers: admins.iter().map(|name| (*name).to_owned()).collect(),
             })
             .with_delete_preview(Arc::new(preview));
         Self {
             dir,
-            subjects,
+            keys,
+            alice,
+            shared: server.shared_store(),
             server,
         }
     }
@@ -67,18 +75,12 @@ impl Fixture {
 
     /// What a delete would change: the log, the live rows, the state of every key.
     async fn state(&self) -> (usize, usize, Vec<Option<KeyState>>) {
-        let reader =
-            event_log::log_reader(&log_dir_in(self.dir.path()), Some(&self.subjects.keys)).unwrap();
+        let reader = event_log::log_reader(&log_dir_in(self.dir.path()), Some(&self.keys)).unwrap();
         let events = reader.scan(None).count().await;
-        let live = self.subjects.store.changes_since(BEGINNING).await.unwrap();
-        let key = self
-            .subjects
-            .store
-            .key_of_node(&self.subjects.alice)
-            .await
-            .unwrap()
-            .unwrap();
-        (events, live.len(), vec![self.subjects.keys.state(&key)])
+        let store = self.shared.get().await.unwrap();
+        let live = store.changes_since(BEGINNING).await.unwrap();
+        let key = store.key_of_node(&self.alice).await.unwrap().unwrap();
+        (events, live.len(), vec![self.keys.state(&key)])
     }
 }
 
@@ -110,7 +112,14 @@ async fn a_subject_in_another_scope_looks_like_one_that_does_not_exist() {
     let note = NewNode::now("fact", "carol", "carol secret")
         .with_subject("carol")
         .with_scope(OTHER_SCOPE);
-    fixture.subjects.store.insert(note).await.unwrap();
+    fixture
+        .shared
+        .get()
+        .await
+        .unwrap()
+        .insert(note)
+        .await
+        .unwrap();
 
     // Act
     let outside = fixture.delete("carol", Some("mine")).await;

@@ -37,7 +37,7 @@ async fn server_over(embedder: Arc<dyn Embedder>) -> MemoryServer {
     let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
         .await
         .expect("open in-memory store");
-    MemoryServer::new(Arc::new(store), embedder, 30)
+    MemoryServer::new(store, embedder, 30)
 }
 
 async fn stored_matches(server: &MemoryServer, text: &str) -> usize {
@@ -202,7 +202,7 @@ async fn remember_sets_is_error_when_the_store_write_fails() {
     let store = DefaultGraph::open(db_path_str, GraphConfig::new(DIMS))
         .await
         .expect("open file-backed store");
-    let server = MemoryServer::new(Arc::new(store), Arc::new(MockEmbedder::new(DIMS)), 30);
+    let server = MemoryServer::new(store, Arc::new(MockEmbedder::new(DIMS)), 30);
     fail_node_inserts_like_a_full_disk(db_path_str).await;
 
     // Act

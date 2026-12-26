@@ -52,7 +52,7 @@ async fn staged() -> Staged {
     let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
         .await
         .unwrap();
-    let server = MemoryServer::new(Arc::new(store), embedder(), 30).with_metrics(metrics.clone());
+    let server = MemoryServer::new(store, embedder(), 30).with_metrics(metrics.clone());
     Staged {
         metrics,
         sink,

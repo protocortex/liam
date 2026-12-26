@@ -54,11 +54,7 @@ async fn plain_server() -> MemoryServer {
     let store = DefaultGraph::open(":memory:", GraphConfig::new(8))
         .await
         .expect("open in-memory store");
-    MemoryServer::new(
-        Arc::new(store),
-        Arc::new(liam_model::MockEmbedder::new(8)),
-        30,
-    )
+    MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30)
 }
 
 /// Returns the written node's id, so a test that needs to name the node
@@ -102,11 +98,7 @@ async fn server_with_clock(clock: &'static FixedClock) -> MemoryServer {
     let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .expect("open in-memory store");
-    MemoryServer::new(
-        Arc::new(store),
-        Arc::new(liam_model::MockEmbedder::new(8)),
-        30,
-    )
+    MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30)
 }
 
 /// Writes one version of the fixed subject `"price"` for the `as_of`
@@ -177,7 +169,7 @@ async fn server_with_embedder(embedder: Arc<dyn Embedder>) -> MemoryServer {
     let store = DefaultGraph::open(":memory:", GraphConfig::new(8))
         .await
         .expect("open in-memory store");
-    MemoryServer::new(Arc::new(store), embedder, 30)
+    MemoryServer::new(store, embedder, 30)
 }
 
 fn recall_args_for(query: &str) -> RecallArgs {

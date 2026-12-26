@@ -221,7 +221,7 @@ async fn tiered_server(
         assert_eq!(outcome, liam_store::ApplyOutcome::Applied, "memory {i}");
         demoted += 1;
     }
-    let server = MemoryServer::new(Arc::new(store), embedder, SYNTHESIS_TIMEOUT_SECS);
+    let server = MemoryServer::new(store, embedder, SYNTHESIS_TIMEOUT_SECS);
     Tiered {
         server,
         index_of_handle,

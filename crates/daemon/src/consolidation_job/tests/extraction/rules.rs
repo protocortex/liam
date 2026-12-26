@@ -58,7 +58,7 @@ fn ctx_of<'a>(store: &'a DefaultGraph, run: &str) -> ExtractCtx<'a> {
 }
 
 /// Moves the Rules cursor ahead of the run during the rules pass's scan.
-fn rules_cursor_bumped(harness: &Harness, store: &Arc<DefaultGraph>) -> CursorBumpingReader {
+fn rules_cursor_bumped(harness: &Harness, store: &Arc<SharedStore>) -> CursorBumpingReader {
     CursorBumpingReader {
         inner: SequentialScanReader::local(&log_dir_in(&harness.root)).unwrap(),
         store: store.clone(),
@@ -167,10 +167,9 @@ async fn the_rules_facts_of_a_rolled_back_run_are_gone_and_the_next_run_writes_t
 async fn a_rules_cursor_moved_by_another_writer_makes_the_step_partial_and_keeps_the_facts() {
     // Arrange
     let harness = Harness::new();
-    let store = Arc::new(ada_store(&harness, 2).await);
-    let server = harness.server_arc(store.clone());
+    let server = harness.server(ada_store(&harness, 2).await);
     let mut part = extraction_part(&harness, ExtractionConfig::default());
-    part.reader = Arc::new(rules_cursor_bumped(&harness, &store));
+    part.reader = Arc::new(rules_cursor_bumped(&harness, &server.shared_store()));
     let job = harness.job_with_hooks(&server, honest(), None, hooks_of(part));
 
     // Act
@@ -182,6 +181,7 @@ async fn a_rules_cursor_moved_by_another_writer_makes_the_step_partial_and_keeps
         .unwrap()
         .unwrap();
     assert!(done(&manifest, "extract:partial"));
+    let store = server.take_store().await;
     assert_eq!(mention_facts(&store).await.len(), 2);
     assert_eq!(
         rules_cursor_of(&store).await,
@@ -196,9 +196,10 @@ async fn a_rules_cursor_moved_by_another_writer_makes_the_step_partial_and_keeps
 async fn a_failed_rules_pass_is_reported_as_partial() {
     // Arrange
     let harness = Harness::new();
-    let store = Arc::new(ada_store(&harness, 1).await);
+    let shared = Arc::new(SharedStore::new(ada_store(&harness, 1).await));
     let mut part = extraction_part(&harness, ExtractionConfig::default());
-    part.reader = Arc::new(rules_cursor_bumped(&harness, &store));
+    part.reader = Arc::new(rules_cursor_bumped(&harness, &shared));
+    let store = shared.get().await.unwrap();
 
     // Act
     let report = part.extract(&ctx_of(&store, "r1")).await.unwrap();

@@ -24,7 +24,7 @@ async fn server() -> MemoryServer {
     let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
         .await
         .unwrap();
-    MemoryServer::new(Arc::new(store), Arc::new(MockEmbedder::new(DIMS)), 30)
+    MemoryServer::new(store, Arc::new(MockEmbedder::new(DIMS)), 30)
         .with_min_summary_similarity(STRICT_SIMILARITY)
 }
 
@@ -261,12 +261,10 @@ async fn the_tool_ranks_by_a_query_and_drops_what_is_not_close() {
 #[tokio::test]
 async fn a_query_lists_unranked_and_degraded_while_no_embedder_is_loaded() {
     // Arrange
-    let store = Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
-            .await
-            .unwrap(),
-    );
-    let seeding = MemoryServer::new(Arc::clone(&store), Arc::new(MockEmbedder::new(DIMS)), 30);
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+        .await
+        .unwrap();
+    let seeding = MemoryServer::new(store, Arc::new(MockEmbedder::new(DIMS)), 30);
     let near = seed(&seeding, Seed::default()).await;
     let far = seed(
         &seeding,
@@ -278,7 +276,7 @@ async fn a_query_lists_unranked_and_degraded_while_no_embedder_is_loaded() {
     )
     .await;
     let slot = Arc::new(liam_daemon::models::EmbedderSlot::empty());
-    let server = MemoryServer::with_embedder_slot(store, slot, 30)
+    let server = MemoryServer::with_embedder_slot(seeding.take_store().await, slot, 30)
         .with_min_summary_similarity(STRICT_SIMILARITY);
 
     // Act
@@ -428,11 +426,9 @@ impl liam_daemon::models::EmbedderLoader for CountingLoader {
 #[tokio::test]
 async fn a_listing_without_a_query_does_not_load_the_dormant_model() {
     // Arrange
-    let store = Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
-            .await
-            .unwrap(),
-    );
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+        .await
+        .unwrap();
     let loader = Arc::new(CountingLoader::default());
     let slot = Arc::new(liam_daemon::models::EmbedderSlot::on_demand(
         Arc::clone(&loader) as Arc<dyn liam_daemon::models::EmbedderLoader>,

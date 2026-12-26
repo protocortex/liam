@@ -30,19 +30,14 @@ impl Sleeper for NoSleep {
 #[tokio::test]
 async fn recall_answers_by_keyword_while_the_embedder_fetch_is_blocked() {
     // Arrange: one memory stored, a server with no embedder, a fetch that blocks
-    let store = Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(8))
-            .await
-            .expect("open in-memory store"),
-    );
-    let seeding = MemoryServer::new(
-        Arc::clone(&store),
-        Arc::new(liam_model::MockEmbedder::new(8)),
-        30,
-    );
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(8))
+        .await
+        .expect("open in-memory store");
+    let seeding = MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30);
     seed(&seeding, "fact", "fruit", "the pineapple ripens in autumn").await;
     let slot = Arc::new(EmbedderSlot::empty());
-    let server = MemoryServer::with_embedder_slot(Arc::clone(&store), Arc::clone(&slot), 30);
+    let server =
+        MemoryServer::with_embedder_slot(seeding.take_store().await, Arc::clone(&slot), 30);
     let (_hold_gate, gate) = mpsc::channel();
     let fetch = spawn_embedder_fetch(
         Arc::clone(&slot),
@@ -81,11 +76,9 @@ async fn recall_answers_by_keyword_while_the_embedder_fetch_is_blocked() {
 }
 
 async fn server_over_slot(slot: EmbedderSlot) -> MemoryServer {
-    let store = Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(8))
-            .await
-            .expect("open in-memory store"),
-    );
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(8))
+        .await
+        .expect("open in-memory store");
     let server = MemoryServer::with_embedder_slot(store, Arc::new(slot), 30);
     seed(&server, "fact", "fruit", "the pineapple ripens in autumn").await;
     server

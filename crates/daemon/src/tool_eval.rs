@@ -48,11 +48,9 @@ const SYNTHESIS_TIMEOUT_SECS: u64 = 300;
 /// mutates it) and the embedder varies across tiers, mock (`mod tests` below)
 /// and real (`mod real_tier` below), so the construction is a reusable function.
 async fn build_server(embedder: Arc<dyn liam_model::Embedder>, dims: usize) -> mcp::MemoryServer {
-    let store = Arc::new(
-        liam_store::DefaultGraph::open(":memory:", liam_store::GraphConfig::new(dims))
-            .await
-            .expect("open in-memory store"),
-    );
+    let store = liam_store::DefaultGraph::open(":memory:", liam_store::GraphConfig::new(dims))
+        .await
+        .expect("open in-memory store");
     mcp::MemoryServer::new(store, embedder, SYNTHESIS_TIMEOUT_SECS)
 }
 

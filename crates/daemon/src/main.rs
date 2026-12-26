@@ -412,7 +412,6 @@ async fn serve_until(
     if let Some(fingerprint) = fingerprint {
         fingerprint.commit()?;
     }
-    let store = Arc::new(store);
 
     let job_embedder = embedder.clone();
     let server = MemoryServer::with_embedder_slot(store, slot.clone(), config.ask_timeout_secs);
@@ -494,11 +493,10 @@ async fn serve_until(
     };
     // After the crash recovery above and before anything is served, written or
     // consolidated, so no reader or writer meets a half-deleted subject. The
-    // slot stays locked for the whole resume, and the service gives its handle
-    // back when it ends, which a later rollback needs.
+    // slot stays locked for the whole resume.
     let shared = server.shared_store();
     let slot = shared.exclusive().await;
-    let resumed = slot.as_ref().cloned().context("the store is unavailable")?;
+    let resumed = slot.as_ref().context("the store is unavailable")?;
     deletion::resume_pending(
         &config,
         deletion::StorePaths {
@@ -928,7 +926,7 @@ mod tests {
     /// A `MemoryServer` wrapping `store`, backed by mock model doubles that
     /// never touch a real embedder or LLM: enough for
     /// `maintenance_tick` to reach the store it holds, nothing else.
-    pub(crate) fn test_server(store: Arc<DefaultGraph>) -> MemoryServer {
+    pub(crate) fn test_server(store: DefaultGraph) -> MemoryServer {
         MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30)
     }
 
@@ -992,8 +990,9 @@ mod tests {
         // Nothing is old enough to sweep under this policy, which isolates the
         // refresh half of `maintenance_tick` from the sweep half.
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
 
         maintenance_tick(&server, &policy, 0, 30, true).await;
 
@@ -1016,8 +1015,9 @@ mod tests {
         let (store, clock) = seeded_pair(t0).await;
         clock.set(Millis(t0.0 + 10_000));
         let policy = RetentionPolicy::keep("fact", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
 
         maintenance_tick(&server, &policy, 0, 30, true).await;
 
@@ -1102,8 +1102,9 @@ mod tests {
             .await
             .unwrap();
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
         let captured = CapturedLogs::default();
         let _guard = install_captured_logs(captured.clone());
 
@@ -1131,8 +1132,7 @@ mod tests {
         // Given nothing superseded since the watermark
         let (store, _clock) = seeded_pair(Millis(1000)).await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
         let captured = CapturedLogs::default();
         let _guard = install_captured_logs(captured.clone());
 
@@ -1151,7 +1151,7 @@ mod tests {
     /// As `test_server`, over a caller-supplied embedder, for the page
     /// rebuild tests below that need one which is slow, gated or failing.
     fn test_server_with_embedder(
-        store: Arc<DefaultGraph>,
+        store: DefaultGraph,
         embedder: Arc<dyn liam_model::Embedder>,
     ) -> MemoryServer {
         MemoryServer::new(store, embedder, 30)
@@ -1348,8 +1348,9 @@ mod tests {
         let capped = entity_with_a_mention(&store, "First Stale").await;
         let leftover = entity_with_a_mention(&store, "Second Stale").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
 
         // When the tick fires with max_resynth_per_tick = 1
         maintenance_tick(&server, &policy, 1, 30, false).await;
@@ -1380,8 +1381,9 @@ mod tests {
             .expect("open in-memory store");
         let old_id = entity_with_a_mention(&store, "Solo Stale").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
 
         // When the tick fires
         maintenance_tick(&server, &policy, 5, 30, false).await;
@@ -1412,8 +1414,9 @@ mod tests {
             .await
             .unwrap();
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
 
         // When the tick fires
         maintenance_tick(&server, &policy, 5, 30, false).await;
@@ -1432,8 +1435,9 @@ mod tests {
             .expect("open in-memory store");
         entity_with_a_mention(&store, "Grows").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
         maintenance_tick(&server, &policy, 5, 30, false).await;
         assert!(store
             .stale_entities(10, Millis::now())
@@ -1491,15 +1495,16 @@ mod tests {
             .expect("open in-memory store");
         let entity = entity_with_a_mention(&store, "Mentioned Stale").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
         let server = test_server_with_embedder(
-            Arc::clone(&store),
+            store,
             Arc::new(ClockAdvancingEmbedder {
                 inner: liam_model::MockEmbedder::new(8),
                 clock,
                 to: Millis(6_000),
             }),
         );
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
 
         // When the tick fires and rebuilds it
         maintenance_tick(&server, &policy, 5, 30, false).await;
@@ -1530,9 +1535,9 @@ mod tests {
             .expect("open in-memory store");
         let failing_entity = entity_with_a_mention(&failing_store, "Fails Guy").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let failing_store = Arc::new(failing_store);
-        let failing_server =
-            test_server_with_embedder(Arc::clone(&failing_store), Arc::new(FailingEmbedder));
+        let failing_server = test_server_with_embedder(failing_store, Arc::new(FailingEmbedder));
+        let failing_store_slot = failing_server.shared_store();
+        let failing_store = failing_store_slot.get().await.unwrap();
         let captured = CapturedLogs::default();
         let _guard = install_captured_logs(captured.clone());
 
@@ -1571,8 +1576,9 @@ mod tests {
             .await
             .expect("open in-memory store");
         let working_entity = entity_with_a_mention(&working_store, "Works Guy").await;
-        let working_store = Arc::new(working_store);
-        let working_server = test_server(Arc::clone(&working_store));
+        let working_server = test_server(working_store);
+        let working_store_slot = working_server.shared_store();
+        let working_store = working_store_slot.get().await.unwrap();
 
         maintenance_tick(&working_server, &policy, 5, 30, false).await;
 
@@ -1596,8 +1602,9 @@ mod tests {
             .unwrap();
         let entity = entity_with_a_mention(&store, "Broken Guy").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server_with_embedder(Arc::clone(&store), Arc::new(FailingEmbedder));
+        let server = test_server_with_embedder(store, Arc::new(FailingEmbedder));
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
         let captured = CapturedLogs::default();
         let _guard = install_captured_logs(captured.clone());
         let warnings = || {
@@ -1658,10 +1665,9 @@ mod tests {
         entity_with_a_mention(&store, "Gated One").await;
         entity_with_a_mention(&store, "Gated Two").await;
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
         let release = Arc::new(tokio::sync::Notify::new());
         let embedder = Arc::new(GatedEmbedder::new(release.clone()));
-        let server = test_server_with_embedder(Arc::clone(&store), embedder.clone());
+        let server = test_server_with_embedder(store, embedder.clone());
 
         // When the tick runs, spawned since the gated embedder blocks until released
         let handle = tokio::spawn(async move {
@@ -1712,8 +1718,9 @@ mod tests {
             .await
             .unwrap();
         let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
-        let store = Arc::new(store);
-        let server = test_server(Arc::clone(&store));
+        let server = test_server(store);
+        let store_slot = server.shared_store();
+        let store = store_slot.get().await.unwrap();
         let captured = CapturedLogs::default();
         let _guard = install_captured_logs(captured.clone());
 
@@ -1765,7 +1772,7 @@ mod tests {
         async fn reopen(
             dir: &std::path::Path,
             clock: &'static FixedClock,
-        ) -> (Arc<DefaultGraph>, MemoryServer) {
+        ) -> (Arc<SharedStore>, MemoryServer) {
             store_over(dir, clock, standalone_log(&log_dir_in(dir))).await
         }
 
@@ -1773,7 +1780,7 @@ mod tests {
             dir: &std::path::Path,
             clock: &'static FixedClock,
             log: SharedLog,
-        ) -> (Arc<DefaultGraph>, MemoryServer) {
+        ) -> (Arc<SharedStore>, MemoryServer) {
             let store = DefaultGraph::open_with_clock(
                 database_in(dir).to_str().unwrap(),
                 GraphConfig::new(DIMS),
@@ -1784,9 +1791,8 @@ mod tests {
             .with_log(log)
             .await
             .unwrap();
-            let store = Arc::new(store);
-            let server = test_server(Arc::clone(&store));
-            (store, server)
+            let server = test_server(store);
+            (server.shared_store(), server)
         }
 
         async fn link_two_facts(store: &DefaultGraph) {
@@ -1801,7 +1807,7 @@ mod tests {
         /// shutdown the log's hook drives.
         async fn store_with_a_poisoned_log(
             dir: &std::path::Path,
-        ) -> (Arc<DefaultGraph>, MemoryServer, Shutdown, Arc<AtomicBool>) {
+        ) -> (Arc<SharedStore>, MemoryServer, Shutdown, Arc<AtomicBool>) {
             let log_dir = log_dir_in(dir);
             let shutdown = Shutdown::default();
             let armed = Arc::new(AtomicBool::new(false));
@@ -1817,13 +1823,15 @@ mod tests {
                     }
                 })),
             );
-            let (store, server) = store_over(dir, FixedClock::leak(Millis(1000)), log).await;
+            let (shared, server) = store_over(dir, FixedClock::leak(Millis(1000)), log).await;
+            let store = shared.get().await.unwrap();
             link_two_facts(&store).await;
             bad.store(true, Ordering::SeqCst);
             let refused = store.insert(NewNode::now("fact", "c", "x")).await;
             assert!(refused.is_err(), "precondition: the write must be refused");
+            drop(store);
             let server = server.with_shutdown(shutdown.token());
-            (store, server, shutdown, armed)
+            (shared, server, shutdown, armed)
         }
 
         async fn is_live(store: &DefaultGraph, id: &str) -> bool {
@@ -1850,7 +1858,8 @@ mod tests {
             let clock = FixedClock::leak(Millis(2000));
             drop(reopen(dir.path(), clock).await);
             append_unapplied_node(&log_dir_in(dir.path()), "leftover", "unapplied");
-            let (store, server) = reopen(dir.path(), clock).await;
+            let (store_slot, server) = reopen(dir.path(), clock).await;
+            let store = store_slot.get().await.unwrap();
             assert!(!is_live(&store, "leftover").await, "precondition");
 
             // Act
@@ -1871,7 +1880,8 @@ mod tests {
             let clock = FixedClock::leak(Millis(100 * DAY));
             drop(reopen(dir.path(), clock).await);
             append_unapplied_node(&log_dir_in(dir.path()), "stale-leftover", "unapplied");
-            let (store, server) = reopen(dir.path(), clock).await;
+            let (store_slot, server) = reopen(dir.path(), clock).await;
+            let store = store_slot.get().await.unwrap();
 
             // Act
             maintenance_tick(&server, &sweep_old_facts(), 0, 30, true).await;
@@ -1897,7 +1907,8 @@ mod tests {
         async fn a_poisoned_log_in_the_tick_stops_the_daemon_and_the_rest_of_the_tick() {
             // Arrange: the log is poisoned, and the tick is the first to say so
             let dir = tempfile::tempdir().unwrap();
-            let (store, server, shutdown, armed) = store_with_a_poisoned_log(dir.path()).await;
+            let (store_slot, server, shutdown, armed) = store_with_a_poisoned_log(dir.path()).await;
+            let store = store_slot.get().await.unwrap();
             armed.store(true, Ordering::SeqCst);
             assert!(!shutdown.token().is_cancelled(), "precondition");
             crate::test_logs::capture();
@@ -1923,9 +1934,11 @@ mod tests {
             // Arrange: an event past the cursor and a reader that cannot read it
             let dir = tempfile::tempdir().unwrap();
             let clock = FixedClock::leak(Millis(1000));
-            let (store, first_server) = reopen(dir.path(), clock).await;
+            let (store_slot, first_server) = reopen(dir.path(), clock).await;
+            let store = store_slot.get().await.unwrap();
             link_two_facts(&store).await;
-            drop((store, first_server));
+            drop(store);
+            drop((store_slot, first_server));
             append_unapplied_node(&log_dir_in(dir.path()), "leftover", "unapplied");
             let log_dir = log_dir_in(dir.path());
             let log = log_over(
@@ -1940,7 +1953,8 @@ mod tests {
                 Arc::new(FailingReader),
                 None,
             );
-            let (store, server) = store_over(dir.path(), clock, log).await;
+            let (store_slot, server) = store_over(dir.path(), clock, log).await;
+            let store = store_slot.get().await.unwrap();
             assert!(store.catch_up().await.is_err(), "precondition");
 
             // Act
@@ -2000,7 +2014,8 @@ mod tests {
             // Arrange
             let dir = tempfile::tempdir().unwrap();
             let clock = FixedClock::leak(Millis(100 * DAY));
-            let (store, server) = reopen(dir.path(), clock).await;
+            let (store_slot, server) = reopen(dir.path(), clock).await;
+            let store = store_slot.get().await.unwrap();
             let old = NewNode::now("fact", "label", "old").with_valid_from(Millis(10 * DAY));
             store.insert(old).await.unwrap();
 
@@ -2024,7 +2039,8 @@ mod tests {
             // Arrange: a fact mentions an entity that was then superseded
             let dir = tempfile::tempdir().unwrap();
             let clock = FixedClock::leak(Millis(1000));
-            let (store, server) = reopen(dir.path(), clock).await;
+            let (store_slot, server) = reopen(dir.path(), clock).await;
+            let store = store_slot.get().await.unwrap();
             let entity = store
                 .upsert_by(NewNode::entity("person", "Kim"))
                 .await
@@ -2061,7 +2077,8 @@ mod tests {
             // Arrange: two facts written through the log, then aged past retention
             let dir = tempfile::tempdir().unwrap();
             let clock = FixedClock::leak(Millis(100 * DAY));
-            let (store, server) = reopen(dir.path(), clock).await;
+            let (store_slot, server) = reopen(dir.path(), clock).await;
+            let store = store_slot.get().await.unwrap();
             let old = |content: &str| {
                 NewNode::now("fact", "label", content).with_valid_from(Millis(10 * DAY))
             };

@@ -2,8 +2,6 @@
 //! A delete reaches the text other entities' pages quote about the subject, and
 //! the subject's name in the files a delete itself writes.
 
-use std::sync::Arc;
-
 use liam_daemon::consolidation::manifest::{RunManifest, RunOutcome as ConsolidationOutcome};
 use liam_store::{Millis, NewEdge, NewNode, NodeId, RetentionPolicy};
 
@@ -219,8 +217,9 @@ async fn the_next_maintenance_tick_builds_the_page_again_from_bobs_note_and_logs
     let fixture = Fixture::new().await;
     plant_quoting_page(&fixture).await;
     delete(&fixture, alice()).await;
-    let store = Arc::clone(&fixture.subjects.store);
-    let server = crate::tests::test_server(Arc::clone(&store));
+    let server = crate::tests::test_server(fixture.subjects.store);
+    let shared = server.shared_store();
+    let store = shared.get().await.unwrap();
     let policy = RetentionPolicy::keep("nonexistent-kind", Millis(1));
     crate::test_logs::capture();
 
@@ -317,7 +316,7 @@ async fn a_half_done_consolidation_rollback_stops_the_delete_before_anything_cha
 async fn a_start_drops_the_names_that_earlier_builds_left_in_finished_jobs() {
     // Arrange
     let fixture = Fixture::new().await;
-    let store = Arc::clone(&fixture.subjects.store);
+    let store = &fixture.subjects.store;
     let jobs = JobStore::new(crate::deletion::job_file_path_for(&fixture.database()));
     let mut old = DeleteJob::new(crate::deletion::test_support::JOB.into(), alice(), 0, 1);
     old.state = JobState::Done;
@@ -331,10 +330,10 @@ async fn a_start_drops_the_names_that_earlier_builds_left_in_finished_jobs() {
     assert!(job_file_names_alice());
 
     // Act
-    let named = crate::deletion::service::forget_finished(&jobs, &store)
+    let named = crate::deletion::service::forget_finished(&jobs, store)
         .await
         .unwrap();
-    let again = crate::deletion::service::forget_finished(&jobs, &store)
+    let again = crate::deletion::service::forget_finished(&jobs, store)
         .await
         .unwrap();
 

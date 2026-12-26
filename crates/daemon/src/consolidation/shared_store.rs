@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The store handle a run and its clients share. A restore must own the store
-//! to close it before the snapshot replaces its file, which a plain
-//! `Arc<DefaultGraph>` clone held by a client forbids. Here every user takes a
+//! to close it before the snapshot replaces its file. The slot owns the store
+//! outright, so no client can keep a handle past its guard. Every user takes a
 //! read guard for the span of one request or one run step, and a rollback takes
 //! the write guard: it waits for the requests in flight, holds new ones back for
 //! the length of the restore, then puts the reopened store in the slot.
@@ -9,23 +9,17 @@
 //! A run holds no guard between its steps, so clients are never stopped while
 //! it works. Only the rollback's restore and replay pause them.
 
-use std::sync::Arc;
-
 use liam_store::DefaultGraph;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+const STORE_UNAVAILABLE: &str = "the store is unavailable: a rollback could not reopen it";
+
 pub struct SharedStore {
-    slot: RwLock<Option<Arc<DefaultGraph>>>,
+    slot: RwLock<Option<DefaultGraph>>,
 }
 
 impl SharedStore {
     pub fn new(store: DefaultGraph) -> Self {
-        Self::from_arc(Arc::new(store))
-    }
-
-    /// A slot over a store that its caller also holds. A restore needs the
-    /// slot's handle to be the last one, so a rollback over such a slot fails.
-    pub fn from_arc(store: Arc<DefaultGraph>) -> Self {
         Self {
             slot: RwLock::new(Some(store)),
         }
@@ -38,36 +32,19 @@ impl SharedStore {
     ///
     /// Fails when a rollback could not reopen the store, so the slot is empty.
     pub async fn get(&self) -> anyhow::Result<RwLockReadGuard<'_, DefaultGraph>> {
-        RwLockReadGuard::try_map(self.slot.read().await, Option::as_deref).map_err(|_| {
-            anyhow::anyhow!("the store is unavailable: a rollback could not reopen it")
-        })
+        RwLockReadGuard::try_map(self.slot.read().await, Option::as_ref)
+            .map_err(|_| anyhow::anyhow!(STORE_UNAVAILABLE))
     }
 
-    /// The slot's `Arc`, for a caller that must build something owning a handle
-    /// (a lineage registry). A rollback waits for the guard, so clone the `Arc`
-    /// only for as long as the guard lives and drop the clone first.
+    /// Checks, under the write guard, that the store is in the slot, so a
+    /// restore can take it out.
     ///
     /// # Errors
     ///
-    /// Fails when a rollback could not reopen the store, so the slot is empty.
-    pub async fn get_handle(&self) -> anyhow::Result<RwLockReadGuard<'_, Arc<DefaultGraph>>> {
-        RwLockReadGuard::try_map(self.slot.read().await, Option::as_ref).map_err(|_| {
-            anyhow::anyhow!("the store is unavailable: a rollback could not reopen it")
-        })
-    }
-
-    /// Checks, under the write guard, that the slot's handle is the only one, so
-    /// a restore can take the store out of it.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the slot is empty or another handle holds the store.
+    /// Fails when the slot is empty.
     pub(super) async fn ensure_restorable(&self) -> anyhow::Result<()> {
         match self.slot.write().await.as_ref() {
-            Some(store) if Arc::strong_count(store) == 1 => Ok(()),
-            Some(_) => anyhow::bail!(
-                "the store is still held outside its slot, so it cannot be closed for the restore"
-            ),
+            Some(_) => Ok(()),
             None => anyhow::bail!("the store is not in its slot"),
         }
     }
@@ -79,7 +56,53 @@ impl SharedStore {
     }
 
     /// Exclusive access to the slot, for a restore that replaces the store.
-    pub async fn exclusive(&self) -> RwLockWriteGuard<'_, Option<Arc<DefaultGraph>>> {
+    pub async fn exclusive(&self) -> RwLockWriteGuard<'_, Option<DefaultGraph>> {
         self.slot.write().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use liam_store::{GraphConfig, NewNode, BEGINNING};
+
+    use super::*;
+
+    const DIMS: usize = 8;
+
+    async fn slot_holding(notes: usize) -> SharedStore {
+        let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+            .await
+            .unwrap();
+        for index in 0..notes {
+            store
+                .insert(NewNode::now("fact", format!("note {index}"), "content"))
+                .await
+                .unwrap();
+        }
+        SharedStore::new(store)
+    }
+
+    async fn live_count(slot: &SharedStore) -> usize {
+        slot.get()
+            .await
+            .unwrap()
+            .changes_since(BEGINNING)
+            .await
+            .unwrap()
+            .len()
+    }
+
+    #[tokio::test]
+    async fn several_slots_in_one_process_each_keep_their_own_store() {
+        // Arrange
+        let first = slot_holding(1).await;
+        let second = slot_holding(2).await;
+
+        // Act
+        drop(first.exclusive().await.take());
+
+        // Assert
+        assert!(first.get().await.is_err());
+        assert_eq!(live_count(&second).await, 2);
     }
 }

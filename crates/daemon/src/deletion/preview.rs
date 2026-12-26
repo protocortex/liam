@@ -53,15 +53,14 @@ impl DeletePreview {
         shared: &SharedStore,
         target: &DeleteTarget,
     ) -> Result<Preview, DeleteError> {
-        // Declared in this order so the registry and the clone are gone before
-        // the guard that holds a rollback back is released.
-        let slot = shared.get_handle().await?;
-        let store = Arc::clone(&slot);
+        // Declared in this order so the registry is gone before the guard that
+        // holds a rollback back is released.
+        let store = shared.get().await?;
         let registry = LineageRegistry::for_database(
             &self.database_path,
             &self.snapshot_dir,
             self.state_dir.as_deref(),
-            Arc::clone(&store),
+            &store,
             self.states.clone(),
             Arc::new(NoProviderDelete),
         )?;
