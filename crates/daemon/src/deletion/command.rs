@@ -90,7 +90,7 @@ pub async fn run(
     let parts = StoreParts {
         state_dir: state_dir.map(Path::to_path_buf),
         reader: event_log::log_reader(&log_dir, Some(&keys))?,
-        store: Arc::new(store),
+        store: &store,
         keys,
         clock: Arc::new(SystemClock),
     };
@@ -132,7 +132,7 @@ async fn split_page_keys(config: &Config, log_dir: &Path) -> anyhow::Result<()> 
 }
 
 async fn request(
-    service: &DeleteService,
+    service: &DeleteService<'_>,
     target: DeleteTarget,
     yes: bool,
     out: &mut impl Write,
@@ -165,7 +165,7 @@ fn checked(target: DeleteTarget) -> anyhow::Result<DeleteTarget> {
     }
 }
 
-async fn finish(service: &DeleteService, id: &str, out: &mut impl Write) -> anyhow::Result<()> {
+async fn finish(service: &DeleteService<'_>, id: &str, out: &mut impl Write) -> anyhow::Result<()> {
     match service.run(id).await {
         Ok(RunOutcome::Done) => {
             writeln!(out, "delete job {id} is done")?;
@@ -188,7 +188,7 @@ async fn finish(service: &DeleteService, id: &str, out: &mut impl Write) -> anyh
     }
 }
 
-async fn resume_all(service: &DeleteService, out: &mut impl Write) -> anyhow::Result<()> {
+async fn resume_all(service: &DeleteService<'_>, out: &mut impl Write) -> anyhow::Result<()> {
     let report = service.resume_all(true).await?;
     writeln!(out, "{} delete jobs finished", report.finished.len())?;
     anyhow::ensure!(

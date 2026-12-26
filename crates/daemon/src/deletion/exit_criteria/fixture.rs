@@ -153,18 +153,18 @@ impl Fixture {
         state_path_for(&self.database())
     }
 
-    pub fn service(&self) -> DeleteService {
+    pub fn service(&self) -> DeleteService<'_> {
         self.service_with(None)
     }
 
     /// The service with `canceller` reaching the hosted providers, or the one
     /// the config gives when there is none.
-    pub fn service_with(&self, canceller: Option<Arc<dyn BatchCanceller>>) -> DeleteService {
+    pub fn service_with(&self, canceller: Option<Arc<dyn BatchCanceller>>) -> DeleteService<'_> {
         let reader = event_log::log_reader(&self.log_dir(), Some(&self.subjects.keys)).unwrap();
         let states: Vec<Arc<dyn NodeState>> = vec![self.usage.clone()];
         let parts = StoreParts {
             state_dir: None,
-            store: Arc::clone(&self.subjects.store),
+            store: &self.subjects.store,
             keys: Arc::clone(&self.subjects.keys),
             reader,
             clock: Arc::clone(&self.clock) as Arc<dyn Clock>,
@@ -202,7 +202,7 @@ impl Fixture {
     }
 
     async fn plant(&mut self) {
-        let store = Arc::clone(&self.subjects.store);
+        let store = &self.subjects.store;
         let note = NewNode::now("fact", "note", format!("note {CANARY}")).with_subject("alice");
         self.alice_note = store.insert(note).await.unwrap();
         let episode =

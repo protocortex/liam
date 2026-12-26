@@ -151,11 +151,11 @@ pub struct ResumeReport {
 }
 
 /// What the service works on.
-pub struct DeleteDeps {
+pub struct DeleteDeps<'a> {
     pub jobs: JobStore,
-    pub store: Arc<DefaultGraph>,
+    pub store: &'a DefaultGraph,
     pub keys: Arc<KeyRegistry>,
-    pub registry: LineageRegistry,
+    pub registry: LineageRegistry<'a>,
     /// A reader that opens sealed records.
     pub reader: Arc<dyn LogReader>,
     pub database_path: PathBuf,
@@ -166,18 +166,18 @@ pub struct DeleteDeps {
 }
 
 /// The open store, the log around it and where upgrades leave copies of both.
-pub struct StoreParts {
+pub struct StoreParts<'a> {
     /// `~/.liam`, `None` when the home directory is not known.
     pub state_dir: Option<PathBuf>,
-    pub store: Arc<DefaultGraph>,
+    pub store: &'a DefaultGraph,
     pub keys: Arc<KeyRegistry>,
     /// A reader that opens sealed records.
     pub reader: Arc<dyn LogReader>,
     pub clock: Arc<dyn Clock>,
 }
 
-pub struct DeleteService {
-    deps: DeleteDeps,
+pub struct DeleteService<'a> {
+    deps: DeleteDeps<'a>,
     #[cfg(test)]
     fault: Option<CrashPoint>,
 }
@@ -188,9 +188,9 @@ enum Next {
     Stop(RunOutcome),
 }
 
-impl DeleteService {
+impl<'a> DeleteService<'a> {
     /// The lock is only asked for, as proof that no other process has the store.
-    pub fn new(deps: DeleteDeps, _lock: &StoreLock) -> Self {
+    pub fn new(deps: DeleteDeps<'a>, _lock: &StoreLock) -> Self {
         Self {
             deps,
             #[cfg(test)]
@@ -204,7 +204,7 @@ impl DeleteService {
     pub fn open(
         config: &Config,
         database_path: &Path,
-        parts: StoreParts,
+        parts: StoreParts<'a>,
         states: Vec<Arc<dyn NodeState>>,
         lock: &StoreLock,
     ) -> anyhow::Result<Self> {
@@ -223,7 +223,7 @@ impl DeleteService {
     pub fn open_with(
         config: &Config,
         database_path: &Path,
-        parts: StoreParts,
+        parts: StoreParts<'a>,
         states: Vec<Arc<dyn NodeState>>,
         canceller: Arc<dyn BatchCanceller>,
         lock: &StoreLock,
@@ -233,7 +233,7 @@ impl DeleteService {
             database_path,
             &snapshot_dir,
             parts.state_dir.as_deref(),
-            Arc::clone(&parts.store),
+            parts.store,
             states,
             canceller,
         )?;
@@ -466,7 +466,7 @@ impl DeleteService {
     /// stand. Nothing is changed.
     pub async fn dry_run(&self, target: &DeleteTarget) -> Result<Preview, DeleteError> {
         preview(
-            &self.deps.store,
+            self.deps.store,
             self.deps.reader.as_ref(),
             &self.deps.keys,
             &self.deps.registry,
@@ -478,7 +478,7 @@ impl DeleteService {
     /// Scans the log, checks the registry knows every key, and fixes the
     /// nodes the stores outside the database will delete by.
     async fn start(&self, job: &mut DeleteJob) -> Result<Next, DeleteError> {
-        let found = find(&self.deps.store, self.deps.reader.as_ref(), &job.target).await?;
+        let found = find(self.deps.store, self.deps.reader.as_ref(), &job.target).await?;
         self.ensure_known(&found.key_ids)?;
         if !found.shared_page_events.is_empty() {
             return Err(DeleteError::Step(anyhow::anyhow!(
@@ -594,7 +594,7 @@ impl DeleteService {
     }
 
     async fn scrub(&self, job: &mut DeleteJob) -> Result<Next, DeleteError> {
-        if scrub_database(&self.deps.store).await? == ScrubOutcome::Incomplete {
+        if scrub_database(self.deps.store).await? == ScrubOutcome::Incomplete {
             return Ok(Next::Stop(RunOutcome::ScrubPending));
         }
         self.crash_at(CrashPoint::AfterScrub)?;
@@ -616,8 +616,8 @@ impl DeleteService {
         // Redacting frees pages that hold the name, so they are scrubbed too.
         let named = self.deps.store.redact_removal(&job.id).await;
         let named = named.map_err(|error| DeleteError::Step(error.into()))?;
-        let named = forget_finished(&self.deps.jobs, &self.deps.store).await? || named;
-        if named && scrub_database(&self.deps.store).await? == ScrubOutcome::Incomplete {
+        let named = forget_finished(&self.deps.jobs, self.deps.store).await? || named;
+        if named && scrub_database(self.deps.store).await? == ScrubOutcome::Incomplete {
             return Ok(Next::Stop(RunOutcome::ScrubPending));
         }
         // A job that an earlier build scanned still names its subject here.
@@ -677,7 +677,7 @@ pub async fn preview(
     store: &DefaultGraph,
     reader: &dyn LogReader,
     keys: &KeyRegistry,
-    registry: &LineageRegistry,
+    registry: &LineageRegistry<'_>,
     target: &DeleteTarget,
 ) -> Result<Preview, DeleteError> {
     let found = find(store, reader, target).await?;

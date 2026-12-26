@@ -161,17 +161,15 @@ const LARGE_STORE_SIZE: usize = 40;
 const LARGE_K: usize = 1000;
 const EXPECTED_MAX_K: usize = 32;
 
-async fn open_store() -> Arc<DefaultGraph> {
-    Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(STORE_DIMS))
-            .await
-            .expect("open in-memory store"),
-    )
+async fn open_store() -> DefaultGraph {
+    DefaultGraph::open(":memory:", GraphConfig::new(STORE_DIMS))
+        .await
+        .expect("open in-memory store")
 }
 
-fn server_over(store: &Arc<DefaultGraph>) -> MemoryServer {
+fn server_over(store: DefaultGraph) -> MemoryServer {
     MemoryServer::new(
-        store.clone(),
+        store,
         Arc::new(liam_model::MockEmbedder::new(STORE_DIMS)),
         30,
     )
@@ -215,7 +213,7 @@ async fn recall_clamps_k_into_one_to_thirty_two() {
     for index in 0..LARGE_STORE_SIZE {
         insert_fact(&store, &format!("note {index}"), "the zorbnax gadget").await;
     }
-    let server = server_over(&store);
+    let server = server_over(store);
 
     // Act
     let zero = server.recall(Parameters(recall_k("zorbnax", 0))).await;
@@ -270,11 +268,11 @@ async fn recall_returns_the_first_k_of_the_wide_pool_in_store_order() {
         insert_fact(&store, &format!("note {index}"), "the zorbnax gadget").await;
     }
     let k = 3;
-    let server = server_over(&store);
     let pool = store
         .query_explained(&recall_query("zorbnax", crate::recall::candidate_pool(k)).await)
         .await
         .unwrap();
+    let server = server_over(store);
     let expected: Vec<String> = pool
         .iter()
         .take(k)

@@ -42,7 +42,7 @@ async fn server_with_empty_slot() -> (MemoryServer, Arc<EmbedderSlot>) {
         .await
         .expect("open in-memory store")
         .with_embedder(Arc::new(StoreEmbedder(embedder)));
-    let server = MemoryServer::with_embedder_slot(Arc::new(store), Arc::clone(&slot), 30);
+    let server = MemoryServer::with_embedder_slot(store, Arc::clone(&slot), 30);
     (server, slot)
 }
 

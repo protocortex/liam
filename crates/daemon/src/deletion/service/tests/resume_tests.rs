@@ -98,7 +98,7 @@ async fn a_row_left_after_the_scrub_fails_the_job_and_names_the_store() {
     // Arrange
     let env = Env::new().await;
     let registry = LineageRegistry::new()
-        .with(Arc::clone(&env.subjects.store))
+        .with(&env.subjects.store)
         .with(KeepsARow);
     let service = DeleteService::new(env.deps(registry), &env.lock);
 

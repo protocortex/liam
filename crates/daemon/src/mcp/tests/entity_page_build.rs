@@ -731,7 +731,7 @@ async fn server_with_absent_embedder() -> MemoryServer {
         .await
         .expect("open in-memory store");
     MemoryServer::with_embedder_slot(
-        Arc::new(store),
+        store,
         Arc::new(liam_daemon::models::EmbedderSlot::absent()),
         30,
     )
@@ -820,7 +820,7 @@ async fn a_loading_embedder_still_fails_the_build_for_a_mention_without_a_vector
         .await
         .expect("open in-memory store");
     let server = MemoryServer::with_embedder_slot(
-        Arc::new(store),
+        store,
         Arc::new(liam_daemon::models::EmbedderSlot::empty()),
         30,
     );

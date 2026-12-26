@@ -60,7 +60,7 @@ async fn recall_golden() -> (Vec<String>, usize) {
     let store = open_golden_store(embedder.as_ref())
         .await
         .expect("open golden store");
-    let server = MemoryServer::new(Arc::new(store), embedder, SYNTHESIS_TIMEOUT_SECS);
+    let server = MemoryServer::new(store, embedder, SYNTHESIS_TIMEOUT_SECS);
     let queries: Vec<&str> = golden_query_texts().collect();
     for query in &queries {
         server.recall(Parameters(recall_args(query))).await;

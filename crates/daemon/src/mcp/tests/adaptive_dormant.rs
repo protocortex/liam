@@ -99,7 +99,7 @@ pub(super) async fn adaptive_server(
         .await
         .expect("open in-memory store")
         .with_embedder(Arc::new(StoreEmbedder(embedder)));
-    let server = MemoryServer::with_embedder_slot(Arc::new(store), Arc::clone(&slot), 30);
+    let server = MemoryServer::with_embedder_slot(store, Arc::clone(&slot), 30);
     slot.set_after_load(Arc::new(BackfillAfterLoad::new(server.shared_store())));
     (server, slot)
 }

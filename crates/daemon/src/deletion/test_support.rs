@@ -18,7 +18,7 @@ pub const JOB: &str = "job-1";
 pub struct Subjects {
     pub config: Config,
     pub keys: Arc<KeyRegistry>,
-    pub store: Arc<DefaultGraph>,
+    pub store: DefaultGraph,
     pub alice: NodeId,
     /// Alice's key group and the event that wrote her note, resolved.
     pub target: LineageTarget,
@@ -46,7 +46,7 @@ pub async fn sealed_subjects_with(dir: &Path, adjust: impl FnOnce(&mut Config)) 
     )
     .await
     .expect("start");
-    let store = Arc::new(started.store);
+    let store = started.store;
     let mut ids = Vec::new();
     for subject in ["alice", "bob"] {
         let note =

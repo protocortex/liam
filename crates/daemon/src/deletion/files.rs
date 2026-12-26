@@ -106,13 +106,13 @@ impl LineageStore for CacheStoreLineage {
 /// The dedup filter, rebuilt from the database once a purge has emptied it of
 /// the deleted hashes, and its file when there is one. Add it after the
 /// database store.
-pub struct BloomLineage<B: Backend> {
-    graph: Arc<Graph<B>>,
+pub struct BloomLineage<'a, B: Backend> {
+    graph: &'a Graph<B>,
     filter_file: Option<PathBuf>,
 }
 
-impl<B: Backend> BloomLineage<B> {
-    pub fn new(graph: Arc<Graph<B>>, filter_file: Option<PathBuf>) -> Self {
+impl<'a, B: Backend> BloomLineage<'a, B> {
+    pub fn new(graph: &'a Graph<B>, filter_file: Option<PathBuf>) -> Self {
         Self { graph, filter_file }
     }
 
@@ -128,7 +128,7 @@ impl<B: Backend> BloomLineage<B> {
 }
 
 #[async_trait]
-impl<B: Backend> LineageStore for BloomLineage<B> {
+impl<B: Backend> LineageStore for BloomLineage<'_, B> {
     fn name(&self) -> &str {
         FILTER_STORE
     }
@@ -929,7 +929,7 @@ mod tests {
         let subjects = sealed_subjects(dir.path()).await;
         let filter_file = dir.path().join("dedup.filter");
         let store = Arc::new(subjects.store);
-        let filter = BloomLineage::new(Arc::clone(&store), Some(filter_file.clone()));
+        let filter = BloomLineage::new(&store, Some(filter_file.clone()));
         let before = filter.find(&subjects.target).await.unwrap();
         store.purge(&subjects.target).await.unwrap();
 

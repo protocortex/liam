@@ -65,7 +65,7 @@ async fn server_with_embedder(embedder: Arc<dyn Embedder>) -> MemoryServer {
     let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
         .await
         .expect("open in-memory store");
-    MemoryServer::new(Arc::new(store), embedder, SYNTHESIS_TIMEOUT_SECS)
+    MemoryServer::new(store, embedder, SYNTHESIS_TIMEOUT_SECS)
 }
 
 async fn seed_facts(server: &MemoryServer) {

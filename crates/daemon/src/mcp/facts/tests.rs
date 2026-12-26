@@ -44,11 +44,7 @@ impl Env {
         )
         .await
         .unwrap();
-        let server = MemoryServer::new(
-            Arc::new(store),
-            Arc::new(liam_model::MockEmbedder::new(DIMS)),
-            30,
-        );
+        let server = MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(DIMS)), 30);
         Self {
             _dir: dir,
             server,

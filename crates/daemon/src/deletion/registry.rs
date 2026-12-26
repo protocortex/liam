@@ -20,16 +20,16 @@ use super::send_ledger::{send_ledger_path_for, SendLedger};
 use crate::extraction::cache::{cache_path, CacheStore};
 
 #[derive(Default)]
-pub struct LineageRegistry {
-    stores: Vec<Box<dyn LineageStore>>,
+pub struct LineageRegistry<'a> {
+    stores: Vec<Box<dyn LineageStore + 'a>>,
 }
 
-impl LineageRegistry {
+impl<'a> LineageRegistry<'a> {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn with(mut self, store: impl LineageStore + 'static) -> Self {
+    pub fn with(mut self, store: impl LineageStore + 'a) -> Self {
         self.stores.push(Box::new(store));
         self
     }
@@ -43,13 +43,11 @@ impl LineageRegistry {
         database_path: &Path,
         snapshot_dir: &Path,
         state_dir: Option<&Path>,
-        graph: Arc<DefaultGraph>,
+        graph: &'a DefaultGraph,
         states: Vec<Arc<dyn NodeState>>,
         canceller: Arc<dyn BatchCanceller>,
     ) -> anyhow::Result<Self> {
-        let mut registry = Self::new()
-            .with(Arc::clone(&graph))
-            .with(BloomLineage::new(graph, None));
+        let mut registry = Self::new().with(graph).with(BloomLineage::new(graph, None));
         // Opening the cache would make a file for a database that never used one.
         let cache_file = cache_path(database_path);
         if cache_file.exists() {
@@ -193,8 +191,8 @@ mod tests {
         recorder.record("p", [&subjects.alice], Millis(1));
         let states: Vec<Arc<dyn NodeState>> = vec![recorder];
         let registry = LineageRegistry::new()
-            .with(Arc::clone(&subjects.store))
-            .with(BloomLineage::new(Arc::clone(&subjects.store), None))
+            .with(&subjects.store)
+            .with(BloomLineage::new(&subjects.store, None))
             .with(CacheStoreLineage::new(cache))
             .with(SnapshotLineage::new(snapshots, &database))
             .with(StateFileLineage::new(

@@ -92,7 +92,7 @@ pub struct StorePaths<'a> {
 pub async fn resume_pending(
     config: &Config,
     paths: StorePaths<'_>,
-    store: Arc<DefaultGraph>,
+    store: &DefaultGraph,
     keys: Option<Arc<KeyRegistry>>,
     states: Vec<Arc<dyn NodeState>>,
     lock: &storelock::StoreLock,
@@ -104,8 +104,8 @@ pub async fn resume_pending(
         .filter(|job| !job.state.is_final())
         .count();
     if open == 0 {
-        if service::forget_finished(&jobs, &store).await?
-            && scrub_database(&store).await? == ScrubOutcome::Incomplete
+        if service::forget_finished(&jobs, store).await?
+            && scrub_database(store).await? == ScrubOutcome::Incomplete
         {
             tracing::warn!(
                 "names of deleted subjects may stay in the database until its next scrub"
@@ -379,7 +379,7 @@ mod tests {
                         log_dir: &log_dir_in(dir.path()),
                         state_dir: None,
                     },
-                    Arc::new(started.store),
+                    &started.store,
                     started.keys,
                     Vec::new(),
                     &lock,

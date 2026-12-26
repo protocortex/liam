@@ -321,13 +321,13 @@ fn stores_of(residuals: &[Residual]) -> BTreeSet<String> {
         .collect()
 }
 
-fn registry_of(fixture: &Fixture) -> LineageRegistry {
+fn registry_of(fixture: &Fixture) -> LineageRegistry<'_> {
     let states: Vec<std::sync::Arc<dyn super::memory::NodeState>> = vec![fixture.usage.clone()];
     LineageRegistry::for_database(
         &fixture.database(),
         &fixture.snapshot_dir(),
         None,
-        std::sync::Arc::clone(&fixture.subjects.store),
+        &fixture.subjects.store,
         states,
         std::sync::Arc::new(super::batch_lineage::NoProviderDelete),
     )

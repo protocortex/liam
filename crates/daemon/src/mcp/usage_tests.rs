@@ -3,9 +3,11 @@
 
 use std::sync::Arc;
 
+use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_model::MockEmbedder;
 use liam_store::{DefaultGraph, GraphConfig, NewEdge, NewNode, NodeId, Query, HANDLE_LEN};
 use rmcp::handler::server::wrapper::Parameters;
+use tokio::sync::RwLockReadGuard;
 
 use super::{MemoryServer, RecallArgs};
 use crate::tiering::usage::UsageRecorder;
@@ -17,23 +19,27 @@ const CUT_K: usize = 3;
 
 struct Fixture {
     server: MemoryServer,
-    store: Arc<DefaultGraph>,
+    shared: Arc<SharedStore>,
     usage: Arc<UsageRecorder>,
 }
 
 async fn fixture() -> Fixture {
-    let store = Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
-            .await
-            .unwrap(),
-    );
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+        .await
+        .unwrap();
     let usage = Arc::new(UsageRecorder::new(TRACKED));
-    let server = MemoryServer::new(store.clone(), Arc::new(MockEmbedder::new(DIMS)), 1)
+    let server = MemoryServer::new(store, Arc::new(MockEmbedder::new(DIMS)), 1)
         .with_usage_recorder(usage.clone());
     Fixture {
+        shared: server.shared_store(),
         server,
-        store,
         usage,
+    }
+}
+
+impl Fixture {
+    async fn store(&self) -> RwLockReadGuard<'_, DefaultGraph> {
+        self.shared.get().await.unwrap()
     }
 }
 
@@ -70,7 +76,7 @@ async fn recall_counts_the_ranked_results_it_returns_and_no_more() {
     let fixture = fixture().await;
     for index in 0..10 {
         note(
-            &fixture.store,
+            &*fixture.store().await,
             &format!("note {index}"),
             "the zorbnax gadget",
         )
@@ -96,7 +102,7 @@ async fn recall_counts_only_the_cut_hits_when_it_fetches_a_wider_pool() {
     let fixture = fixture().await;
     for index in 0..WIDE_POOL_MATCHES {
         note(
-            &fixture.store,
+            &*fixture.store().await,
             &format!("note {index}"),
             "the zorbnax gadget",
         )
@@ -123,10 +129,11 @@ async fn recall_counts_only_the_cut_hits_when_it_fetches_a_wider_pool() {
 async fn recall_does_not_count_a_neighbour_pulled_in_by_an_edge() {
     // Arrange
     let fixture = fixture().await;
-    let seed = note(&fixture.store, "seed", "quartzmarker").await;
-    let neighbour = note(&fixture.store, "neighbour", "unrelated words").await;
+    let seed = note(&*fixture.store().await, "seed", "quartzmarker").await;
+    let neighbour = note(&*fixture.store().await, "neighbour", "unrelated words").await;
     fixture
-        .store
+        .store()
+        .await
         .link(NewEdge::new(&seed, &neighbour, "relates_to"))
         .await
         .unwrap();
@@ -162,11 +169,12 @@ async fn a_recall_with_no_match_counts_nothing() {
 async fn a_query_made_straight_on_the_store_counts_nothing() {
     // Arrange
     let fixture = fixture().await;
-    note(&fixture.store, "note", "the zorbnax gadget").await;
+    note(&*fixture.store().await, "note", "the zorbnax gadget").await;
 
     // Act
     let hits = fixture
-        .store
+        .store()
+        .await
         .query_explained(&Query::text("zorbnax"))
         .await
         .unwrap();

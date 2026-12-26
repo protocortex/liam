@@ -10,13 +10,10 @@ const DIMS: usize = 8;
 #[tokio::test]
 async fn a_memory_written_on_an_absent_slot_is_recalled_by_keyword() {
     // Arrange
-    let store = Arc::new(
-        DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
-            .await
-            .expect("open in-memory store"),
-    );
-    let server =
-        MemoryServer::with_embedder_slot(Arc::clone(&store), Arc::new(EmbedderSlot::absent()), 30);
+    let store = DefaultGraph::open(":memory:", GraphConfig::new(DIMS))
+        .await
+        .expect("open in-memory store");
+    let server = MemoryServer::with_embedder_slot(store, Arc::new(EmbedderSlot::absent()), 30);
     seed(&server, "fact", "migration", "zebra migration").await;
     seed(&server, "fact", "kitchen", "the kettle is on the shelf").await;
 

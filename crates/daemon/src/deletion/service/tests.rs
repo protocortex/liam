@@ -74,17 +74,17 @@ impl Env {
         event_log::log_reader(&log_dir_in(self.dir.path()), Some(&self.subjects.keys)).unwrap()
     }
 
-    fn parts(&self) -> StoreParts {
+    fn parts(&self) -> StoreParts<'_> {
         StoreParts {
             state_dir: None,
-            store: Arc::clone(&self.subjects.store),
+            store: &self.subjects.store,
             keys: Arc::clone(&self.subjects.keys),
             reader: self.reader(),
             clock: Arc::clone(&self.clock) as Arc<dyn Clock>,
         }
     }
 
-    fn service(&self) -> DeleteService {
+    fn service(&self) -> DeleteService<'_> {
         DeleteService::open(
             &self.subjects.config,
             &self.database(),
@@ -95,7 +95,7 @@ impl Env {
         .unwrap()
     }
 
-    fn deps(&self, registry: LineageRegistry) -> DeleteDeps {
+    fn deps<'a>(&'a self, registry: LineageRegistry<'a>) -> DeleteDeps<'a> {
         let parts = self.parts();
         DeleteDeps {
             jobs: self.jobs(),
@@ -180,7 +180,7 @@ struct EndState {
 }
 
 /// Requests and runs a delete of alice, returning how it ended.
-async fn delete_alice(service: &DeleteService) -> Result<RunOutcome, DeleteError> {
+async fn delete_alice(service: &DeleteService<'_>) -> Result<RunOutcome, DeleteError> {
     let id = service.request(alice())?;
     service.run(&id).await
 }
@@ -500,7 +500,7 @@ impl LogReader for Unreachable {
 async fn an_unreachable_archive_fails_the_job_before_any_key_is_touched() {
     // Arrange
     let env = Env::new().await;
-    let registry = LineageRegistry::new().with(Arc::clone(&env.subjects.store));
+    let registry = LineageRegistry::new().with(&env.subjects.store);
     let mut deps = env.deps(registry);
     deps.reader = Arc::new(Unreachable);
     let service = DeleteService::new(deps, &env.lock);
@@ -527,7 +527,7 @@ async fn a_failed_job_counts_against_its_deadline_and_runs_again_only_when_asked
     let env = Env::new().await;
     let healthy = Arc::new(AtomicBool::new(false));
     let registry = LineageRegistry::new()
-        .with(Arc::clone(&env.subjects.store))
+        .with(&env.subjects.store)
         .with(Flaky(Arc::clone(&healthy)));
     let service = DeleteService::new(env.deps(registry), &env.lock);
 
@@ -839,11 +839,11 @@ async fn a_plain_row_of_the_subject_refuses_the_job_and_destroys_nothing() {
         .unwrap();
     let note = NewNode::now("fact", "plain", "plain secret").with_subject("alice");
     plain_store.insert(note).await.unwrap();
-    let store = Arc::new(plain_store);
+    let store = plain_store;
     let lock = StoreLock::acquire(&database_in(dir.path())).unwrap();
     let parts = StoreParts {
         state_dir: None,
-        store,
+        store: &store,
         keys,
         reader: event_log::log_reader(&log_dir_in(dir.path()), None).unwrap(),
         clock: Arc::new(FixedClock::new(Millis(START))),
@@ -910,7 +910,7 @@ impl Env {
                 log_dir: &log_dir_in(self.dir.path()),
                 state_dir,
             },
-            Arc::clone(&self.subjects.store),
+            &self.subjects.store,
             keys.then(|| Arc::clone(&self.subjects.keys)),
             Vec::new(),
             &self.lock,
@@ -950,7 +950,6 @@ async fn a_start_finishes_the_job_a_crash_left_and_then_serves() {
     delete_alice(&env.service().stopping_at(CrashPoint::AfterKeyDestroyed(0)))
         .await
         .unwrap_err();
-    let handles = Arc::strong_count(&env.subjects.store);
 
     // Act
     let result = env.resume_pending(true).await;
@@ -958,7 +957,6 @@ async fn a_start_finishes_the_job_a_crash_left_and_then_serves() {
     // Assert
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(env.only_job().state, JobState::Done);
-    assert_eq!(Arc::strong_count(&env.subjects.store), handles);
 }
 
 #[tokio::test]

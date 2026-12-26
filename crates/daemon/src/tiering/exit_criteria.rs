@@ -73,7 +73,7 @@ fn embedding_of(label: &str, pattern: u8) -> ScriptedEmbedder {
 #[tokio::test]
 async fn a_cold_item_found_by_a_paraphrase_is_counted_and_promoted_with_its_vectors() {
     // Arrange
-    let fixture = fixture().await;
+    let mut fixture = fixture().await;
     let (target_id, target) = add(&fixture, "target", TARGET_PATTERN).await;
     let (_, _other) = add(&fixture, "other", OTHER_PATTERN).await;
     demote(&fixture, &target).await;
@@ -85,7 +85,7 @@ async fn a_cold_item_found_by_a_paraphrase_is_counted_and_promoted_with_its_vect
     fixture.clock.set(Millis(START.0 + 3 * DAY_MS));
     let recorder = Arc::new(UsageRecorder::new(TRACKED));
     let server = MemoryServer::new(
-        fixture.store.clone(),
+        fixture.store,
         Arc::new(embedding_of("target", TARGET_PATTERN)),
         1,
     )
@@ -93,8 +93,9 @@ async fn a_cold_item_found_by_a_paraphrase_is_counted_and_promoted_with_its_vect
 
     // Act
     let reply = server.recall(Parameters(recall(PARAPHRASE))).await;
+    fixture.store = server.take_store().await;
     recorder
-        .flush(&*fixture.store, fixture.clock.now())
+        .flush(&fixture.store, fixture.clock.now())
         .await
         .unwrap();
     let hook = hooks(
@@ -563,7 +564,7 @@ async fn a_store_from_before_the_signatures_gets_them_and_then_demotes_an_unused
         (old_id, lineage)
     };
     strip_signatures(&database).await;
-    let store = Arc::new(file_store(&database, clock.clone(), log.clone()).await);
+    let store = file_store(&database, clock.clone(), log.clone()).await;
     store
         .put_usage_logged(START.day_number(), &[])
         .await

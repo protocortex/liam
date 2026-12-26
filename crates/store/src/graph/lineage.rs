@@ -77,6 +77,25 @@ impl<T: LineageStore + ?Sized> LineageStore for std::sync::Arc<T> {
     }
 }
 
+#[async_trait]
+impl<T: LineageStore + ?Sized> LineageStore for &T {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    async fn find(&self, target: &LineageTarget) -> Result<LineageHits> {
+        (**self).find(target).await
+    }
+
+    async fn purge(&self, target: &LineageTarget) -> Result<PurgeReport> {
+        (**self).purge(target).await
+    }
+
+    async fn verify(&self, target: &LineageTarget) -> Result<Vec<Residual>> {
+        (**self).verify(target).await
+    }
+}
+
 /// What a purge is told to remove. A replay of the logged removal has only this.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PurgeInput {

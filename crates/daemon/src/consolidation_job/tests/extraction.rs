@@ -3,6 +3,7 @@
 //! driven through `consolidate()`.
 
 use liam_daemon::consolidation::hooks::ConsolidationHookSet;
+use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_log::reader::{LogReader, SequentialScanReader};
 use liam_log::LogOffset;
 use liam_store::{ExtractorName, Fact, RebuildMode, FOREVER};
@@ -66,7 +67,7 @@ async fn rules_cursor_of(store: &DefaultGraph) -> Option<LogOffset> {
 /// cursor ahead of anything the run will finish, as another writer would.
 struct CursorBumpingReader {
     inner: SequentialScanReader,
-    store: Arc<DefaultGraph>,
+    store: Arc<SharedStore>,
     to: LogOffset,
     scans: AtomicUsize,
 }
@@ -86,6 +87,9 @@ impl LogReader for CursorBumpingReader {
         let bump_then_read = async move {
             if bumps {
                 store
+                    .get()
+                    .await
+                    .unwrap()
                     .advance_extraction_cursor(ExtractorName::Rules, to)
                     .await
                     .unwrap();

@@ -431,11 +431,7 @@ mod tests {
         let store = liam_store::DefaultGraph::open(":memory:", liam_store::GraphConfig::new(8))
             .await
             .expect("open in-memory store");
-        MemoryServer::new(
-            Arc::new(store),
-            Arc::new(liam_model::MockEmbedder::new(8)),
-            30,
-        )
+        MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30)
     }
 
     /// Same shape as `test_server`, but FILE-backed at `db_path`. The
@@ -450,11 +446,7 @@ mod tests {
         )
         .await
         .expect("open file-backed store");
-        MemoryServer::new(
-            Arc::new(store),
-            Arc::new(liam_model::MockEmbedder::new(8)),
-            30,
-        )
+        MemoryServer::new(store, Arc::new(liam_model::MockEmbedder::new(8)), 30)
     }
 
     /// A `[producers]` table with no entries: every connection resolves to

@@ -3,9 +3,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_model::MockEmbedder;
 use liam_store::{CountedFeedback, DefaultGraph, FixedClock, Millis, NewNode, NodeId};
 use rmcp::handler::server::wrapper::Parameters;
+use tokio::sync::RwLockReadGuard;
 
 use super::*;
 use crate::config::TieringConfig;
@@ -21,7 +23,7 @@ const WINDOW_DAYS: i64 = 30;
 
 struct Fixture {
     server: MemoryServer,
-    store: Arc<DefaultGraph>,
+    shared: Arc<SharedStore>,
     clock: Arc<FixedClock>,
     _dir: tempfile::TempDir,
 }
@@ -29,16 +31,22 @@ struct Fixture {
 async fn fixture(per_hour: Option<u32>) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(FixedClock::new(START));
-    let store = Arc::new(logged_store(dir.path(), clock.clone(), DIMS).await);
-    let mut server = MemoryServer::new(store.clone(), Arc::new(MockEmbedder::new(DIMS)), 30);
+    let store = logged_store(dir.path(), clock.clone(), DIMS).await;
+    let mut server = MemoryServer::new(store, Arc::new(MockEmbedder::new(DIMS)), 30);
     if let Some(per_hour) = per_hour {
         server = server.with_feedback(per_hour, MAX_ISSUED);
     }
     Fixture {
+        shared: server.shared_store(),
         server,
-        store,
         clock,
         _dir: dir,
+    }
+}
+
+impl Fixture {
+    async fn store(&self) -> RwLockReadGuard<'_, DefaultGraph> {
+        self.shared.get().await.unwrap()
     }
 }
 
@@ -112,7 +120,8 @@ async fn a_verdict_on_a_recalled_result_is_logged_with_the_producer() {
     let fixture = fixture(Some(PER_HOUR)).await;
     fixture.server.set_producer("agent-a");
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -123,7 +132,7 @@ async fn a_verdict_on_a_recalled_result_is_logged_with_the_producer() {
 
     // Assert
     assert_eq!(out, "feedback recorded");
-    let given = verdicts(&fixture.store).await;
+    let given = verdicts(&*fixture.store().await).await;
     assert_eq!(given.len(), 1);
     assert_eq!(given[0].producer, "agent-a");
     assert!(given[0].correct);
@@ -135,7 +144,8 @@ async fn a_handle_in_lower_case_matches() {
     let fixture = fixture(Some(PER_HOUR)).await;
     fixture.server.set_producer("agent-a");
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -146,7 +156,7 @@ async fn a_handle_in_lower_case_matches() {
 
     // Assert
     assert_eq!(out, "feedback recorded");
-    assert!(!verdicts(&fixture.store).await[0].correct);
+    assert!(!verdicts(&*fixture.store().await).await[0].correct);
 }
 
 #[tokio::test]
@@ -154,7 +164,8 @@ async fn a_handle_never_issued_is_refused_and_nothing_is_logged() {
     // Arrange
     let fixture = fixture(Some(PER_HOUR)).await;
     let other = fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Unseen", "never recalled"))
         .await
         .unwrap();
@@ -167,7 +178,7 @@ async fn a_handle_never_issued_is_refused_and_nothing_is_logged() {
         out.starts_with("feedback failed: no result with handle"),
         "{out}"
     );
-    assert!(verdicts(&fixture.store).await.is_empty());
+    assert!(verdicts(&*fixture.store().await).await.is_empty());
 }
 
 #[tokio::test]
@@ -175,13 +186,15 @@ async fn a_verdict_after_the_result_was_superseded_lands_on_the_same_lineage() {
     // Arrange
     let fixture = fixture(Some(PER_HOUR)).await;
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Role", "Ada is an engineer").with_subject("ada"))
         .await
         .unwrap();
     let handle = handle_in(&recall(&fixture.server, "Ada engineer").await);
     fixture
-        .store
+        .store()
+        .await
         .upsert_by(NewNode::now("fact", "Role", "Ada is a manager").with_subject("ada"))
         .await
         .unwrap();
@@ -191,7 +204,7 @@ async fn a_verdict_after_the_result_was_superseded_lands_on_the_same_lineage() {
 
     // Assert
     assert_eq!(out, "feedback recorded");
-    assert_eq!(verdicts(&fixture.store).await.len(), 1);
+    assert_eq!(verdicts(&*fixture.store().await).await.len(), 1);
 }
 
 #[tokio::test]
@@ -199,14 +212,15 @@ async fn a_verdict_on_a_result_that_has_since_been_removed_says_so() {
     // Arrange: a retention rule removes the node once it is old enough
     let fixture = fixture(Some(PER_HOUR)).await;
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("episode", "Chat", "an old chat about wombats"))
         .await
         .unwrap();
     let handle = handle_in(&recall(&fixture.server, "wombats chat").await);
     fixture.clock.set(Millis(START.0 + Millis::days(10).0));
     let policy = liam_store::RetentionPolicy::keep("episode", Millis::days(1));
-    fixture.store.gc(&policy).await.unwrap();
+    fixture.store().await.gc(&policy).await.unwrap();
 
     // Act
     let out = give(&fixture.server, verdict(&handle, true)).await;
@@ -221,7 +235,8 @@ async fn a_producer_over_its_hourly_budget_is_refused() {
     let fixture = fixture(Some(2)).await;
     fixture.server.set_producer("agent-a");
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -242,7 +257,7 @@ async fn a_producer_over_its_hourly_budget_is_refused() {
         "{}",
         outcomes[2]
     );
-    assert_eq!(verdicts(&fixture.store).await.len(), 1);
+    assert_eq!(verdicts(&*fixture.store().await).await.len(), 1);
 }
 
 #[tokio::test]
@@ -253,7 +268,8 @@ async fn two_producers_can_disagree_and_one_producer_counts_once_a_day() {
     fixture.server.set_producer("agent-a");
     other.set_producer("agent-b");
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -266,7 +282,7 @@ async fn two_producers_can_disagree_and_one_producer_counts_once_a_day() {
     give(&fixture.server, verdict(&mine, false)).await;
 
     // Assert: a's second verdict of the day is kept and does not count
-    let mut given: Vec<_> = verdicts(&fixture.store)
+    let mut given: Vec<_> = verdicts(&*fixture.store().await)
         .await
         .into_iter()
         .map(|v| (v.producer, v.correct))
@@ -287,7 +303,8 @@ async fn a_connection_cannot_use_a_handle_issued_to_another() {
     let fixture = fixture(Some(PER_HOUR)).await;
     let other = fixture.server.clone();
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -429,7 +446,8 @@ async fn the_feedback_tool_sets_is_error_only_when_the_verdict_fails() {
     // Arrange
     let fixture = fixture(Some(PER_HOUR)).await;
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -497,7 +515,8 @@ async fn with_tiering_off_a_verdict_on_a_recalled_result_is_logged() {
     let fixture = fixture_with_tiering_off(PER_HOUR).await;
     fixture.server.set_producer("agent-a");
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -508,7 +527,7 @@ async fn with_tiering_off_a_verdict_on_a_recalled_result_is_logged() {
 
     // Assert
     assert_eq!(out, "feedback recorded");
-    assert_eq!(verdicts(&fixture.store).await.len(), 1);
+    assert_eq!(verdicts(&*fixture.store().await).await.len(), 1);
 }
 
 #[tokio::test]
@@ -516,12 +535,14 @@ async fn with_tiering_off_a_correct_verdict_moves_the_result_to_the_top() {
     // Arrange
     let fixture = fixture_with_tiering_off(PER_HOUR).await;
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot A", "a wombat named Pixel"))
         .await
         .unwrap();
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot B", "a wombat named Pixel"))
         .await
         .unwrap();
@@ -551,7 +572,8 @@ async fn with_tiering_off_the_verdict_past_the_hourly_budget_is_refused() {
     let fixture = fixture_with_tiering_off(PER_HOUR_SMALL).await;
     fixture.server.set_producer("agent-a");
     fixture
-        .store
+        .store()
+        .await
         .insert(NewNode::now("fact", "Mascot", "a wombat named Pixel"))
         .await
         .unwrap();

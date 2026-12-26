@@ -85,18 +85,13 @@ impl Harness {
     }
 
     fn server(&self, store: DefaultGraph) -> MemoryServer {
-        self.server_arc(Arc::new(store))
+        MemoryServer::new(store, embedder(), 30).with_shutdown(self.shutdown.token())
     }
 
     /// A server over `store` that embeds with `embedder`, for the tests that
     /// need one which is gated or counts.
     fn server_embedding(&self, store: DefaultGraph, embedder: Arc<dyn Embedder>) -> MemoryServer {
-        MemoryServer::new(Arc::new(store), embedder, 30).with_shutdown(self.shutdown.token())
-    }
-
-    /// A server over a store the test also holds, which a rollback cannot take.
-    fn server_arc(&self, store: Arc<DefaultGraph>) -> MemoryServer {
-        MemoryServer::new(store, embedder(), 30).with_shutdown(self.shutdown.token())
+        MemoryServer::new(store, embedder, 30).with_shutdown(self.shutdown.token())
     }
 
     fn job(&self, server: &MemoryServer, probes: Arc<dyn ProbeRunner>) -> ConsolidationJob {
@@ -217,14 +212,14 @@ async fn the_tick_refreshes_clusters_after_the_sweep_through_a_consolidation_run
     let harness = Harness::new();
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     linked_pair(&store, "fact").await;
-    let store = Arc::new(store);
-    let server = harness.server_arc(store.clone());
+    let server = harness.server(store);
     let job = harness.job(&server, honest());
 
     // Act
     let outcome = job.tick().await;
 
     // Assert
+    let store = server.take_store().await;
     assert_eq!(outcome, Some(RunOutcome::Committed));
     assert!(
         !store.refresh_communities().await.unwrap(),
@@ -241,14 +236,14 @@ async fn the_refresh_runs_after_the_sweep_not_before_through_a_consolidation_run
     linked_pair(&store, "episode").await;
     keep_one_fact(&store).await;
     clock.set(Millis(100 * DAY));
-    let store = Arc::new(store);
-    let server = harness.server_arc(store.clone());
+    let server = harness.server(store);
     let job = harness.job(&server, honest());
 
     // Act
     let outcome = job.tick().await;
 
     // Assert
+    let store = server.take_store().await;
     assert_eq!(outcome, Some(RunOutcome::Committed));
     assert!(
         !store.refresh_communities().await.unwrap(),
@@ -262,18 +257,20 @@ async fn refresh_clusters_reports_no_work_on_an_idle_store_through_a_consolidati
     let harness = Harness::new();
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     linked_pair(&store, "fact").await;
-    let store = Arc::new(store);
-    let server = harness.server_arc(store.clone());
+    let server = harness.server(store);
     let job = harness.job(&server, honest());
-    assert!(refresh_clusters(&store).await, "first call always has work");
-    store
-        .insert(NewNode::now("fact", "c", "a fact the run must refresh for"))
-        .await
-        .unwrap();
+    {
+        let store = server.store().await.unwrap();
+        assert!(refresh_clusters(&store).await, "first call always has work");
+        store
+            .insert(NewNode::now("fact", "c", "a fact the run must refresh for"))
+            .await
+            .unwrap();
+    }
 
     // Act
     let outcome = job.tick().await;
-    let did_work = refresh_clusters(&store).await;
+    let did_work = refresh_clusters(&server.store().await.unwrap()).await;
 
     // Assert
     assert_eq!(outcome, Some(RunOutcome::Committed));
@@ -369,8 +366,7 @@ async fn the_first_run_after_start_builds_the_stale_pages_like_any_other() {
     let harness = Harness::new();
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     entity_with_a_mention(&store, "Kim").await;
-    let store = Arc::new(store);
-    let server = harness.server_arc(store.clone());
+    let server = harness.server(store);
     let job = harness.job(&server, honest());
 
     // Act
@@ -378,6 +374,7 @@ async fn the_first_run_after_start_builds_the_stale_pages_like_any_other() {
     job.tick().await;
 
     // Assert: the page was written, so the entity is no longer stale
+    let store = server.take_store().await;
     assert!(run_now);
     let stale = store.stale_entities(10, Millis::now()).await.unwrap();
     assert!(stale.is_empty(), "{stale:?}");
@@ -609,27 +606,27 @@ async fn a_tick_after_the_daemon_began_stopping_runs_nothing() {
 }
 
 /// Two old episodes linked by an edge, with the clock moved past retention.
-async fn swept_pair(harness: &Harness) -> (Arc<DefaultGraph>, MemoryServer, ConsolidationJob) {
+async fn swept_pair(harness: &Harness) -> (MemoryServer, ConsolidationJob) {
     let (store, clock) = harness.store_at(Millis(10 * DAY)).await;
     linked_pair(&store, "episode").await;
     keep_one_fact(&store).await;
     clock.set(Millis(100 * DAY));
-    let store = Arc::new(store);
-    let server = harness.server_arc(store.clone());
+    let server = harness.server(store);
     let job = harness.job(&server, honest());
-    (store, server, job)
+    (server, job)
 }
 
 #[tokio::test]
 async fn a_run_sweeps_a_node_that_still_has_an_edge_pointing_at_it() {
     // Arrange: libSQL enforces foreign keys, so a sweep must remove the edge first
     let harness = Harness::new();
-    let (store, _server, job) = swept_pair(&harness).await;
+    let (server, job) = swept_pair(&harness).await;
 
     // Act
     let outcome = job.tick().await;
 
     // Assert
+    let store = server.take_store().await;
     assert_eq!(outcome, Some(RunOutcome::Committed));
     assert_eq!(store.edge_fingerprint().await.unwrap().edge_count, 0);
     let live = store.changes_since(liam_store::BEGINNING).await.unwrap();
@@ -644,17 +641,21 @@ async fn a_run_sweeps_a_node_that_still_has_an_edge_pointing_at_it() {
 async fn a_run_sweeps_a_node_that_still_has_a_community_assignment() {
     // Arrange
     let harness = Harness::new();
-    let (store, _server, job) = swept_pair(&harness).await;
-    store.recompute_communities().await.unwrap();
-    assert!(
-        !store.communities().await.unwrap().is_empty(),
-        "assignment seeded"
-    );
+    let (server, job) = swept_pair(&harness).await;
+    {
+        let store = server.store().await.unwrap();
+        store.recompute_communities().await.unwrap();
+        assert!(
+            !store.communities().await.unwrap().is_empty(),
+            "assignment seeded"
+        );
+    }
 
     // Act
     let outcome = job.tick().await;
 
     // Assert
+    let store = server.take_store().await;
     assert_eq!(outcome, Some(RunOutcome::Committed));
     assert!(store.communities().await.unwrap().is_empty());
 }
@@ -663,14 +664,21 @@ async fn a_run_sweeps_a_node_that_still_has_a_community_assignment() {
 async fn the_fingerprint_falls_when_a_run_sweeps_an_edge() {
     // Arrange
     let harness = Harness::new();
-    let (store, _server, job) = swept_pair(&harness).await;
-    let before = store.edge_fingerprint().await.unwrap();
+    let (server, job) = swept_pair(&harness).await;
+    let before = server
+        .store()
+        .await
+        .unwrap()
+        .edge_fingerprint()
+        .await
+        .unwrap();
     assert_eq!(before.edge_count, 1);
 
     // Act
     let outcome = job.tick().await;
 
     // Assert
+    let store = server.take_store().await;
     assert_eq!(outcome, Some(RunOutcome::Committed));
     let after = store.edge_fingerprint().await.unwrap();
     assert_eq!(after.edge_count, 0, "a swept edge must lower the count");
