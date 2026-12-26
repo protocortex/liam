@@ -126,8 +126,8 @@ async fn scope_filter_holds_for_graph_expanded_neighbours() {
 
 #[tokio::test]
 async fn as_of_recovers_superseded_history() {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g
@@ -212,8 +212,8 @@ async fn get_returns_none_scope_for_unscoped_node() {
 async fn get_returns_none_for_node_superseded_before_as_of() {
     // Arrange: advance the clock so supersede closes tx_to, not just
     // valid_from, since only tx_from/tx_to gate the live window here.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g
@@ -254,8 +254,8 @@ async fn as_of_recovers_superseded_history_vector() {
     // through the vector channel: the vector path must obey the same
     // "live at T" predicate as the lexical path.
     let e = vec![1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g

@@ -6,8 +6,8 @@ use super::*;
 #[tokio::test]
 async fn recall_as_of_returns_only_the_version_live_at_that_instant() {
     // Arrange: two versions of one subject, written at two clock instants.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     remember_version(&server, "v1", "zorbnax price is 10").await;
     clock.set(Millis(2000));
     remember_version(&server, "v2", "zorbnax price is 20").await;
@@ -32,7 +32,7 @@ async fn recall_as_of_returns_only_the_version_live_at_that_instant() {
 #[tokio::test]
 async fn recall_as_of_before_the_first_write_returns_no_hits() {
     // Arrange: one node written at t0.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let server = server_with_clock(clock).await;
     remember_version(&server, "v1", "zorbnax price is 10").await;
 
@@ -55,8 +55,8 @@ async fn recall_as_of_before_the_first_write_returns_no_hits() {
 #[tokio::test]
 async fn recall_as_of_after_all_writes_returns_only_the_current_version() {
     // Arrange: two versions of one subject.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     remember_version(&server, "v1", "zorbnax price is 10").await;
     clock.set(Millis(2000));
     remember_version(&server, "v2", "zorbnax price is 20").await;
@@ -85,8 +85,8 @@ async fn recall_as_of_exactly_at_the_second_writes_valid_from_is_live() {
     // `live_at` uses `valid_from <= t` and `tx_from <= t`, both
     // inclusive, so as_of pinned to the exact instant of a write already
     // sees that write; see `live_at` in `liam-store`'s `graph.rs`.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     remember_version(&server, "v1", "zorbnax price is 10").await;
     clock.set(Millis(2000));
     remember_version(&server, "v2", "zorbnax price is 20").await;
@@ -119,7 +119,7 @@ async fn recall_as_of_exactly_at_the_second_writes_valid_from_is_live() {
 #[tokio::test]
 async fn recall_without_as_of_behaves_like_no_time_filter() {
     // Arrange: a single node, as_of omitted.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let server = server_with_clock(clock).await;
     seed(&server, "fact", "Now", "zorbnax status is stable").await;
 
@@ -184,8 +184,8 @@ async fn recall_as_of_round_trip_through_remember_and_recall_tool_calls() {
     // semantics work. The clock is advanced explicitly between the two
     // writes rather than relying on the real clock's resolution, the
     // exact flakiness `server_with_clock` exists to avoid.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     remember_version(&server, "before update", "zorbnax widget status is draft").await;
     clock.set(Millis(2000));
     remember_version(&server, "after update", "zorbnax widget status is shipped").await;

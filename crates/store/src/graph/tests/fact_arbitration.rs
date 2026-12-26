@@ -62,9 +62,9 @@ pub(super) fn fact(object: &str, trust: f64, event: &str, evidence: i64) -> NewF
     fact_for("lives_in", object, trust, event, evidence)
 }
 
-async fn store_at(t: Millis) -> (DefaultGraph, Arc<FixedClock>) {
-    let clock = Arc::new(FixedClock::new(t));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+async fn store_at(t: Millis) -> (DefaultGraph, &'static FixedClock) {
+    let clock = FixedClock::leak(t);
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     (g, clock)
@@ -550,8 +550,8 @@ async fn retract_sydney(
 async fn a_later_retraction_replaces_the_earlier_one_whole() {
     // Arrange
     let (g, clock) = store_at(START).await;
-    retract_sydney(&g, &clock, LATER, HIGH_TRUST, "e1", 100).await;
-    retract_sydney(&g, &clock, MIDDLE, WEAK_TRUST, "e2", 2500).await;
+    retract_sydney(&g, clock, LATER, HIGH_TRUST, "e1", 100).await;
+    retract_sydney(&g, clock, MIDDLE, WEAK_TRUST, "e2", 2500).await;
 
     // Act
     let between = assert_one(&g, fact("Sydney", 0.8, "e3", 2800)).await;
@@ -568,10 +568,10 @@ async fn a_later_retraction_replaces_the_earlier_one_whole() {
 async fn retractions_at_the_same_time_keep_the_higher_trust() {
     // Arrange
     let (g, clock) = store_at(START).await;
-    retract_sydney(&g, &clock, MIDDLE, WEAK_TRUST, "e1", 100).await;
+    retract_sydney(&g, clock, MIDDLE, WEAK_TRUST, "e1", 100).await;
 
     // Act
-    retract_sydney(&g, &clock, MIDDLE, LOW_TRUST, "e2", 2800).await;
+    retract_sydney(&g, clock, MIDDLE, LOW_TRUST, "e2", 2800).await;
 
     // Assert
     assert_eq!(
@@ -678,7 +678,7 @@ async fn restoring_is_refused_while_another_fact_holds_the_key() {
 }
 
 async fn failing_store() -> Graph<FailingBackend> {
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     Graph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap()
@@ -722,7 +722,7 @@ async fn serial_content(first: NewFact, second: NewFact) -> Vec<(String, String,
     let g = DefaultGraph::open_with_clock(
         path.to_str().unwrap(),
         GraphConfig::new(DIMS),
-        Arc::new(FixedClock::new(START)),
+        FixedClock::leak(START),
     )
     .await
     .unwrap();
@@ -745,7 +745,7 @@ async fn a_second_writer_waits_for_the_first_and_decides_on_what_it_wrote() {
         Graph::open_with_clock(
             path.to_str().unwrap(),
             GraphConfig::new(DIMS),
-            Arc::new(FixedClock::new(START)),
+            FixedClock::leak(START),
         )
         .await
         .unwrap(),
@@ -802,7 +802,7 @@ async fn racing_asserts_end_in_the_state_of_one_serial_order() {
             DefaultGraph::open_with_clock(
                 path.to_str().unwrap(),
                 GraphConfig::new(DIMS),
-                Arc::new(FixedClock::new(START)),
+                FixedClock::leak(START),
             )
             .await
             .unwrap(),

@@ -25,7 +25,7 @@ fn claim(node_id: &str, origins: &[&str], content: &str) -> OriginClaim {
 }
 
 async fn verdicts(env: &Env, claims: &[OriginClaim]) -> Vec<OriginVerdict> {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let (graph, _) = env.open::<DefaultBackend>("verify.db", clock).await;
     let found = graph.verify_origins(claims).await.unwrap();
     claims.iter().map(|claim| found[&claim.node_id]).collect()
@@ -213,7 +213,7 @@ async fn many_claims_are_checked_in_one_scan_of_the_log() {
     let graph = Graph::<DefaultBackend>::open_with_clock(
         &env.db("counted.db"),
         GraphConfig::new(8),
-        Arc::new(FixedClock::new(Millis(1000))),
+        FixedClock::leak(Millis(1000)),
     )
     .await
     .unwrap()

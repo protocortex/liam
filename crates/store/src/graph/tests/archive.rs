@@ -79,7 +79,7 @@ fn is_unreachable(error: &Error) -> bool {
 }
 
 async fn open(lost: &Lost) -> (DefaultGraph, SharedLog) {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let log = lost.env.sealing_log(&lost.registry);
     lost.env
         .open_over::<DefaultBackend>(log, "archive.db", clock)

@@ -113,10 +113,10 @@ async fn the_release_comes_before_the_run_reports_its_samples() {
     let (store, _clock) = harness.store_at(Millis(1000)).await;
     let server = harness.server(store);
     let events = Events::default();
-    let clock = Arc::new(FixedClock::new(Millis(1_000)));
+    let clock = FixedClock::leak(Millis(1_000));
     let sink = Arc::new(RecordingSink {
         events: events.clone(),
-        inner: Arc::new(MemorySink::new(clock.clone())),
+        inner: Arc::new(MemorySink::new(clock)),
     });
     let metrics = Arc::new(Metrics::new(sink, clock, MIN_PAIRS));
     let job = harness.job_relieving(

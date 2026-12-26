@@ -62,8 +62,8 @@ async fn ingest_episode_normalizes_scope_before_finding_live_competitor() {
     // node names the same scope with trailing whitespace, mirroring
     // `upsert_by_normalizes_scope_before_finding_live_competitor` but
     // through `ingest_episode`'s own `open_by_subject_query` path.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g
@@ -120,8 +120,8 @@ async fn ingest_episode_normalizes_scope_before_finding_live_competitor() {
 #[tokio::test]
 async fn ingest_episode_keeps_facts_live_across_producers() {
     // Arrange: a live fact from producer "agent-a" in one episode call
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let first = g
@@ -180,8 +180,8 @@ async fn ingest_episode_keeps_facts_live_across_producers() {
 #[tokio::test]
 async fn ingest_episode_collapses_entity_pages_across_producers_to_one_live() {
     // Arrange: a live "Alice" entity page from producer "agent-a"'s episode
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     g.ingest_episode(
@@ -255,8 +255,8 @@ async fn ingest_episode_collapses_entity_pages_across_producers_to_one_live() {
 async fn ingest_episode_picks_collision_key_per_node_not_per_call() {
     // Arrange: producer "agent-a" already has a live "price" fact and a
     // live "Alice" entity page in scope "s"
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     g.ingest_episode(
@@ -342,8 +342,8 @@ async fn ingest_episode_picks_collision_key_per_node_not_per_call() {
 #[tokio::test]
 async fn ingest_episode_entity_write_does_not_supersede_a_coincidentally_same_subject_fact() {
     // Arrange: producer "agent-a" writes an entity page for "Alice" in scope "s"
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     g.ingest_episode(
@@ -503,7 +503,7 @@ async fn a_vector_upsert_failure_does_not_fail_the_call_or_orphan_later_vectors(
     // Arrange: 3 new embedded facts; the double fails the FIRST
     // `vector_upsert` call (node 1's) and lets the rest through, dims = 8
     // per `graph_at`'s `GraphConfig::new(8)`.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let g: Graph<FailingVectorBackend> =
         Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
             .await

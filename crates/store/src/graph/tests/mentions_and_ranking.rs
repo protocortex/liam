@@ -36,8 +36,8 @@ async fn live_entity_subjects_lists_only_nodes_that_mention_something_sorted_and
 #[tokio::test]
 async fn mentions_returns_all_live_mentions_most_recent_first() {
     // Arrange: three mentions-linked facts, each written at a later tick.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -104,8 +104,8 @@ async fn mentions_excludes_edges_of_a_different_type() {
 #[tokio::test]
 async fn mentions_respects_limit_keeping_the_most_recent() {
     // Arrange: more live mentions than the limit, each at a later tick.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -133,8 +133,8 @@ async fn mentions_respects_limit_keeping_the_most_recent() {
 #[tokio::test]
 async fn mentions_excludes_an_edge_expired_before_as_of() {
     // Arrange: a mentions edge closed (superseded) before the as-of instant.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -350,8 +350,8 @@ fn score_and_rank_decay_is_one_when_half_life_is_none() {
 async fn mentions_matches_recency_order_despite_interleaved_insert_order() {
     // Arrange: facts inserted in ascending order, then mentioned in a
     // scrambled order, decoupling physical id order from recency order.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -388,8 +388,8 @@ async fn mentions_does_not_undercount_when_the_most_recent_edge_targets_a_supers
     // stays live forever (`supersede` never touches edges), so it would
     // previously have consumed the `LIMIT` slot ahead of a still-live
     // mention.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();

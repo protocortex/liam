@@ -63,8 +63,8 @@ impl LogWriter for FullDisk {
     }
 }
 
-fn clock_at(t: i64) -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(t)))
+fn clock_at(t: i64) -> &'static FixedClock {
+    FixedClock::leak(Millis(t))
 }
 
 // ---- events, built the way the write path logs them ----
@@ -349,9 +349,7 @@ async fn catch_up_replays_a_supersede_into_the_same_rows_as_the_live_write() {
     let env = Env::new();
     let clock = clock_at(1000);
     let (old, new, live_tables) = {
-        let (live, _live_log) = env
-            .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-            .await;
+        let (live, _live_log) = env.open::<DefaultBackend>("live.db", clock).await;
         let old = live
             .insert(fact_at("v1").with_subject("subject"))
             .await
@@ -383,9 +381,7 @@ async fn catch_up_does_not_insert_rows_the_store_already_holds() {
     // cursor put back as if the cursor write had been lost.
     let env = Env::new();
     let clock = clock_at(1000);
-    let (g, _log) = env
-        .open::<DefaultBackend>("graph.db", Arc::clone(&clock))
-        .await;
+    let (g, _log) = env.open::<DefaultBackend>("graph.db", clock).await;
     g.insert(fact_at("v1").with_subject("subject"))
         .await
         .unwrap();
@@ -1355,9 +1351,7 @@ async fn catch_up_does_not_quarantine_an_event_whose_supersedes_edge_a_later_tom
     let env = Env::new();
     let clock = clock_at(1000);
     let old = {
-        let (live, _log) = env
-            .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-            .await;
+        let (live, _log) = env.open::<DefaultBackend>("live.db", clock).await;
         let old = live
             .insert(fact_at("v1").with_subject("subject"))
             .await

@@ -57,7 +57,7 @@ async fn content<B: Backend>(g: &Graph<B>) -> Vec<String> {
 }
 
 async fn live_store(env: &Env) -> (DefaultGraph, SharedLog) {
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     env.open::<DefaultBackend>("live.db", clock).await
 }
 
@@ -93,12 +93,11 @@ const FACTS_PER_SCRIPT: u64 = 7;
 const CLIENT_SOURCE: &str = "client:mcp";
 const RUN_SOURCE: &str = "consolidation:7";
 
-async fn memory_store(start: Millis) -> (DefaultGraph, Arc<FixedClock>) {
-    let clock = Arc::new(FixedClock::new(start));
-    let g =
-        DefaultGraph::open_with_clock(":memory:", GraphConfig::new(EMBEDDING_DIMS), clock.clone())
-            .await
-            .unwrap();
+async fn memory_store(start: Millis) -> (DefaultGraph, &'static FixedClock) {
+    let clock = FixedClock::leak(start);
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(EMBEDDING_DIMS), clock)
+        .await
+        .unwrap();
     (g, clock)
 }
 
@@ -407,11 +406,9 @@ async fn a_rolled_back_batch_over_two_keys_leaves_the_other_key_alone_after_a_la
     // Arrange: the client states Sydney and Acme, run 7 replaces both in one batch, the
     // client then replaces Melbourne, and run 7 is rolled back.
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     {
-        let (g, _log) = env
-            .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-            .await;
+        let (g, _log) = env.open::<DefaultBackend>("live.db", clock).await;
         let caps = ArbitrationCaps::default();
         let client_facts = [
             fact("Sydney", LOW_TRUST, "e1", 100),
@@ -546,7 +543,7 @@ async fn one_refused_fact_leaves_none_of_the_batch_and_names_its_position() {
 async fn a_fault_between_two_writes_of_the_batch_leaves_nothing_visible_and_is_voided() {
     // Arrange: the second statement of the batch's projection fails.
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let (g, log) = env.open::<FailingBackend>("live.db", clock).await;
     g.backend.set_fail_on_execute(1);
 
@@ -573,13 +570,9 @@ async fn a_fault_between_two_writes_of_the_batch_leaves_nothing_visible_and_is_v
 #[tokio::test]
 async fn a_batch_over_the_limit_is_refused_before_anything_is_written() {
     // Arrange
-    let g = DefaultGraph::open_with_clock(
-        ":memory:",
-        GraphConfig::new(8),
-        Arc::new(FixedClock::new(START)),
-    )
-    .await
-    .unwrap();
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), FixedClock::leak(START))
+        .await
+        .unwrap();
     let facts: Vec<NewFact> = (0..=MAX_FACTS_PER_BATCH)
         .map(|n| fact_for("knows", &format!("Person{n}"), LOW_TRUST, "e1", 100))
         .collect();

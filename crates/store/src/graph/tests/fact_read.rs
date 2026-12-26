@@ -25,21 +25,18 @@ const NO_LIMIT: usize = usize::MAX;
 
 struct Store {
     graph: DefaultGraph,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     _dir: TempDir,
 }
 
 async fn store() -> Store {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("facts.db");
-    let clock = Arc::new(FixedClock::new(Millis(T1)));
-    let graph = DefaultGraph::open_with_clock(
-        path.to_str().unwrap(),
-        GraphConfig::new(DIMS),
-        clock.clone(),
-    )
-    .await
-    .unwrap();
+    let clock = FixedClock::leak(Millis(T1));
+    let graph =
+        DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(DIMS), clock)
+            .await
+            .unwrap();
     Store {
         graph,
         clock,

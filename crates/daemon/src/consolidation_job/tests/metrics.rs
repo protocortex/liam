@@ -10,8 +10,8 @@ use liam_store::FixedClock;
 const MIN_PAIRS: usize = 2;
 
 fn measured() -> (Arc<Metrics>, Arc<MemorySink>) {
-    let clock = Arc::new(FixedClock::new(Millis(1_000)));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(Millis(1_000));
+    let sink = Arc::new(MemorySink::new(clock));
     (Arc::new(Metrics::new(sink.clone(), clock, MIN_PAIRS)), sink)
 }
 

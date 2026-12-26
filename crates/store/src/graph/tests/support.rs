@@ -550,7 +550,7 @@ impl Env {
     pub(super) async fn open<B: Backend>(
         &self,
         db: &str,
-        clock: Arc<FixedClock>,
+        clock: &'static FixedClock,
     ) -> (Graph<B>, SharedLog) {
         self.open_over(self.log(ONE_SEGMENT), db, clock).await
     }
@@ -559,7 +559,7 @@ impl Env {
         &self,
         log: SharedLog,
         db: &str,
-        clock: Arc<FixedClock>,
+        clock: &'static FixedClock,
     ) -> (Graph<B>, SharedLog) {
         let graph = Graph::<B>::open_with_clock(&self.db(db), GraphConfig::new(8), clock)
             .await

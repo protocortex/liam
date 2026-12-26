@@ -26,13 +26,9 @@ pub(super) fn node(label: &str, pattern: u8) -> NewNode {
 }
 
 pub(super) async fn open_at(t: Millis) -> DefaultGraph {
-    DefaultGraph::open_with_clock(
-        ":memory:",
-        GraphConfig::new(DIMS),
-        Arc::new(FixedClock::new(t)),
-    )
-    .await
-    .unwrap()
+    DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), FixedClock::leak(t))
+        .await
+        .unwrap()
 }
 
 pub(super) async fn quant_ids<B: Backend>(g: &Graph<B>) -> Vec<String> {
@@ -224,7 +220,7 @@ async fn a_failure_at_any_statement_of_an_embedded_write_leaves_nothing_behind()
         let g = Graph::<FailingBackend>::open_with_clock(
             ":memory:",
             GraphConfig::new(DIMS),
-            Arc::new(FixedClock::new(Millis(1000))),
+            FixedClock::leak(Millis(1000)),
         )
         .await
         .unwrap();
@@ -259,7 +255,7 @@ async fn a_committed_node_keeps_its_signature_when_the_vector_write_fails() {
     let g = Graph::<FailingVectorBackend>::open_with_clock(
         ":memory:",
         GraphConfig::new(DIMS),
-        Arc::new(FixedClock::new(Millis(1000))),
+        FixedClock::leak(Millis(1000)),
     )
     .await
     .unwrap();
@@ -380,7 +376,7 @@ async fn the_index_equals_the_table_after_the_store_is_reopened() {
         DefaultGraph::open_with_clock(
             &path,
             GraphConfig::new(DIMS),
-            Arc::new(FixedClock::new(Millis(1000))),
+            FixedClock::leak(Millis(1000)),
         )
     };
     let g = open().await.unwrap();
@@ -416,8 +412,8 @@ async fn a_reload_repairs_an_index_that_drifted_from_the_table() {
 #[tokio::test]
 async fn gc_removes_the_signature_row_and_the_index_entry_of_a_deleted_node() {
     // Arrange
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let doomed = g
@@ -587,8 +583,8 @@ async fn a_new_version_keeps_the_key_of_the_node_it_replaced() {
 #[tokio::test]
 async fn deleting_the_root_of_a_chain_does_not_change_the_key_of_the_survivors() {
     // Arrange
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let root = g
@@ -617,10 +613,8 @@ async fn deleting_the_root_of_a_chain_does_not_change_the_key_of_the_survivors()
 async fn a_rebuild_reproduces_lineage_and_signatures_from_the_log_and_the_embedder() {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let (graph, log) = env
-        .open::<DefaultBackend>("live.db", Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(Millis(1000));
+    let (graph, log) = env.open::<DefaultBackend>("live.db", clock).await;
     let graph = graph.with_embedder(StubEmbedder::new(DIMS));
     let root = graph
         .insert(NewNode::now("fact", "root", "first"))

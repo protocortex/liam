@@ -10,7 +10,7 @@ const DIMS: usize = 8;
 const MENTIONS: &str = relation::MENTIONS;
 
 async fn open() -> DefaultGraph {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap()

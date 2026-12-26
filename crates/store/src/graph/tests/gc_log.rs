@@ -28,15 +28,15 @@ struct Store<B: Backend> {
 
 const DIMS: usize = 8;
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn open_store<B: Backend>(env: &Env, db: &str) -> Store<B> {
     open_store_at(env, db, clock()).await
 }
 
-async fn open_store_at<B: Backend>(env: &Env, db: &str, clock: Arc<FixedClock>) -> Store<B> {
+async fn open_store_at<B: Backend>(env: &Env, db: &str, clock: &'static FixedClock) -> Store<B> {
     let (log, control) = controlled_log(env);
     let (graph, log) = env.open_over::<B>(log, db, clock).await;
     Store {
@@ -943,11 +943,10 @@ async fn gc_log_ages_out_by_kind() {
     // Arrange
     let env = Env::new();
     let clock = clock();
-    let Store { graph, .. } =
-        open_store_at::<DefaultBackend>(&env, "live.db", Arc::clone(&clock)).await;
+    let Store { graph, .. } = open_store_at::<DefaultBackend>(&env, "live.db", clock).await;
 
     // Act
-    let swept = gc_ages_out_by_kind(&graph, &clock).await;
+    let swept = gc_ages_out_by_kind(&graph, clock).await;
 
     // Assert
     assert_tombstoned(&env, &swept).await;
@@ -958,11 +957,10 @@ async fn gc_log_sweeps_a_node_that_still_has_an_edge_pointing_at_it() {
     // Arrange
     let env = Env::new();
     let clock = clock();
-    let Store { graph, .. } =
-        open_store_at::<DefaultBackend>(&env, "live.db", Arc::clone(&clock)).await;
+    let Store { graph, .. } = open_store_at::<DefaultBackend>(&env, "live.db", clock).await;
 
     // Act
-    let swept = gc_sweeps_a_node_that_still_has_an_edge_pointing_at_it(&graph, &clock).await;
+    let swept = gc_sweeps_a_node_that_still_has_an_edge_pointing_at_it(&graph, clock).await;
 
     // Assert
     assert_tombstoned(&env, &swept).await;
@@ -973,11 +971,10 @@ async fn gc_log_sweeps_a_node_that_still_has_a_community_assignment() {
     // Arrange
     let env = Env::new();
     let clock = clock();
-    let Store { graph, .. } =
-        open_store_at::<DefaultBackend>(&env, "live.db", Arc::clone(&clock)).await;
+    let Store { graph, .. } = open_store_at::<DefaultBackend>(&env, "live.db", clock).await;
 
     // Act
-    let swept = gc_sweeps_a_node_that_still_has_a_community_assignment(&graph, &clock).await;
+    let swept = gc_sweeps_a_node_that_still_has_a_community_assignment(&graph, clock).await;
 
     // Assert
     assert_tombstoned(&env, &swept).await;
@@ -988,11 +985,10 @@ async fn gc_log_leaves_an_edge_whose_endpoints_both_survive() {
     // Arrange
     let env = Env::new();
     let clock = clock();
-    let Store { graph, .. } =
-        open_store_at::<DefaultBackend>(&env, "live.db", Arc::clone(&clock)).await;
+    let Store { graph, .. } = open_store_at::<DefaultBackend>(&env, "live.db", clock).await;
 
     // Act
-    let swept = gc_leaves_an_edge_whose_endpoints_both_survive(&graph, &clock).await;
+    let swept = gc_leaves_an_edge_whose_endpoints_both_survive(&graph, clock).await;
 
     // Assert: nothing was tombstoned
     assert_tombstoned(&env, &swept).await;

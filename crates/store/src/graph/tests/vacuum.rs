@@ -98,11 +98,10 @@ async fn a_sweep_shrinks_the_database_file() {
     // Arrange
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("sweep.db");
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g =
-        DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(8), clock.clone())
-            .await
-            .unwrap();
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(8), clock)
+        .await
+        .unwrap();
     fill(&g).await;
     g.truncate_wal().await.unwrap();
     let before = size(&path);

@@ -328,8 +328,8 @@ async fn recall_surfaces_full_same_as_chain_not_just_one_hop() {
 async fn query_core_same_as_wiring_respects_as_of() {
     // Arrange: A and B exist from the start; the same_as edge between
     // them lands at a LATER instant than the as_of the query asks for.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let a = g
@@ -384,11 +384,10 @@ const FETCH_CANDIDATES_SELECT: &str =
 async fn fetch_candidates_no_same_as_edges_incurs_no_extra_round_trip() {
     let _guard = TEST_LOCK.lock().await;
     // Arrange: an entity with no same_as edge anywhere in the store.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g: Graph<Interposing> =
-        Graph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
-            .await
-            .unwrap();
+    let clock = FixedClock::leak(Millis(1000));
+    let g: Graph<Interposing> = Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
+        .await
+        .unwrap();
     g.insert(NewNode::now("decision", "Solo", "yonderlisp solo notes"))
         .await
         .unwrap();
@@ -414,11 +413,10 @@ async fn fetch_candidates_same_as_bridge_incurs_exactly_one_extra_round_trip() {
     let _guard = TEST_LOCK.lock().await;
     // Arrange: A same_as B, in different scopes, so the scope-exemption
     // path is expected to fire its one extra fetch_candidates call.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g: Graph<Interposing> =
-        Graph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
-            .await
-            .unwrap();
+    let clock = FixedClock::leak(Millis(1000));
+    let g: Graph<Interposing> = Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
+        .await
+        .unwrap();
     let a = g
         .insert(
             NewNode::now("decision", "Bridgehead", "vandorix bridge notes").with_scope("meeting"),
@@ -457,11 +455,10 @@ async fn fetch_candidates_multi_seed_same_as_bridge_still_incurs_exactly_one_ext
     // same_as-linked to a different out-of-scope node. Locks in that the
     // multi-source same_as_closure traversal shares one bridging call
     // across both seeds rather than reverting to a per-seed loop.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g: Graph<Interposing> =
-        Graph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
-            .await
-            .unwrap();
+    let clock = FixedClock::leak(Millis(1000));
+    let g: Graph<Interposing> = Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
+        .await
+        .unwrap();
     let a1 = g
         .insert(
             NewNode::now("decision", "BridgeheadOne", "vandorix bridge one notes")
@@ -633,8 +630,8 @@ fn same_as_closure_terminates_on_three_node_cycle() {
 #[tokio::test]
 async fn same_as_closure_respects_as_of() {
     // Arrange: the same_as edge is created at t=2000.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let seed = g.insert(NewNode::entity("person", "Ada")).await.unwrap();

@@ -219,7 +219,7 @@ async fn two_edges_with_the_same_triple_in_one_call_the_second_is_refused_not_du
 async fn a_mid_transaction_db_failure_leaves_zero_rows() {
     // Arrange: fail the SECOND node's insert, after the first has already
     // run for real inside the transaction.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let g: Graph<FailingBackend> = Graph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();

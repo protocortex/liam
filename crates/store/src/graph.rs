@@ -40,7 +40,7 @@ pub use self::tiers::{
 };
 use self::tiers::{ColdArm, ColdQuery};
 use crate::backend::Backend;
-use crate::clock::{Clock, SystemClock};
+use crate::clock::{Clock, SYSTEM_CLOCK};
 use crate::error::{Error, Result};
 use crate::ids::{EdgeId, Millis, NodeId, FOREVER};
 use crate::schema::schema;
@@ -721,7 +721,7 @@ fn score_and_rank(
 
 pub struct Graph<B: Backend> {
     backend: B,
-    clock: Arc<dyn Clock>,
+    clock: &'static dyn Clock,
     dims: usize,
     rrf_k: f64,
     expansion_weight: f64,
@@ -750,13 +750,13 @@ async fn run_blocking<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'stati
 
 impl<B: Backend> Graph<B> {
     pub async fn open(path: &str, config: GraphConfig) -> Result<Self> {
-        Self::open_with_clock(path, config, Arc::new(SystemClock)).await
+        Self::open_with_clock(path, config, &SYSTEM_CLOCK).await
     }
 
     pub async fn open_with_clock(
         path: &str,
         config: GraphConfig,
-        clock: Arc<dyn Clock>,
+        clock: &'static dyn Clock,
     ) -> Result<Self> {
         // A crash during a restore leaves the database without its WAL; put
         // it back before the file is opened.

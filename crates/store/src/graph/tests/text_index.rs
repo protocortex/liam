@@ -143,9 +143,9 @@ async fn a_store_that_indexed_pages_has_them_removed_once_and_gets_the_new_trigg
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("index.db");
     let path = path.to_str().unwrap();
-    let clock = Arc::new(FixedClock::new(FIRST_TICK));
+    let clock = FixedClock::leak(FIRST_TICK);
     let (fact, old_page) = {
-        let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock.clone())
+        let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock)
             .await
             .unwrap();
         use_old_triggers(&g).await;
@@ -165,7 +165,7 @@ async fn a_store_that_indexed_pages_has_them_removed_once_and_gets_the_new_trigg
     };
 
     // Act
-    let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock.clone())
+    let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let after_first_open = indexed_for(&g, "zorbnax").await;
@@ -218,8 +218,8 @@ async fn a_strict_query_ranks_the_same_with_a_page_written_and_without_for_en_pt
     ];
     let mut stores = Vec::new();
     for with_pages in [false, true] {
-        let clock = Arc::new(FixedClock::new(FIRST_TICK));
-        let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock.clone())
+        let clock = FixedClock::leak(FIRST_TICK);
+        let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
             .await
             .unwrap();
         for text in memories {
@@ -292,8 +292,8 @@ fn spread_vector(n: usize) -> Vec<f32> {
 /// recorded facts with vectors, entities each rewritten into closed and open
 /// pages, and empty entity stubs. Summaries live in their own tables, outside
 /// `nodes` and the text index, so they are not seeded here.
-async fn seed_an_old_store(path: &str, clock: &Arc<FixedClock>) -> Vec<NodeId> {
-    let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock.clone())
+async fn seed_an_old_store(path: &str, clock: &'static FixedClock) -> Vec<NodeId> {
+    let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     use_old_triggers(&g).await;
@@ -327,11 +327,11 @@ async fn migrating_a_seeded_old_store_keeps_every_fact_findable_and_drops_every_
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("seeded.db");
     let path = path.to_str().unwrap();
-    let clock = Arc::new(FixedClock::new(FIRST_TICK));
-    let facts = seed_an_old_store(path, &clock).await;
+    let clock = FixedClock::leak(FIRST_TICK);
+    let facts = seed_an_old_store(path, clock).await;
 
     // Act
-    let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock.clone())
+    let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock)
         .await
         .unwrap();
     let after_first = trigger_text(&g).await;
@@ -373,9 +373,9 @@ async fn two_openers_that_both_pass_the_old_trigger_check_remove_the_page_entrie
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("raced.db");
     let path = path.to_str().unwrap();
-    let clock = Arc::new(FixedClock::new(FIRST_TICK));
+    let clock = FixedClock::leak(FIRST_TICK);
     {
-        let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock.clone())
+        let g = DefaultGraph::open_with_clock(path, GraphConfig::new(DIMS), clock)
             .await
             .unwrap();
         use_old_triggers(&g).await;

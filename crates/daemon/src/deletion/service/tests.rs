@@ -41,7 +41,7 @@ const APPROACHING_DAYS: i64 = 24;
 struct Env {
     dir: TempDir,
     subjects: Subjects,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     lock: StoreLock,
 }
 
@@ -61,7 +61,7 @@ impl Env {
         Self {
             dir,
             subjects,
-            clock: Arc::new(FixedClock::new(Millis(START))),
+            clock: FixedClock::leak(Millis(START)),
             lock,
         }
     }
@@ -80,7 +80,7 @@ impl Env {
             store: Arc::clone(&self.subjects.store),
             keys: Arc::clone(&self.subjects.keys),
             reader: self.reader(),
-            clock: Arc::clone(&self.clock) as Arc<dyn Clock>,
+            clock: self.clock,
         }
     }
 
@@ -846,7 +846,7 @@ async fn a_plain_row_of_the_subject_refuses_the_job_and_destroys_nothing() {
         store,
         keys,
         reader: event_log::log_reader(&log_dir_in(dir.path()), None).unwrap(),
-        clock: Arc::new(FixedClock::new(Millis(START))),
+        clock: FixedClock::leak(Millis(START)),
     };
     let mut config = config;
     config.encryption = encryption;

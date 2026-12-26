@@ -514,7 +514,7 @@ async fn a_burst_of_verdicts_moves_the_score_no_further_than_the_cap_allows() {
 // ---- a store from before the signatures ----
 
 /// The store as the daemon opens it: attached to the log and caught up.
-async fn file_store(database: &Path, clock: Arc<FixedClock>, log: SharedLog) -> DefaultGraph {
+async fn file_store(database: &Path, clock: &'static FixedClock, log: SharedLog) -> DefaultGraph {
     let store =
         DefaultGraph::open_with_clock(database.to_str().unwrap(), GraphConfig::new(DIMS), clock)
             .await
@@ -547,9 +547,9 @@ async fn a_store_from_before_the_signatures_gets_them_and_then_demotes_an_unused
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("upgraded.db");
     let log = shared_test_log(dir.path());
-    let clock = Arc::new(FixedClock::new(START));
+    let clock = FixedClock::leak(START);
     let (old_id, old) = {
-        let store = file_store(&database, clock.clone(), log.clone()).await;
+        let store = file_store(&database, clock, log.clone()).await;
         let old_id = store
             .insert(
                 NewNode::now("fact", "old", text_of("old"))
@@ -563,7 +563,7 @@ async fn a_store_from_before_the_signatures_gets_them_and_then_demotes_an_unused
         (old_id, lineage)
     };
     strip_signatures(&database).await;
-    let store = Arc::new(file_store(&database, clock.clone(), log.clone()).await);
+    let store = Arc::new(file_store(&database, clock, log.clone()).await);
     store
         .put_usage_logged(START.day_number(), &[])
         .await

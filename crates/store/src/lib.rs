@@ -22,7 +22,7 @@ pub mod value;
 
 pub use backend::Backend;
 pub use backends::{count_quarantined_since, DefaultBackend};
-pub use clock::{Clock, FixedClock, SystemClock};
+pub use clock::{Clock, FixedClock, SystemClock, SYSTEM_CLOCK};
 pub use error::{Error, MismatchSource, Result};
 pub use graph::{
     batch_key, child_hash, dequantize, hamming, quantize, recover_interrupted_restore,

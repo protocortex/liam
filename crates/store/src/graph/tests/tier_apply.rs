@@ -21,7 +21,7 @@ struct Rig {
 
 async fn rig() -> Rig {
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let (graph, _log) = env.open::<FailingBackend>("apply.db", clock).await;
     Rig { env, graph }
 }

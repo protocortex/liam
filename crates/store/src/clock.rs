@@ -14,6 +14,9 @@ pub trait Clock: Send + Sync {
 /// Production clock: reads the wall clock.
 pub struct SystemClock;
 
+/// The one production clock. It holds no state, so every holder borrows it.
+pub static SYSTEM_CLOCK: SystemClock = SystemClock;
+
 impl Clock for SystemClock {
     fn now(&self) -> Millis {
         Millis::now()
@@ -26,6 +29,11 @@ pub struct FixedClock(Mutex<Millis>);
 impl FixedClock {
     pub fn new(at: Millis) -> Self {
         Self(Mutex::new(at))
+    }
+    /// Leaks the clock so it can be borrowed for `'static`. A test opens a
+    /// few of these per process, so the leak is bounded.
+    pub fn leak(at: Millis) -> &'static Self {
+        Box::leak(Box::new(Self::new(at)))
     }
     pub fn set(&self, at: Millis) {
         *lock(&self.0) = at;

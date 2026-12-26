@@ -7,8 +7,8 @@ use super::*;
 const TICK: Duration = Duration::from_micros(250);
 
 fn metered(server: MemoryServer) -> (MemoryServer, Arc<crate::metrics::sink::MemorySink>) {
-    let clock = Arc::new(FixedClock::new(Millis(1_000)));
-    let sink = Arc::new(crate::metrics::sink::MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(Millis(1_000));
+    let sink = Arc::new(crate::metrics::sink::MemorySink::new(clock));
     let metrics = Arc::new(
         Metrics::new(sink.clone(), clock, 2).with_monotonic(Arc::new(
             crate::metrics::monotonic::TickingMonotonic::new(TICK),
