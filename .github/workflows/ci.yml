@@ -113,6 +113,12 @@ jobs:
           fi
           echo "changed files: $count, non-docs: $code_files"
 
+  scratch-timeout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: sleep 180
+
   lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
