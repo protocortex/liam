@@ -132,3 +132,4 @@ cp target/compat-regen/compat-v0.2.0.jsonl crates/daemon/src/mcp/fixtures/
 Review the diff, then commit the copied files. The copy step is manual on
 purpose. When `CI` is set, `LIAM_REGENERATE_FIXTURES=1` is refused, so a
 workflow cannot rewrite a fixture.
+
