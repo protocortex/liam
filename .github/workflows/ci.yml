@@ -99,6 +99,7 @@ jobs:
           MAX_LISTED_FILES: "300"
           DOCS_PATTERN: '\.md$|^docs/|^LICENSE$|^\.github/ISSUE_TEMPLATE/'
         run: |
+          exit 1
           if [ "$EVENT" = push ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
