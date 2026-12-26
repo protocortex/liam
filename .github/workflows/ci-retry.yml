@@ -12,8 +12,12 @@ permissions: {}
 
 jobs:
   rerun:
+    # GitHub ends a run as `cancelled`, not `failure`, when a job timed out or
+    # no runner picked it up and nothing else failed. The rerun action decides
+    # which of those are worth repeating.
     if: >-
-      github.event.workflow_run.conclusion == 'failure' &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+      github.event.workflow_run.conclusion == 'cancelled') &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
