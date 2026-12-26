@@ -28,8 +28,8 @@ const WRITER: &str = "consolidation:test";
 const MOST_STATEMENTS: usize = 200;
 const LOOPS: usize = 5;
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn failing() -> Graph<FailingBackend> {

@@ -32,7 +32,7 @@ fn db_path(dir: &TempDir) -> String {
 }
 
 async fn plain(path: &str) -> DefaultGraph {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     DefaultGraph::open_with_clock(path, GraphConfig::new(8), clock)
         .await
         .unwrap()

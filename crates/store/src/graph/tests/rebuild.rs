@@ -30,7 +30,7 @@ const DIMS: usize = 8;
 struct Opened {
     graph: DefaultGraph,
     log: SharedLog,
-    clock: Arc<FixedClock>,
+    clock: &'static FixedClock,
     embedder: Option<Arc<StubEmbedder>>,
 }
 
@@ -43,8 +43,8 @@ async fn open_without_embedder(env: &Env, db: &str) -> Opened {
 }
 
 async fn open_with(env: &Env, db: &str, embedder: Option<Arc<StubEmbedder>>) -> Opened {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let (mut graph, log) = env.open::<DefaultBackend>(db, Arc::clone(&clock)).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let (mut graph, log) = env.open::<DefaultBackend>(db, clock).await;
     if let Some(embedder) = &embedder {
         graph = graph.with_embedder(embedder.clone());
     }
@@ -1157,7 +1157,7 @@ async fn rebuild_reads_a_log_whose_every_record_has_a_segment_of_its_own() {
             edge_write("edge-ab", "node-a", "node-b"),
         ],
     );
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let log = env.log(SEGMENT_PER_EVENT);
     let (graph, log) = env
         .open_over::<DefaultBackend>(log, "fresh.db", clock)
@@ -1354,10 +1354,8 @@ fn log_stopping_after(env: &Env, events: usize) -> SharedLog {
 }
 
 async fn open_over_log(env: &Env, db: &str, log: SharedLog) -> Opened {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let (graph, log) = env
-        .open_over::<DefaultBackend>(log, db, Arc::clone(&clock))
-        .await;
+    let clock = FixedClock::leak(Millis(1000));
+    let (graph, log) = env.open_over::<DefaultBackend>(log, db, clock).await;
     Opened {
         graph,
         log,
@@ -1643,7 +1641,7 @@ async fn keep_refuses_a_width_that_differs_from_the_stored_vectors_and_changes_n
     insert_embedded(&wide.graph, &["alpha", "beta"]).await;
     let before = full_state(&wide.graph).await;
     drop(wide);
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let log = env.log(ONE_SEGMENT);
     let narrow = Graph::<DefaultBackend>::open_with_clock(
         &env.db("live.db"),
@@ -1677,7 +1675,7 @@ async fn narrow_over_stash(env: &Env) -> (DefaultGraph, SharedLog) {
     let narrow = Graph::<DefaultBackend>::open_with_clock(
         &env.db("live.db"),
         GraphConfig::new(NARROWER_DIMS),
-        Arc::new(FixedClock::new(Millis(1000))),
+        FixedClock::leak(Millis(1000)),
     )
     .await
     .unwrap()

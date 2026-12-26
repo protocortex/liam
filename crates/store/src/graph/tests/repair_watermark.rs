@@ -91,8 +91,8 @@ fn next_watermark_excludes_a_tied_timestamp_regardless_of_processing_order() {
 #[tokio::test]
 async fn repair_inserts_a_mentions_edge_to_the_node_that_superseded_the_original() {
     // Arrange: an entity mentions a fact, which is then superseded once.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -134,8 +134,8 @@ async fn repair_follows_a_two_hop_supersession_chain_to_the_terminal_node() {
     // Arrange: fact A is superseded by B, and B is superseded by C, both
     // landing inside one repair window, so the entity's mention must jump
     // straight to C rather than stopping at the intermediate B.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -200,8 +200,8 @@ async fn repair_follows_a_two_hop_supersession_chain_to_the_terminal_node() {
 #[tokio::test]
 async fn repair_excludes_an_already_processed_supersession_on_a_second_run() {
     // Arrange: repair once, so the watermark moves past this supersession.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -246,8 +246,8 @@ async fn repair_lets_relates_own_duplicate_guard_absorb_a_second_attempt_within_
     // Arrange: two live mentions edges from the same entity to the same
     // original node, inserted as rows since `link` and `relate` both refuse
     // a duplicate. Both fall inside one repair pass.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -288,8 +288,8 @@ async fn repair_ignores_a_supersession_edge_older_than_the_watermark() {
     // Arrange: a supersession, with the watermark manually advanced past
     // it (standing in for an earlier repair pass), then a fresh mention
     // added to the now-dead original node afterward.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -341,8 +341,8 @@ async fn repair_picks_up_a_pre_restart_supersession_after_reopening_the_graph() 
     let path_str = path.to_str().expect("temp path is valid utf-8");
 
     let (entity, fact2) = {
-        let clock = Arc::new(FixedClock::new(Millis(1000)));
-        let g = DefaultGraph::open_with_clock(path_str, GraphConfig::new(8), clock.clone())
+        let clock = FixedClock::leak(Millis(1000));
+        let g = DefaultGraph::open_with_clock(path_str, GraphConfig::new(8), clock)
             .await
             .unwrap();
         let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -357,7 +357,7 @@ async fn repair_picks_up_a_pre_restart_supersession_after_reopening_the_graph() 
     }; // g drops here, releasing the file before reopening.
 
     // Act
-    let clock = Arc::new(FixedClock::new(Millis(3000)));
+    let clock = FixedClock::leak(Millis(3000));
     let g = DefaultGraph::open_with_clock(path_str, GraphConfig::new(8), clock)
         .await
         .expect("reopen graph over the same backing file");
@@ -416,8 +416,8 @@ async fn repair_does_nothing_for_a_mention_of_a_fact_that_was_never_superseded()
 async fn repair_moves_a_superseded_entitys_own_mention_to_the_terminal_entity() {
     // Arrange: a live `mentions` edge left on a superseded entity, as a store
     // written before a supersede moved mentions holds it.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let entity = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -468,8 +468,8 @@ async fn repair_moves_a_mention_of_a_middle_node_to_the_terminal_node() {
     // Arrange: A is superseded by B and B by C. One entity mentions A and
     // another mentions B, so the second mention is resolved through the memo
     // the first one filled.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let first = g.insert(NewNode::entity("person", "Ada")).await.unwrap();

@@ -13,8 +13,8 @@ const RUN: &str = "7";
 const RUN_SOURCE: &str = "consolidation:7";
 const LONGER_RUN_SOURCE: &str = "consolidation:70";
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn contents(g: &DefaultGraph) -> Vec<String> {

@@ -33,7 +33,7 @@ pub struct TierHooks {
     /// embedder shares the model host with them.
     pub permits: Arc<Semaphore>,
     pub free_ram: Arc<dyn FreeRam + Send + Sync>,
-    pub clock: Arc<dyn Clock>,
+    pub clock: &'static dyn Clock,
     pub metrics: Option<Arc<Metrics>>,
 }
 

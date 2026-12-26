@@ -399,8 +399,8 @@ fn render_session(exchanges: &[Exchange]) -> String {
 /// fact (no tool writes to the facts table), feedback on, the `ops` producer
 /// as the admin, and a metrics sink with fixed readings.
 async fn session_server() -> MemoryServer {
-    let clock = Arc::new(FixedClock::new(AT));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(AT);
+    let sink = Arc::new(MemorySink::new(clock));
     let readings = [
         (MetricId::ProbeRecallAt10, 0.5),
         (MetricId::RecallLatencyP50Ms, 12.5),
@@ -418,7 +418,7 @@ async fn session_server() -> MemoryServer {
             at: AT,
         });
     }
-    let metrics = Arc::new(Metrics::new(sink, clock.clone(), 2));
+    let metrics = Arc::new(Metrics::new(sink, clock, 2));
     let server = server_with_clock(clock).await;
     let fact = NewFact {
         subject: "alice".into(),

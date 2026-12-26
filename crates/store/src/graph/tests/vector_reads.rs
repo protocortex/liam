@@ -16,7 +16,7 @@ fn vector(seed: f32) -> Vec<f32> {
 /// A store in a file of its own, as the daemon opens one.
 async fn open(dir: &TempDir) -> DefaultGraph {
     let path = dir.path().join("vectors.db");
-    let clock = Arc::new(FixedClock::new(AS_OF));
+    let clock = FixedClock::leak(AS_OF);
     DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(DIMS), clock)
         .await
         .unwrap()
@@ -160,14 +160,10 @@ async fn a_node_removed_by_gc_with_reclaim_has_no_vector() {
     // Arrange
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("gc.db");
-    let clock = Arc::new(FixedClock::new(AS_OF));
-    let g = DefaultGraph::open_with_clock(
-        path.to_str().unwrap(),
-        GraphConfig::new(DIMS),
-        clock.clone(),
-    )
-    .await
-    .unwrap();
+    let clock = FixedClock::leak(AS_OF);
+    let g = DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(DIMS), clock)
+        .await
+        .unwrap();
     let id = g
         .insert(embedded(Derivation::Recorded, "old", vector(0.2)))
         .await

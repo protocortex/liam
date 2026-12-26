@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Counting through the slot a rollback can empty.
 
-use std::sync::Arc;
-
 use liam_store::{FixedClock, NewNode};
 
 use super::super::test_support::logged_store;
@@ -16,7 +14,7 @@ const UNAVAILABLE: &str = "backend: the store is unavailable: a rollback could n
 async fn the_slot_hands_each_call_to_the_store_it_holds() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = logged_store(dir.path(), Arc::new(FixedClock::new(START)), DIMS).await;
+    let store = logged_store(dir.path(), FixedClock::leak(START), DIMS).await;
     let node = store
         .insert(NewNode::now("fact", "label", "content").with_subject("alice"))
         .await
@@ -41,7 +39,7 @@ async fn the_slot_hands_each_call_to_the_store_it_holds() {
 async fn with_the_slot_empty_every_call_says_the_store_is_unavailable() {
     // Arrange
     let dir = tempfile::tempdir().unwrap();
-    let store = logged_store(dir.path(), Arc::new(FixedClock::new(START)), DIMS).await;
+    let store = logged_store(dir.path(), FixedClock::leak(START), DIMS).await;
     let slot = SharedStore::new(store);
     drop(slot.exclusive().await.take());
     let node = NodeId::from_raw("any-node");

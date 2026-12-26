@@ -161,7 +161,7 @@ pub struct DeleteDeps {
     pub database_path: PathBuf,
     /// The daemon's log file, `None` when it logs to stderr.
     pub daemon_log: Option<PathBuf>,
-    pub clock: Arc<dyn Clock>,
+    pub clock: &'static dyn Clock,
     pub deadline_days: u32,
 }
 
@@ -173,7 +173,7 @@ pub struct StoreParts {
     pub keys: Arc<KeyRegistry>,
     /// A reader that opens sealed records.
     pub reader: Arc<dyn LogReader>,
-    pub clock: Arc<dyn Clock>,
+    pub clock: &'static dyn Clock,
 }
 
 pub struct DeleteService {

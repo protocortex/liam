@@ -444,7 +444,6 @@ mod tests {
         EmbedError, FixedClock, GraphConfig, NewNode, RebuildMode, SharedLog, FOREVER,
     };
     use std::path::Path;
-    use std::sync::Arc;
 
     const DIMS: usize = 2;
     const START: Millis = Millis(1000);
@@ -509,12 +508,12 @@ mod tests {
         event_log::shared_log(writer, &log_dir, BloomConfig::default(), None, None).unwrap()
     }
 
-    async fn open(dir: &tempfile::TempDir) -> (DefaultGraph, Arc<FixedClock>) {
-        let clock = Arc::new(FixedClock::new(START));
+    async fn open(dir: &tempfile::TempDir) -> (DefaultGraph, &'static FixedClock) {
+        let clock = FixedClock::leak(START);
         let store = DefaultGraph::open_with_clock(
             dir.path().join("dedup.db").to_str().unwrap(),
             GraphConfig::new(DIMS),
-            clock.clone(),
+            clock,
         )
         .await
         .unwrap()

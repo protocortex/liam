@@ -69,16 +69,16 @@ mod vacuum;
 mod vector_reads;
 
 /// A graph whose clock starts at 1000, with a handle to move it.
-async fn gc_graph() -> (DefaultGraph, Arc<FixedClock>) {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+async fn gc_graph() -> (DefaultGraph, &'static FixedClock) {
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     (g, clock)
 }
 
 async fn graph_at(t: Millis) -> DefaultGraph {
-    let clock = Arc::new(FixedClock::new(t));
+    let clock = FixedClock::leak(t);
     DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap()
@@ -141,7 +141,7 @@ where
 async fn file_graph_at(t: Millis) -> (TempDir, DefaultGraph) {
     let dir = TempDir::new().expect("create temp dir");
     let path = dir.path().join("graph.db");
-    let clock = Arc::new(FixedClock::new(t));
+    let clock = FixedClock::leak(t);
     let g = DefaultGraph::open_with_clock(
         path.to_str().expect("temp path is valid utf-8"),
         GraphConfig::new(8),
@@ -153,9 +153,9 @@ async fn file_graph_at(t: Millis) -> (TempDir, DefaultGraph) {
 }
 
 /// Two nodes joined by one edge, on a clock the test controls.
-async fn seeded_pair(t0: Millis) -> (DefaultGraph, Arc<FixedClock>, NodeId, NodeId) {
-    let clock = Arc::new(FixedClock::new(t0));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+async fn seeded_pair(t0: Millis) -> (DefaultGraph, &'static FixedClock, NodeId, NodeId) {
+    let clock = FixedClock::leak(t0);
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let a = g.insert(NewNode::now("fact", "a", "x")).await.unwrap();

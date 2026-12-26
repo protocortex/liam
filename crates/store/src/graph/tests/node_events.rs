@@ -13,8 +13,8 @@ use crate::DefaultBackend;
 const DIMS: usize = 8;
 const MENTIONS: &str = relation::MENTIONS;
 
-fn clock() -> Arc<FixedClock> {
-    Arc::new(FixedClock::new(Millis(1000)))
+fn clock() -> &'static FixedClock {
+    FixedClock::leak(Millis(1000))
 }
 
 async fn origins<B: Backend>(g: &Graph<B>, id: &NodeId) -> Vec<EventRef> {
@@ -190,7 +190,7 @@ async fn sweeping_a_node_removes_the_events_listed_for_it() {
     // Arrange
     let env = Env::new();
     let now = clock();
-    let (g, _log) = env.open::<DefaultBackend>("gc.db", Arc::clone(&now)).await;
+    let (g, _log) = env.open::<DefaultBackend>("gc.db", now).await;
     let doomed = g.insert(fact("old")).await.unwrap();
     g.upsert_by(NewNode::entity("person", "Ada").with_basis(origins(&g, &doomed).await))
         .await

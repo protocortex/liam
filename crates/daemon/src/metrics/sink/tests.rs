@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::{Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use liam_store::FixedClock;
 
@@ -12,8 +12,8 @@ const NOW: Millis = Millis(1_000);
 const THREADS: usize = 8;
 const RECORDS_PER_THREAD: usize = 200;
 
-fn clock() -> Arc<dyn Clock> {
-    Arc::new(FixedClock::new(NOW))
+fn clock() -> &'static dyn Clock {
+    FixedClock::leak(NOW)
 }
 
 fn sample(metric: MetricId, value: f64) -> Sample {

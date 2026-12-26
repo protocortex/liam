@@ -21,7 +21,7 @@ async fn open(env: &Env) -> DefaultGraph {
         .open_over::<DefaultBackend>(
             env.sealing_log(&registry),
             "live.db",
-            Arc::new(FixedClock::new(Millis(1000))),
+            FixedClock::leak(Millis(1000)),
         )
         .await;
     graph.with_embedder(StubEmbedder::new(DIMS))
@@ -120,7 +120,7 @@ async fn a_store_without_a_log_records_nothing() {
     let graph = DefaultGraph::open_with_clock(
         ":memory:",
         GraphConfig::new(DIMS),
-        Arc::new(FixedClock::new(Millis(1000))),
+        FixedClock::leak(Millis(1000)),
     )
     .await
     .unwrap();

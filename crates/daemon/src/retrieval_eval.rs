@@ -637,13 +637,12 @@ pub async fn open_golden_store(embedder: &dyn Embedder) -> anyhow::Result<Defaul
     use liam_store::{FixedClock, GraphConfig};
 
     let base = Millis::now();
-    let clock = Arc::new(FixedClock::new(base));
+    let clock = FixedClock::leak(base);
     let store =
-        DefaultGraph::open_with_clock(":memory:", GraphConfig::new(embedder.dims()), clock.clone())
-            .await?;
+        DefaultGraph::open_with_clock(":memory:", GraphConfig::new(embedder.dims()), clock).await?;
     let ids = seed_corpus(
         &store,
-        &clock,
+        clock,
         base,
         Some(embedder),
         &mut EmbedTimings::default(),
@@ -703,12 +702,12 @@ pub(crate) async fn run_text_only_scoring(store_path: &str, dims: usize) -> Text
     // A fixed clock, not the system one: each fact's transaction time must
     // match its backdated `valid_from`, or an `AsOf` query in the past finds
     // nothing live.
-    let clock = Arc::new(FixedClock::new(base));
-    let store = DefaultGraph::open_with_clock(store_path, GraphConfig::new(dims), clock.clone())
+    let clock = FixedClock::leak(base);
+    let store = DefaultGraph::open_with_clock(store_path, GraphConfig::new(dims), clock)
         .await
         .expect("open store");
 
-    let ids = seed_corpus(&store, &clock, base, None, &mut EmbedTimings::default())
+    let ids = seed_corpus(&store, clock, base, None, &mut EmbedTimings::default())
         .await
         .expect("seed corpus");
     seed_graph_expansion_edges(&store, &ids)
@@ -952,13 +951,13 @@ pub async fn evaluate_embedder(
         .context("warm-up embed")?;
 
     let base = Millis::now();
-    let clock = Arc::new(FixedClock::new(base));
-    let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(dims), clock.clone())
+    let clock = FixedClock::leak(base);
+    let store = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(dims), clock)
         .await
         .context("opening in-memory store")?;
 
     let mut timings = EmbedTimings::default();
-    let ids = seed_corpus(&store, &clock, base, Some(embedder), &mut timings).await?;
+    let ids = seed_corpus(&store, clock, base, Some(embedder), &mut timings).await?;
     seed_graph_expansion_edges(&store, &ids)
         .await
         .context("linking GraphExpansion pairs")?;

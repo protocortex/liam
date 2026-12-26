@@ -12,8 +12,8 @@ const MIN_PAIRS: usize = 2;
 const TICK: Duration = Duration::from_micros(250);
 
 fn recorder() -> (Arc<Metrics>, Arc<MemorySink>) {
-    let clock = Arc::new(FixedClock::new(Millis(5_000)));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+    let clock = FixedClock::leak(Millis(5_000));
+    let sink = Arc::new(MemorySink::new(clock));
     let metrics = Arc::new(
         Metrics::new(sink.clone(), clock, MIN_PAIRS)
             .with_monotonic(Arc::new(TickingMonotonic::new(TICK))),
@@ -184,9 +184,9 @@ const HOUR: i64 = 3_600_000;
 const SAMPLES_ENOUGH: usize = 3;
 
 /// A recorder whose clock the test sets, judging under the default rules.
-fn judging(dir: &std::path::Path) -> (Arc<Metrics>, Arc<MemorySink>, Arc<FixedClock>) {
-    let clock = Arc::new(FixedClock::new(Millis(0)));
-    let sink = Arc::new(MemorySink::new(clock.clone()));
+fn judging(dir: &std::path::Path) -> (Arc<Metrics>, Arc<MemorySink>, &'static FixedClock) {
+    let clock = FixedClock::leak(Millis(0));
+    let sink = Arc::new(MemorySink::new(clock));
     let config = crate::config::MetricsConfig {
         min_samples: 1,
         rollback_ceiling: 1.0,
@@ -194,7 +194,7 @@ fn judging(dir: &std::path::Path) -> (Arc<Metrics>, Arc<MemorySink>, Arc<FixedCl
         delta_pct: 20.0,
         ..crate::config::MetricsConfig::default()
     };
-    let metrics = Metrics::new(sink.clone(), clock.clone(), SAMPLES_ENOUGH).with_alerts(
+    let metrics = Metrics::new(sink.clone(), clock, SAMPLES_ENOUGH).with_alerts(
         crate::metrics::alerts::state_path_for(&dir.join("liam.db")),
         crate::metrics::rules(&config, 30),
     );
@@ -239,9 +239,9 @@ async fn each_kind_of_rule_raises_its_alert_on_a_staged_excursion() {
         sample(MetricId::DeletionBacklogAgeDays, 1.0, 0),
         sample(MetricId::RulesExtractionBacklog, 5.0, 0),
     ];
-    run(&metrics, &clock, 0, RunOutcome::Committed, healthy).await;
+    run(&metrics, clock, 0, RunOutcome::Committed, healthy).await;
     assert!(alerting(&sink).is_empty(), "the first run raises nothing");
-    run(&metrics, &clock, HOUR, RunOutcome::Committed, vec![]).await;
+    run(&metrics, clock, HOUR, RunOutcome::Committed, vec![]).await;
 
     // Act
     let excursion = vec![
@@ -249,7 +249,7 @@ async fn each_kind_of_rule_raises_its_alert_on_a_staged_excursion() {
         sample(MetricId::DeletionBacklogAgeDays, 30.0, 2 * HOUR),
         sample(MetricId::RulesExtractionBacklog, 100.0, 2 * HOUR),
     ];
-    run(&metrics, &clock, 2 * HOUR, RunOutcome::Committed, excursion).await;
+    run(&metrics, clock, 2 * HOUR, RunOutcome::Committed, excursion).await;
 
     // Assert
     let raised = alerting(&sink);
@@ -273,21 +273,14 @@ async fn an_alert_clears_on_the_run_after_the_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let (metrics, sink, clock) = judging(dir.path());
     let backlog = |value| vec![sample(MetricId::RulesExtractionBacklog, value, 0)];
-    run(&metrics, &clock, 0, RunOutcome::Committed, backlog(1.0)).await;
-    run(
-        &metrics,
-        &clock,
-        HOUR,
-        RunOutcome::Committed,
-        backlog(500.0),
-    )
-    .await;
+    run(&metrics, clock, 0, RunOutcome::Committed, backlog(1.0)).await;
+    run(&metrics, clock, HOUR, RunOutcome::Committed, backlog(500.0)).await;
     assert_eq!(alerting(&sink), [MetricId::RulesExtractionBacklog]);
 
     // Act
     run(
         &metrics,
-        &clock,
+        clock,
         2 * HOUR,
         RunOutcome::Committed,
         backlog(2.0),
@@ -304,14 +297,14 @@ async fn a_failed_restore_neither_judges_nor_remembers_nor_clears() {
     let dir = tempfile::tempdir().unwrap();
     let (metrics, sink, clock) = judging(dir.path());
     let backlog = |value| vec![sample(MetricId::RulesExtractionBacklog, value, 0)];
-    run(&metrics, &clock, 0, RunOutcome::Committed, backlog(500.0)).await;
+    run(&metrics, clock, 0, RunOutcome::Committed, backlog(500.0)).await;
     let state = crate::metrics::alerts::state_path_for(&dir.path().join("liam.db"));
     let before = std::fs::read(&state).unwrap();
 
     // Act
     run(
         &metrics,
-        &clock,
+        clock,
         HOUR,
         RunOutcome::RestoreFailed,
         backlog(1.0),
@@ -330,7 +323,7 @@ async fn a_reader_never_sees_one_runs_readings_with_the_previous_runs_alerts() {
     let dir = tempfile::tempdir().unwrap();
     let (metrics, _sink, clock) = judging(dir.path());
     let writer = {
-        let (metrics, clock) = (metrics.clone(), clock.clone());
+        let (metrics, clock) = (metrics.clone(), clock);
         tokio::spawn(async move {
             for round in 1..=ROUNDS {
                 let backlog = sample(
@@ -338,14 +331,7 @@ async fn a_reader_never_sees_one_runs_readings_with_the_previous_runs_alerts() {
                     100.0 + round as f64,
                     round,
                 );
-                run(
-                    &metrics,
-                    &clock,
-                    round,
-                    RunOutcome::Committed,
-                    vec![backlog],
-                )
-                .await;
+                run(&metrics, clock, round, RunOutcome::Committed, vec![backlog]).await;
                 tokio::task::yield_now().await;
             }
         })

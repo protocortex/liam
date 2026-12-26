@@ -143,8 +143,8 @@ async fn clusters_is_registered_with_the_argument_names_clients_send() {
 async fn timeline_returns_compiled_content_and_mentions_most_recent_first() {
     // Given an entity with a compiled page and 2 live mentions, linked
     // at two different instants
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     let mut entity_node = NewNode::entity("person", "Ada Lovelace")
         .with_attributes(crate::entity_page::stamped(json!({})));
     entity_node.content = "compiled bio of ada".to_string();
@@ -348,8 +348,8 @@ fn clamp_timeline_limit_defaults_and_bounds_the_mention_count() {
 async fn timeline_truncates_to_the_caller_supplied_limit_and_appends_a_trailer() {
     // Given an entity with 3 live mentions, linked at three different
     // instants, and a caller-supplied limit of 2
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     let entity_id = server
         .store()
         .await
@@ -436,8 +436,8 @@ async fn timeline_truncates_to_the_caller_supplied_limit_and_appends_a_trailer()
 async fn timeline_shows_all_mentions_with_no_trailer_when_count_equals_the_limit() {
     // Given an entity with exactly 2 live mentions, linked at two
     // different instants, and a caller-supplied limit of 2
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let server = server_with_clock(clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let server = server_with_clock(clock).await;
     let entity_id = server
         .store()
         .await

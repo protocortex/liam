@@ -23,7 +23,7 @@ async fn a_vector_only_top_hit_keeps_its_place_when_decoys_sit_deep_in_both_arms
     // Three decoys match the text and are further away in the vector arm.
     // Only decoy0 is within `K` of both arms; decoy1 and decoy2 fall past `K`
     // in the vector arm.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap();

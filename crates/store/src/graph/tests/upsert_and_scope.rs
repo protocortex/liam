@@ -5,8 +5,8 @@ use super::*;
 
 #[tokio::test]
 async fn upsert_by_supersedes_same_subject() {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     g.upsert_by(NewNode::now("fact", "v1", "price is 10").with_subject("price"))
@@ -24,8 +24,8 @@ async fn upsert_by_supersedes_same_subject() {
 
 #[tokio::test]
 async fn upsert_by_supersedes_newest_competitor_deterministically() {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     // Two live nodes share a subject (via `insert`, which does not dedup).
@@ -135,8 +135,8 @@ async fn upsert_by_normalizes_scope_before_finding_live_competitor() {
     // Arrange: the design doc's motivating bug, a live node under a
     // trimmed scope, then an update that names the same scope with
     // trailing whitespace.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     g.upsert_by(
@@ -183,8 +183,8 @@ async fn upsert_by_supersedes_scoped_entity_rebuilt_from_candidate_scope() {
     // Arrange: a scoped entity, matching what `resynthesize_entity`
     // (crates/daemon/src/mcp.rs, a separate later fix) will read via
     // `Graph::get` and rebuild.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let original = g
@@ -227,8 +227,8 @@ async fn upsert_by_supersedes_scoped_entity_rebuilt_from_candidate_scope() {
 #[tokio::test]
 async fn upsert_by_scope_collision_stays_exact_match_after_hierarchy_change() {
     // Arrange: a live node at the ancestor scope "work".
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let root = g
@@ -285,8 +285,8 @@ async fn upsert_by_scope_collision_stays_exact_match_after_hierarchy_change() {
 async fn supersede_rejects_invalid_scope_and_normalizes_valid_scope() {
     // Arrange: a live node to supersede directly, matching the
     // direct-call usage shape at `as_of_recovers_superseded_history`.
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old = g
@@ -466,8 +466,8 @@ fn validate_scope_accepts_valid_multi_segment_scope() {
 
 #[tokio::test]
 async fn entity_mentions_edge_round_trips() {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let person = g.insert(NewNode::entity("person", "Ada")).await.unwrap();
@@ -619,8 +619,8 @@ async fn producer_defaults_to_unknown_when_not_specified() {
 #[tokio::test]
 async fn upsert_by_carries_producer_through_supersede() {
     // Given a live node from producer A
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old_id = g
@@ -672,8 +672,8 @@ async fn upsert_by_carries_producer_through_supersede() {
 #[tokio::test]
 async fn upsert_by_keeps_both_producers_live_for_same_subject_and_scope() {
     // Arrange: a live node with subject "price", producer "agent-a"
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let a_id = g
@@ -727,8 +727,8 @@ async fn upsert_by_keeps_both_producers_live_for_same_subject_and_scope() {
 #[tokio::test]
 async fn upsert_by_supersedes_entity_pages_across_producers() {
     // Arrange: a live entity page for "Alice" from producer "agent-a"
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let a_id = g
@@ -774,8 +774,8 @@ async fn upsert_by_supersedes_entity_pages_across_producers() {
 #[tokio::test]
 async fn upsert_by_supersedes_when_same_producer_writes_twice() {
     // Arrange: a live node with subject "price", producer "agent-a"
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let old_id = g
@@ -829,8 +829,8 @@ async fn upsert_by_supersedes_when_same_producer_writes_twice() {
 #[tokio::test]
 async fn a_written_entity_page_is_superseded_by_the_next_upsert_not_duplicated() {
     // Arrange: an entity page that already holds text
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let mut first = NewNode::entity("person", "Kim");
@@ -895,8 +895,8 @@ async fn live_pages_named(g: &DefaultGraph, name: &str, at: Millis) -> Vec<NodeI
 #[tokio::test]
 async fn rewriting_a_page_closes_every_live_row_of_the_entity() {
     // Arrange: three live pages for one entity, as an older store could leave
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     for (at, text) in [
@@ -923,8 +923,8 @@ async fn rewriting_a_page_closes_every_live_row_of_the_entity() {
 #[tokio::test]
 async fn rewriting_a_fact_still_closes_only_the_newest_row_of_its_key() {
     // Arrange: two live facts under one key, which `insert` does not prevent
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     let older = g
@@ -950,8 +950,8 @@ async fn rewriting_a_fact_still_closes_only_the_newest_row_of_its_key() {
 async fn pages_without_the_marker_lists_the_newest_written_page_of_each_entity_once() {
     // Arrange: a stamped page, two unstamped rows of one entity, a page with no
     // text, and an unstamped page in a scope
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock.clone())
+    let clock = FixedClock::leak(Millis(1000));
+    let g = DefaultGraph::open_with_clock(":memory:", GraphConfig::new(8), clock)
         .await
         .unwrap();
     g.insert(

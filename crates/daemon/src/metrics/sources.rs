@@ -24,7 +24,7 @@ pub struct RunSources {
     pub archive_dir: Option<PathBuf>,
     /// Present when extraction is on, which is what gives the backlog a meaning.
     pub extraction: Option<Arc<dyn ExtractionHook>>,
-    pub clock: Arc<dyn Clock>,
+    pub clock: &'static dyn Clock,
     memory: Mutex<SystemMemory>,
 }
 
@@ -35,7 +35,7 @@ impl RunSources {
         log_dir: PathBuf,
         archive_dir: Option<PathBuf>,
         extraction: Option<Arc<dyn ExtractionHook>>,
-        clock: Arc<dyn Clock>,
+        clock: &'static dyn Clock,
     ) -> Self {
         Self {
             store,

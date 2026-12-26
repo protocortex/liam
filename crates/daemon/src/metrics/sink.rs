@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use liam_store::{Clock, Millis};
 use serde::{Deserialize, Serialize};
@@ -255,12 +255,12 @@ struct Held {
 
 /// Keeps the latest sample of every metric and label set.
 pub struct MemorySink {
-    clock: Arc<dyn Clock>,
+    clock: &'static dyn Clock,
     held: Mutex<Held>,
 }
 
 impl MemorySink {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+    pub fn new(clock: &'static dyn Clock) -> Self {
         Self {
             clock,
             held: Mutex::new(Held::default()),
@@ -315,7 +315,7 @@ pub struct LogSink {
 }
 
 impl LogSink {
-    pub fn new(clock: Arc<dyn Clock>) -> Self {
+    pub fn new(clock: &'static dyn Clock) -> Self {
         Self {
             inner: MemorySink::new(clock),
         }

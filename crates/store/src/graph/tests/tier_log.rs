@@ -55,7 +55,7 @@ struct Live {
 async fn live() -> Live {
     let env = Env::new();
     let embedder = StubEmbedder::new(DIMS);
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let (graph, log) = env.open::<DefaultBackend>("live.db", clock).await;
     let graph = graph.with_embedder(embedder.clone());
     Live {
@@ -379,8 +379,8 @@ async fn a_move_to_the_tier_a_lineage_is_in_appends_nothing() {
 async fn a_write_that_cannot_be_applied_is_voided_and_a_second_store_replays_without_it() {
     // Arrange: the transaction fails on its first statement
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
-    let (g, log) = env.open::<FailingBackend>("live.db", clock.clone()).await;
+    let clock = FixedClock::leak(Millis(1000));
+    let (g, log) = env.open::<FailingBackend>("live.db", clock).await;
     let id = g.insert(fact_node("a")).await.unwrap();
     let key = g.lineage_of(&id).await.unwrap().unwrap();
     g.backend.set_fail_on_execute(0);

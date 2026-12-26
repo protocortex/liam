@@ -22,7 +22,7 @@ async fn missing<B: Backend>(g: &Graph<B>) -> HashSet<NodeId> {
 }
 
 async fn probed_graph() -> Graph<ReembedProbe> {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     Graph::<ReembedProbe>::open_with_clock(":memory:", GraphConfig::new(DIMS), clock)
         .await
         .unwrap()

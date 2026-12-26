@@ -26,7 +26,7 @@ use anyhow::Context;
 use liam_daemon::delete_job::{self as job, target};
 use liam_daemon::{encrypt_log, event_log};
 use liam_log::crypto::KeyRegistry;
-use liam_store::{DefaultGraph, SystemClock};
+use liam_store::{DefaultGraph, SYSTEM_CLOCK};
 
 use crate::config::Config;
 use crate::{resolve_config_path, resolve_log_dir, storelock};
@@ -120,7 +120,7 @@ pub async fn resume_pending(
         store,
         reader: event_log::log_reader(paths.log_dir, Some(&keys))?,
         keys,
-        clock: Arc::new(SystemClock),
+        clock: &SYSTEM_CLOCK,
     };
     let service = DeleteService::open(config, paths.database, parts, states, lock)?;
     tracing::info!(open, "resuming delete jobs");

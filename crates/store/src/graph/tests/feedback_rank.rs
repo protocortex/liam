@@ -16,7 +16,7 @@ const OTHER_NET_VALUES: [i64; 4] = [1, 2, 10, 1000];
 const FEEDBACK_TABLE: &str = "item_feedback";
 
 async fn open_with_weight(weight: f64) -> DefaultGraph {
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     DefaultGraph::open_with_clock(
         ":memory:",
         GraphConfig::new(DIMS).with_feedback_weight(weight),
@@ -194,7 +194,7 @@ async fn a_second_same_day_verdict_from_one_producer_adds_nothing() {
 #[tokio::test]
 async fn wrong_verdicts_never_sink_a_direct_hit_below_an_expansion_only_neighbour() {
     // Arrange
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let g = DefaultGraph::open_with_clock(
         ":memory:",
         GraphConfig::new(DIMS)
@@ -285,7 +285,7 @@ async fn the_feedback_query_runs_only_when_the_weight_is_above_zero() {
     let _guard = TEST_LOCK.lock().await;
     for (weight, expected) in [(0.0, 0), (WEIGHT, 1)] {
         // Arrange
-        let clock = Arc::new(FixedClock::new(Millis(1000)));
+        let clock = FixedClock::leak(Millis(1000));
         let g: Graph<Interposing> = Graph::open_with_clock(
             ":memory:",
             GraphConfig::new(DIMS).with_feedback_weight(weight),
@@ -309,7 +309,7 @@ async fn the_feedback_query_runs_only_when_the_weight_is_above_zero() {
 async fn the_bonus_is_unchanged_after_a_rebuild_from_the_log() {
     // Arrange
     let env = Env::new();
-    let clock = Arc::new(FixedClock::new(Millis(1000)));
+    let clock = FixedClock::leak(Millis(1000));
     let (g, log) = env.open::<DefaultBackend>("live.db", clock).await;
     let (_, b) = two_by_keyword(&g).await;
     let lineage = g.lineage_of(&b).await.unwrap().expect("a lineage");

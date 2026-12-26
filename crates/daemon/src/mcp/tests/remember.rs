@@ -582,7 +582,7 @@ async fn remembering_the_same_thing_twice_under_none_keeps_one_node_and_logs_the
         DefaultGraph::open_with_clock(
             ":memory:",
             GraphConfig::new(LOGGED_DIMS),
-            Arc::new(FixedClock::new(Millis(LOGGED_CLOCK_MS))),
+            FixedClock::leak(Millis(LOGGED_CLOCK_MS)),
         )
         .await
         .unwrap()
