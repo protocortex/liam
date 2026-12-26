@@ -33,7 +33,7 @@ CI has two gate jobs. Each one stands for a list of jobs, so a ruleset can requi
 - `pr-gate` covers `changes`, `lint`, `test` and `deny`. A skipped job counts as passed, so a docs-only change is green. A pull request or merge group waits only for `pr-gate` and the governance checks.
 - `release-gate` covers every CI job, `coverage` and `macos` included, and accepts no skipped job. It is named `release-gate` only on a push to main. Anywhere else it is named `release-gate (preview)`, so a result from outside main never counts.
 
-A failed CI run is rerun when it failed for a runner, setup or timeout reason, up to 3 attempts in total, the first run included. A failed build, lint or test step stays red. `ci-retry.yml` does this. On main it also keeps one open issue while CI is red and closes it when CI is green again. A failure in a merge queue run opens no issue, and neither does a main commit that a newer push replaced in the queue.
+A failed CI run is rerun when it failed for a runner, setup or timeout reason, up to 3 attempts in total, the first run included. A failed build, lint or test step stays red. A run where a job hit its timeout or never got a runner ends as cancelled, so the sweep looks at cancelled runs too. `ci-retry.yml` does this. On main it also keeps one open issue while CI is red and closes it when CI is green again. A failure in a merge queue run opens no issue, and neither does a main commit that a newer push replaced in the queue.
 
 A `v*` tag needs a green `release-gate` on the tagged commit on main, with no bypass. Tag a commit that has a run. A docs-only commit on main does not run CI, so it has no `release-gate` and cannot be tagged. A release commit changes `Cargo.toml`, so it always has a run.
 
