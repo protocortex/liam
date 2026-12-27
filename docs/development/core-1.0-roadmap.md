@@ -2,7 +2,7 @@
 
 [Back to the development status](status-and-roadmap.md)
 
-Status: proposed. Reviewed main at `e41593ca744e8ddd471e293b85880f368229e5f2`. Latest release: v0.2.0 (12 December 2026 UTC). Tracking epic: #641.
+Status: proposed. Reviewed main at `e41593ca744e8ddd471e293b85880f368229e5f2`. Latest release: v0.2.2. The v0.2.1 epic (#626) is closed. Tracking epic: #641.
 
 ## 1. Objective
 
@@ -63,7 +63,7 @@ M0 (#469) and M1 (#475) are closed. Preserve their baseline and model-free accep
 
 | Existing epic | Current purpose | Core 1.0 treatment |
 |---|---|---|
-| #626 | v0.2.1 memory efficiency | Finish first without expanding its scope |
+| #626 | v0.2.1 memory efficiency | Done in v0.2.1 and v0.2.2 |
 | #485 M2 | Identity and isolation | Required in full |
 | #494 M3 | Structured sources and revisions | Required for supported source ingestion; preserve Git revision semantics |
 | #508 M4 | Independent retrieval strategies | Core subset required; symbol strategy #516 depends on code work; optional semantic work #517 stays opt-in |
@@ -251,7 +251,7 @@ First reference integration: ingest typed availability and resource facts, retri
 ## 10. Definition of done
 
 - [ ] Maintainer agrees the core 1.0 scope and resolves existing M4/M7/M10 dependency conflicts.
-- [ ] #626 measured memory gate passes.
+- [x] #626 measured memory gate passes.
 - [ ] No unresolved critical model-free correctness, security or recovery issues.
 - [ ] Adversarial tenant/project/producer isolation tests pass.
 - [ ] Every acknowledged durable mutation survives recovery within documented filesystem guarantees.
