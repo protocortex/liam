@@ -29,7 +29,7 @@ thiserror = "2"
 # In-process ONNX embedder. No server, offline after the model is present.
 # Defaults are off: they add the `image` codecs (image-models) and the
 # native-tls stack. rustls matches the TLS stack the daemon already links.
-fastembed = { version = "7", default-features = false, features = [
+fastembed = { version = "8", default-features = false, features = [
     "ort-download-binaries-rustls-tls",
     "onig",
 ], optional = true }
