@@ -1,0 +1,57 @@
+[
+  {
+    "question_id": "q-first",
+    "question_type": "single-session-user",
+    "question": "alpha",
+    "haystack_sessions": [
+      [
+        {"role": "user", "content": "alpha beta", "has_answer": true},
+        {"role": "assistant", "content": "gamma delta"},
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": "epsilon"}
+      ]
+    ]
+  },
+  {
+    "question_id": "q-second",
+    "question_type": "single-session-user",
+    "question": "needle",
+    "haystack_sessions": [
+      [
+        {"role": "user", "content": "needle"},
+        {"role": "user", "content": "needle with several other words around it", "has_answer": true}
+      ]
+    ]
+  },
+  {
+    "question_id": "q-abstain_abs",
+    "question_type": "temporal-reasoning",
+    "question": "anything",
+    "haystack_sessions": [
+      [
+        {"role": "user", "content": "anything at all", "has_answer": true}
+      ]
+    ]
+  },
+  {
+    "question_id": "q-unmarked",
+    "question_type": "temporal-reasoning",
+    "question": "anything",
+    "haystack_sessions": [
+      [
+        {"role": "user", "content": "anything at all"}
+      ]
+    ]
+  },
+  {
+    "question_id": "q-assistant-only",
+    "question_type": "single-session-assistant",
+    "question": "zebra",
+    "haystack_sessions": [
+      [
+        {"role": "user", "content": "tell me about animals"},
+        {"role": "assistant", "content": "zebra stripes", "has_answer": true}
+      ]
+    ]
+  }
+]
