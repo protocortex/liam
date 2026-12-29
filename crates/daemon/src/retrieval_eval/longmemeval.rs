@@ -13,11 +13,15 @@ use liam_model::{Embedder, TextKind};
 use liam_store::{DefaultGraph, FixedClock, GraphConfig, Millis, NewNode, Query};
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::{ndcg_at_10, HEADLINE_K};
 use crate::recall::{candidate_pool, lexical_text};
+
+mod bootstrap;
+
+use bootstrap::{paired_bootstrap, Interval};
 
 /// Ids of questions the dataset built to have no answer in the history.
 const ABSTENTION_MARKER: &str = "_abs";
@@ -56,11 +60,51 @@ struct QuestionId {
 
 /// The nDCG@10 of one question. `user_turns` is `None` when no user turn holds
 /// the answer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct QuestionScore {
     pub question_id: String,
+    #[serde(with = "exact_f64")]
     pub all_turns: f64,
+    #[serde(with = "exact_f64::option")]
     pub user_turns: Option<f64>,
+}
+
+/// Scores are written as text: serde_json without `float_roundtrip` can read a
+/// number back one bit off, and `f64` formatting is the shortest exact form.
+mod exact_f64 {
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(value)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(D::Error::custom)
+    }
+
+    pub mod option {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(
+            value: &Option<f64>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match value {
+                Some(value) => super::serialize(value, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<f64>, D::Error> {
+            Option::<String>::deserialize(deserializer)?
+                .map(|text| text.parse().map_err(D::Error::custom))
+                .transpose()
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -290,6 +334,124 @@ pub(super) async fn score<'a>(
         scores.push(score);
     }
     Ok(Scored { scores, skipped })
+}
+
+/// How a run retrieves: by keyword or by vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Mode {
+    Keyword,
+    Vector,
+}
+
+/// The questions a run was limited to. A run over every question has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct SampleSpec {
+    pub size: usize,
+    pub seed: u64,
+}
+
+/// What a run writes, so that a later run can be compared against it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct ResultsFile {
+    pub mode: Mode,
+    pub sample: Option<SampleSpec>,
+    pub dataset_sha256: String,
+    pub skipped: usize,
+    pub questions: Vec<QuestionScore>,
+}
+
+impl ResultsFile {
+    pub(super) fn to_json(&self) -> anyhow::Result<String> {
+        serde_json::to_string_pretty(self).context("writing the results file")
+    }
+
+    pub(super) fn from_json(json: &str) -> anyhow::Result<Self> {
+        serde_json::from_str(json).context("reading the results file")
+    }
+}
+
+/// The change from a baseline run to a new one. A corpus no question was
+/// scored on has no interval.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Comparison {
+    pub all_turns: Option<Interval>,
+    pub user_turns: Option<Interval>,
+}
+
+/// Pairs the two runs by question id and bootstraps the change in each corpus.
+/// Refuses runs that are not comparable, naming the field that differs.
+pub(super) fn compare(
+    baseline: &ResultsFile,
+    new: &ResultsFile,
+    seed: u64,
+) -> anyhow::Result<Comparison> {
+    if baseline.mode != new.mode {
+        bail!(
+            "the runs differ in mode: the baseline is {:?} and the new run is {:?}",
+            baseline.mode,
+            new.mode
+        );
+    }
+    if baseline.dataset_sha256 != new.dataset_sha256 {
+        bail!(
+            "the runs differ in dataset_sha256: the baseline has {} and the new run has {}",
+            baseline.dataset_sha256,
+            new.dataset_sha256
+        );
+    }
+    let baseline_scores = by_id(baseline)?;
+    let new_scores = by_id(new)?;
+    let only_baseline = missing_from(&baseline_scores, &new_scores);
+    let only_new = missing_from(&new_scores, &baseline_scores);
+    if !only_baseline.is_empty() || !only_new.is_empty() {
+        bail!(
+            "the runs differ in question_id: only in the baseline {only_baseline:?}, only in the new run {only_new:?}"
+        );
+    }
+    let (mut all_before, mut all_after) = (Vec::new(), Vec::new());
+    let (mut user_before, mut user_after) = (Vec::new(), Vec::new());
+    for (id, before) in &baseline_scores {
+        let after = new_scores[id];
+        all_before.push(before.all_turns);
+        all_after.push(after.all_turns);
+        match (before.user_turns, after.user_turns) {
+            (Some(b), Some(a)) => {
+                user_before.push(b);
+                user_after.push(a);
+            }
+            (None, None) => {}
+            _ => {
+                bail!("the runs differ in user_turns for question_id {id}: only one has the score")
+            }
+        }
+    }
+    Ok(Comparison {
+        all_turns: paired_bootstrap(&all_before, &all_after, seed),
+        user_turns: paired_bootstrap(&user_before, &user_after, seed),
+    })
+}
+
+type ScoresById<'a> = BTreeMap<&'a str, &'a QuestionScore>;
+
+/// The ids in `scores` that `other` lacks.
+fn missing_from<'a>(scores: &ScoresById<'a>, other: &ScoresById<'a>) -> Vec<&'a str> {
+    scores
+        .keys()
+        .filter(|id| !other.contains_key(*id))
+        .copied()
+        .collect()
+}
+
+/// The scores keyed by question id, so that file order does not matter.
+fn by_id(run: &ResultsFile) -> anyhow::Result<ScoresById<'_>> {
+    let mut scores = BTreeMap::new();
+    for score in &run.questions {
+        if scores.insert(score.question_id.as_str(), score).is_some() {
+            bail!("question_id {} appears twice in one run", score.question_id);
+        }
+    }
+    Ok(scores)
 }
 
 #[cfg(test)]
@@ -577,5 +739,227 @@ mod tests {
         ranked.sort_by_key(|r| r.vector_rank);
         let order: Vec<usize> = ranked.iter().map(|r| r.turn).collect();
         assert_eq!(order, vec![3, 2, 1, 0]);
+    }
+
+    fn question_score(id: &str, all_turns: f64, user_turns: Option<f64>) -> QuestionScore {
+        QuestionScore {
+            question_id: id.into(),
+            all_turns,
+            user_turns,
+        }
+    }
+
+    fn results(mode: Mode, questions: Vec<QuestionScore>) -> ResultsFile {
+        ResultsFile {
+            mode,
+            sample: None,
+            dataset_sha256: "abc123".into(),
+            skipped: 30,
+            questions,
+        }
+    }
+
+    #[test]
+    fn a_results_file_read_back_equals_what_was_written() {
+        // Arrange
+        let one_over_log2_3 = 1.0 / 3.0_f64.log2();
+        let awkward: Vec<QuestionScore> = (1..=2000)
+            .map(|i| {
+                let x = f64::from(i);
+                question_score(
+                    &format!("q{i}"),
+                    1.0 / (x + 1.0).log2(),
+                    Some(x.sqrt() / 97.0),
+                )
+            })
+            .chain([
+                question_score("log", one_over_log2_3, None),
+                question_score("zero", 0.0, Some(0.0)),
+                question_score("one", 1.0, Some(1.0)),
+            ])
+            .collect();
+        let mut written = results(Mode::Vector, awkward);
+        written.sample = Some(SampleSpec { size: 60, seed: 7 });
+
+        // Act
+        let json = written.to_json().unwrap();
+        let read = ResultsFile::from_json(&json).unwrap();
+
+        // Assert
+        assert_eq!(read, written);
+    }
+
+    const COMPARE_SEED: u64 = 3;
+
+    #[test]
+    fn runs_in_different_modes_are_refused() {
+        // Arrange
+        let scores = vec![question_score("a", 0.5, None)];
+        let baseline = results(Mode::Keyword, scores.clone());
+        let new = results(Mode::Vector, scores);
+
+        // Act
+        let error = compare(&baseline, &new, COMPARE_SEED).unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("mode"), "{error}");
+    }
+
+    #[test]
+    fn runs_over_different_datasets_are_refused() {
+        // Arrange
+        let scores = vec![question_score("a", 0.5, None)];
+        let baseline = results(Mode::Keyword, scores.clone());
+        let mut new = results(Mode::Keyword, scores);
+        new.dataset_sha256 = "def456".into();
+
+        // Act
+        let error = compare(&baseline, &new, COMPARE_SEED).unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("dataset_sha256"), "{error}");
+    }
+
+    #[test]
+    fn runs_over_different_questions_are_refused_and_name_the_ids() {
+        // Arrange
+        let baseline = results(
+            Mode::Keyword,
+            vec![
+                question_score("a", 0.5, None),
+                question_score("only_old", 0.5, None),
+            ],
+        );
+        let new = results(
+            Mode::Keyword,
+            vec![
+                question_score("a", 0.5, None),
+                question_score("only_new", 0.5, None),
+            ],
+        );
+
+        // Act
+        let error = compare(&baseline, &new, COMPARE_SEED)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(error.contains("question_id"), "{error}");
+        assert!(
+            error.contains("only_old") && error.contains("only_new"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_user_score_in_only_one_run_is_refused_and_names_the_question() {
+        // Arrange
+        let baseline = results(
+            Mode::Keyword,
+            vec![question_score("q_user", 0.5, Some(0.4))],
+        );
+        let new = results(Mode::Keyword, vec![question_score("q_user", 0.5, None)]);
+
+        // Act
+        let error = compare(&baseline, &new, COMPARE_SEED)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(error.contains("user_turns"), "{error}");
+        assert!(error.contains("q_user"), "{error}");
+    }
+
+    #[test]
+    fn runs_are_paired_by_question_id_whatever_the_file_order() {
+        // Arrange
+        let baseline = results(
+            Mode::Keyword,
+            vec![
+                question_score("q1", 0.2, Some(0.1)),
+                question_score("q2", 0.4, None),
+                question_score("q3", 0.6, Some(0.5)),
+            ],
+        );
+        let new = results(
+            Mode::Keyword,
+            vec![
+                question_score("q3", 0.7, Some(0.6)),
+                question_score("q1", 0.3, Some(0.2)),
+                question_score("q2", 0.5, None),
+            ],
+        );
+
+        // Act
+        let comparison = compare(&baseline, &new, COMPARE_SEED).unwrap();
+
+        // Assert
+        let all = comparison.all_turns.unwrap();
+        let user = comparison.user_turns.unwrap();
+        assert!(
+            (all.mean - 0.1).abs() < 1e-9 && (all.low - 0.1).abs() < 1e-9,
+            "{all:?}"
+        );
+        assert!(
+            (user.mean - 0.1).abs() < 1e-9 && (user.high - 0.1).abs() < 1e-9,
+            "{user:?}"
+        );
+    }
+
+    #[test]
+    fn a_corpus_with_no_scored_question_has_no_interval() {
+        // Arrange
+        let baseline = results(Mode::Keyword, vec![question_score("q1", 0.2, None)]);
+        let new = results(Mode::Keyword, vec![question_score("q1", 0.4, None)]);
+
+        // Act
+        let comparison = compare(&baseline, &new, COMPARE_SEED).unwrap();
+
+        // Assert
+        assert_eq!(comparison.user_turns, None);
+        assert!((comparison.all_turns.unwrap().mean - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn equal_runs_have_a_zero_change() {
+        // Arrange
+        let run = results(
+            Mode::Vector,
+            vec![
+                question_score("q1", 0.2, Some(0.1)),
+                question_score("q2", 0.9, Some(0.3)),
+            ],
+        );
+        let zero = Interval {
+            mean: 0.0,
+            low: 0.0,
+            high: 0.0,
+        };
+
+        // Act
+        let comparison = compare(&run, &run.clone(), COMPARE_SEED).unwrap();
+
+        // Assert
+        assert_eq!(comparison.all_turns, Some(zero));
+        assert_eq!(comparison.user_turns, Some(zero));
+    }
+
+    #[test]
+    fn a_question_id_repeated_in_one_run_is_refused() {
+        // Arrange
+        let twice = vec![
+            question_score("q_twice", 0.2, None),
+            question_score("q_twice", 0.3, None),
+        ];
+        let baseline = results(Mode::Keyword, twice.clone());
+        let new = results(Mode::Keyword, twice);
+
+        // Act
+        let error = compare(&baseline, &new, COMPARE_SEED)
+            .unwrap_err()
+            .to_string();
+
+        // Assert
+        assert!(error.contains("question_id q_twice"), "{error}");
     }
 }
