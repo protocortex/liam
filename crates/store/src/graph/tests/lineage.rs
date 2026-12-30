@@ -8,7 +8,9 @@ use liam_log::event::LogPayload;
 use tokio::sync::Barrier;
 
 use super::quant::{signed, DIMS};
-use super::support::{count, key_registry, Env, StubEmbedder};
+use super::support::{
+    count, key_registry, Env, StubEmbedder, RANKING_EXAMPLE_SQL, RANKING_SIGNAL_SQL,
+};
 use super::*;
 use crate::backend::BackendTx;
 use crate::graph::lineage::{exempt_tables, target_tables, LineageStore, PurgeInput};
@@ -222,6 +224,8 @@ async fn world<B: Backend>(g: &Graph<B>) -> World {
              VALUES (?2, ?1, 1, 1, 1)",
             "INSERT INTO item_feedback (event_id, lineage_key, producer, at, day, correct, counted)
              VALUES (?2, ?1, 'p', 1, 1, 1, 1)",
+            RANKING_EXAMPLE_SQL,
+            RANKING_SIGNAL_SQL,
         ] {
             exec(g, sql, &[lineage.as_str().into(), event.into()]).await;
         }
@@ -309,6 +313,8 @@ async fn a_purge_removes_every_row_of_the_group_and_none_of_the_others() {
         "item_tier",
         "item_usage_events",
         "item_feedback",
+        "ranking_examples",
+        "ranking_signals",
     ] {
         assert_eq!(count(&g, table).await, 1, "{table}");
     }

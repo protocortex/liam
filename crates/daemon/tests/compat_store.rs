@@ -457,6 +457,33 @@ async fn a_store_rebuilt_from_the_committed_log_holds_the_same_values() {
 }
 
 #[tokio::test]
+async fn opening_the_committed_store_adds_the_ranking_log_tables() {
+    // Arrange
+    let temp = committed_copy();
+
+    // Act
+    let checked = check_store(temp.path()).await;
+
+    // Assert
+    assert_eq!(checked, Ok(()));
+    let db = libsql::Builder::new_local(temp.path().join("liam.db"))
+        .build()
+        .await
+        .unwrap()
+        .connect()
+        .unwrap();
+    let tables = rows(
+        &db,
+        "SELECT name, 0 FROM sqlite_master
+         WHERE type = 'table' AND name IN ('ranking_examples', 'ranking_signals')
+         ORDER BY name",
+    )
+    .await;
+    let names: Vec<&str> = tables.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["ranking_examples", "ranking_signals"]);
+}
+
+#[tokio::test]
 async fn a_deleted_fact_row_is_reported_missing() {
     // Arrange
     let temp = committed_copy();

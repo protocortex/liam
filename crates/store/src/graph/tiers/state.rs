@@ -327,11 +327,17 @@ impl<B: Backend> Graph<B> {
         Ok(usage + epochs)
     }
 
-    /// Drops the tier, usage and feedback rows of a lineage that no node has,
+    /// Drops the tier, usage, feedback and ranking log rows of a lineage that no node has,
     /// as after the sweep deleted them all. Returns how many rows went.
     pub async fn prune_tier_state(&self) -> Result<u64> {
         let mut removed = 0;
-        for table in ["item_tier", "item_usage_events", "item_feedback"] {
+        for table in [
+            "item_tier",
+            "item_usage_events",
+            "item_feedback",
+            "ranking_examples",
+            "ranking_signals",
+        ] {
             let sql = format!(
                 "DELETE FROM {table} WHERE NOT EXISTS (
                    SELECT 1 FROM node_lineage WHERE lineage_key = {table}.lineage_key)"

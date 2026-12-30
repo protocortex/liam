@@ -15,7 +15,8 @@ use liam_log::LogOffset;
 use super::support::{
     count, cursor, cursor_offset, edge, edge_write, event, fact, fact_at, has_node, node,
     node_write, offset_pair, quarantined, record_counts, snapshot, tombstone, Env, StubEmbedder,
-    EDGE_COLUMNS, NODE_COLUMNS, ONE_SEGMENT, SEGMENT_PER_EVENT,
+    EDGE_COLUMNS, NODE_COLUMNS, ONE_SEGMENT, RANKING_EXAMPLE_SQL, RANKING_SIGNAL_SQL,
+    SEGMENT_PER_EVENT,
 };
 use super::*;
 use crate::error::MismatchSource;
@@ -752,7 +753,7 @@ async fn rebuild_without_an_embedder_reports_the_nodes_pending_instead_of_failin
 /// Puts a row in every table a rebuild empties but `nodes`, `edges`,
 /// `node_events` and `log_hash_index`, which `populate` fills, and names the
 /// tables it did.
-async fn seed_derived_tables(live: &Opened) -> [&'static str; 27] {
+async fn seed_derived_tables(live: &Opened) -> [&'static str; 29] {
     let g = &live.graph;
     let node_id = g
         .backend
@@ -817,6 +818,12 @@ async fn seed_derived_tables(live: &Opened) -> [&'static str; 27] {
     ] {
         g.backend.execute(sql, &[]).await.unwrap();
     }
+    for sql in [RANKING_EXAMPLE_SQL, RANKING_SIGNAL_SQL] {
+        g.backend
+            .execute(sql, &["n:1:x".into(), "recall-r".into()])
+            .await
+            .unwrap();
+    }
     [
         "node_community",
         "cluster_state",
@@ -827,6 +834,8 @@ async fn seed_derived_tables(live: &Opened) -> [&'static str; 27] {
         "item_usage_events",
         "usage_epochs",
         "item_feedback",
+        "ranking_examples",
+        "ranking_signals",
         "derivation_backfill_state",
         "entity_mention_state",
         "log_quarantine",

@@ -443,6 +443,18 @@ pub(super) async fn count<B: Backend>(g: &Graph<B>, table: &str) -> i64 {
     rows[0].get_i64(0).unwrap()
 }
 
+/// One `ranking_examples` row for lineage `?1` in recall `?2`.
+pub(super) const RANKING_EXAMPLE_SQL: &str = "INSERT INTO ranking_examples
+    (recall_id, position, lineage_key, at, feature_version, shown, expanded, vector_used,
+     filtered, lexical_rank, vector_rank, cold_rank, bm25, vector_similarity, rrf, feedback,
+     confidence, score, age_ms, content_chars, query_terms, matched_terms)
+    VALUES (?2, 0, ?1, 1, 1, 1, 0, 0, 0, NULL, NULL, NULL, NULL, NULL, 0.5, 0.0, 0.5, 0.5, 1,
+            10, 2, 1)";
+
+/// One `ranking_signals` row for lineage `?1` in recall `?2`.
+pub(super) const RANKING_SIGNAL_SQL: &str = "INSERT INTO ranking_signals
+    (recall_id, lineage_key, source, correct, at) VALUES (?2, ?1, 'verdict', 1, 1)";
+
 /// `None` when the cursor row does not exist yet; otherwise its log id and
 /// last applied offset (`None` while the offsets are still NULL).
 pub(super) async fn cursor<B: Backend>(g: &Graph<B>) -> Option<(String, Option<(i64, i64)>)> {
