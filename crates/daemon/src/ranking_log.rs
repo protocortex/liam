@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::RankingConfig;
+use crate::mcp::feedback::Throttle;
 
 /// Messages the queue holds before a new one is dropped.
 pub const QUEUE_CAPACITY: usize = 32;
@@ -29,6 +30,10 @@ pub const RECENT_RECALL_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
 /// The version of the feature set a row holds, so a trainer can tell rows apart.
 pub const FEATURE_VERSION: u32 = 1;
+
+/// Save signals one producer may send in an hour, `replaced` and `linked`
+/// together.
+pub const SAVE_SIGNALS_PER_PRODUCER_PER_HOUR: u32 = 240;
 
 /// How often the task prunes, besides at start and after a run of recalls.
 pub const PRUNE_PERIOD: Duration = Duration::from_secs(60 * 60);
@@ -332,6 +337,8 @@ pub struct RankingLog {
     sender: mpsc::Sender<LogMessage>,
     dropped: Arc<AtomicU64>,
     recent: Mutex<VecDeque<(String, Instant)>>,
+    /// The save signals each producer has sent this hour, shared by every clone.
+    save_throttle: Arc<Mutex<Throttle>>,
 }
 
 /// The receiving end of the queue, with the count of messages it dropped.
@@ -348,6 +355,9 @@ impl RankingLog {
             sender,
             dropped: Arc::clone(&dropped),
             recent: Mutex::new(VecDeque::new()),
+            save_throttle: Arc::new(Mutex::new(Throttle::new(
+                SAVE_SIGNALS_PER_PRODUCER_PER_HOUR,
+            ))),
         };
         (log, RankingQueue { receiver, dropped })
     }
@@ -365,14 +375,48 @@ impl RankingLog {
         }
     }
 
+    /// Queues a signal from a save, as `send_signal` does, unless `producer`
+    /// has used its save signals for this hour. A save with no recent recall
+    /// uses none of the limit.
+    pub fn send_save_signal(
+        &self,
+        producer: &str,
+        node_id: NodeId,
+        source: SignalSource,
+        at: Millis,
+        now: Instant,
+    ) {
+        let recall_ids = self.recent(now);
+        if recall_ids.is_empty() {
+            return;
+        }
+        let admitted = self
+            .save_throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(producer, now);
+        if admitted.is_ok() {
+            self.queue_signal(node_id, source, at, recall_ids);
+        }
+    }
+
     /// Queues a signal for `node_id`, crediting this connection's recent
     /// recalls, without waiting. Nothing is queued when there are none, and a
     /// full or closed queue drops it.
     pub fn send_signal(&self, node_id: NodeId, source: SignalSource, at: Millis, now: Instant) {
         let recall_ids = self.recent(now);
-        if recall_ids.is_empty() {
-            return;
+        if !recall_ids.is_empty() {
+            self.queue_signal(node_id, source, at, recall_ids);
         }
+    }
+
+    fn queue_signal(
+        &self,
+        node_id: NodeId,
+        source: SignalSource,
+        at: Millis,
+        recall_ids: Vec<String>,
+    ) {
         self.try_send(LogMessage::Signal(RankingSignal {
             node_id,
             source,
@@ -414,14 +458,15 @@ impl RankingLog {
     }
 }
 
-/// A clone shares the queue and the drop count, but starts with no recent
-/// recalls, because those belong to one connection.
+/// A clone shares the queue, the drop count and the save limit, but starts with
+/// no recent recalls, because those belong to one connection.
 impl Clone for RankingLog {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
             dropped: Arc::clone(&self.dropped),
             recent: Mutex::new(VecDeque::new()),
+            save_throttle: Arc::clone(&self.save_throttle),
         }
     }
 }

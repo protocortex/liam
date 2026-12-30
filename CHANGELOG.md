@@ -8,7 +8,7 @@ All notable changes to LIAM are recorded here. The format follows
 
 ### Added
 
-- `recall` logs the memories it ranked, with the columns of its score, in a ranking log in the database. It holds numbers and the lineage key, no query or memory text, and the key can hold a subject, scope and producer name. `ranking.log_examples = false` turns it off. `liamd delete` removes a subject's rows. See [Ranking](docs/concepts/ranking.md).
+- `recall` logs the memories it ranked, with the columns of its score, in a ranking log in the database. It holds numbers and the lineage key, no query or memory text, and the key can hold a subject, scope and producer name. `ranking.log_examples = false` turns it off. `liamd delete` removes a subject's rows. It also records weak hints from saves: a `replaced` signal when `remember` gives a shown memory a new version, and a `linked` signal when `remember` or `relate` links one, up to 240 an hour for each producer. The replies of `remember` and `relate` do not change. See [Ranking](docs/concepts/ranking.md).
 
 ## [0.2.2] - 2026-12-25
 

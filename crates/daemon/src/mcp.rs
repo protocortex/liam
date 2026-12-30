@@ -37,8 +37,9 @@ mod test_doubles;
 #[cfg(test)]
 mod usage_tests;
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::idle_release::Activity;
@@ -46,7 +47,9 @@ use liam_daemon::idle_release::Activity;
 use liam_model::Embedder;
 use liam_model::TextKind;
 use liam_store::types::{EpisodeEdge, EpisodeRef};
-use liam_store::{relation, DefaultGraph, Millis, NewNode, NodeId, Query, Vocabulary};
+use liam_store::{
+    relation, DefaultGraph, Millis, NewNode, NodeId, Query, SignalSource, Vocabulary,
+};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
@@ -62,7 +65,7 @@ Use `facts` to list what is held about one subject, and `relate` to link two mem
 Do not store secrets, credentials or personal data.";
 
 use self::delete::DeleteArgs;
-use self::episode::{resolved_id, validate_episode, EpisodeArgs};
+use self::episode::{existing_refs, resolved_id, validate_episode, EpisodeArgs};
 use self::facts::FactsArgs;
 use self::feedback::{Feedback, FeedbackArgs};
 use self::metrics::MetricsArgs;
@@ -95,6 +98,30 @@ macro_rules! on_store {
             Err(error) => Err(error),
         }
     };
+}
+
+/// The store clock before a save began and after it finished.
+#[derive(Clone, Copy)]
+struct SaveWindow {
+    started: Millis,
+    finished: Millis,
+}
+
+/// Runs `save` and times it on the store's own clock, in the one hold of the
+/// store the caller already has, so a save waits on nothing extra.
+async fn timed_save<T>(
+    store: &DefaultGraph,
+    save: impl Future<Output = liam_store::Result<T>>,
+) -> liam_store::Result<(T, SaveWindow)> {
+    let started = store.now();
+    let saved = save.await?;
+    Ok((
+        saved,
+        SaveWindow {
+            started,
+            finished: store.now(),
+        },
+    ))
 }
 
 // Declared after `on_store!` so the module can use the macro.
@@ -721,6 +748,35 @@ impl MemoryServer {
         Ok((hits, searched_at))
     }
 
+    /// Tells the ranking log that `nodes` replaced an earlier version.
+    fn signal_replaced<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
+        let source = SignalSource::Replaced {
+            save_started: window.started,
+        };
+        self.signal_saved(nodes, source, window.finished);
+    }
+
+    /// Tells the ranking log that `nodes` were linked to something new.
+    fn signal_linked<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
+        self.signal_saved(nodes, SignalSource::Linked, window.finished);
+    }
+
+    fn signal_saved<'a>(
+        &self,
+        nodes: impl IntoIterator<Item = &'a NodeId>,
+        source: SignalSource,
+        at: Millis,
+    ) {
+        let Some(log) = &self.ranking_log else {
+            return;
+        };
+        let producer = self.producer();
+        let now = Instant::now();
+        for node in nodes {
+            log.send_save_signal(&producer, node.clone(), source, at, now);
+        }
+    }
+
     /// Makes the results a client is shown ones it can give a verdict on.
     fn issue_handles<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>) {
         if let Some(feedback) = &self.feedback {
@@ -888,12 +944,17 @@ impl MemoryServer {
                 args.subject,
             );
             let write = if has_subject {
-                on_store!(self, |store| store.upsert_by(node))
+                on_store!(self, |store| timed_save(&store, store.upsert_by(node)))
             } else {
-                on_store!(self, |store| store.insert(node))
+                on_store!(self, |store| timed_save(&store, store.insert(node)))
             };
             return match write {
-                Ok(id) => ToolReply::ok(format!("remembered {}", id.as_str())),
+                Ok((id, window)) => {
+                    if has_subject {
+                        self.signal_replaced([&id], window);
+                    }
+                    ToolReply::ok(format!("remembered {}", id.as_str()))
+                }
                 Err(e) => ToolReply::failed(format!("remember failed: {e}")),
             };
         };
@@ -950,6 +1011,10 @@ impl MemoryServer {
         // `scope`. Cheap to clone at this size: episodes are capped at
         // `MAX_EPISODE_ITEMS`.
         let scope = args.scope;
+        let mut subject_indices = Vec::new();
+        if args.subject.is_some() {
+            subject_indices.push(0);
+        }
         let top = NewNode::now(args.kind, args.label, args.content)
             .pipe_embedding(embedding)
             .with_producer(self.producer());
@@ -964,6 +1029,9 @@ impl MemoryServer {
         nodes.push(top);
 
         for fact in episode.facts {
+            if fact.subject.is_some() {
+                subject_indices.push(nodes.len());
+            }
             let embedding = match self.embed_document(&fact.content).await {
                 Ok(v) => v,
                 Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
@@ -1007,8 +1075,16 @@ impl MemoryServer {
             })
             .collect();
 
-        match on_store!(self, |store| store.ingest_episode(nodes, edges)) {
-            Ok(result) => {
+        match on_store!(self, |store| timed_save(
+            &store,
+            store.ingest_episode(nodes, edges)
+        )) {
+            Ok((result, window)) => {
+                self.signal_replaced(
+                    subject_indices.iter().map(|index| &result.node_ids[*index]),
+                    window,
+                );
+                self.signal_linked(existing_refs(&refs), window);
                 // Only a fresh `entity:N` from THIS episode triggers
                 // resynthesis; a handle-referenced existing entity does not.
                 let entity_start = 1 + fact_count;
@@ -1354,12 +1430,18 @@ impl MemoryServer {
         }
         // The edge id is dropped rather than echoed. Nothing takes one as
         // input, and a ULID costs 19 tokens in the reply for no reachable use.
-        match on_store!(self, |store| store.relate(&from, &to, &kind)) {
-            Ok(_) => ToolReply::ok(format!(
-                "related {} -{kind}-> {}",
-                from.handle(),
-                to.handle()
-            )),
+        match on_store!(self, |store| timed_save(
+            &store,
+            store.relate(&from, &to, &kind)
+        )) {
+            Ok((_, window)) => {
+                self.signal_linked([&from, &to], window);
+                ToolReply::ok(format!(
+                    "related {} -{kind}-> {}",
+                    from.handle(),
+                    to.handle()
+                ))
+            }
             Err(e) => ToolReply::failed(format!("relate failed: {e}")),
         }
     }

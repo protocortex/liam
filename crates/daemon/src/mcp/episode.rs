@@ -106,6 +106,19 @@ pub(super) fn resolved_id(r: &EpisodeRef, node_ids: &[liam_store::NodeId]) -> St
     }
 }
 
+/// The stored memories the edges name, each once, in the order first named.
+pub(super) fn existing_refs(refs: &[(EpisodeRef, EpisodeRef)]) -> Vec<&liam_store::NodeId> {
+    let mut existing: Vec<&liam_store::NodeId> = Vec::new();
+    for reference in refs.iter().flat_map(|(from, to)| [from, to]) {
+        if let EpisodeRef::Existing(id) = reference {
+            if !existing.contains(&id) {
+                existing.push(id);
+            }
+        }
+    }
+    existing
+}
+
 /// `remember`'s syntactic validation pass for an `episode`: every fact's
 /// content/confidence/attributes, then every edge's kind and from/to syntax,
 /// accumulating every problem instead of stopping at the first. Pure and

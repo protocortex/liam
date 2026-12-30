@@ -721,3 +721,143 @@ async fn a_thousand_signals_do_not_count_toward_the_prune_after_recalls() {
     assert_eq!(sink.signals.lock().unwrap().len(), 1_000);
     assert_eq!(sink.prunes(), 1);
 }
+
+const PRODUCER: &str = "agent-a";
+const OTHER_PRODUCER: &str = "agent-b";
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const SAVE_QUEUE: usize = 400;
+const REPLACED: SignalSource = SignalSource::Replaced {
+    save_started: Millis(9_000_000),
+};
+
+fn save_signal(log: &RankingLog, producer: &str, now: Instant) {
+    log.send_save_signal(
+        producer,
+        NodeId::from_raw("node-1"),
+        REPLACED,
+        SIGNAL_AT,
+        now,
+    );
+}
+
+fn send_saves(log: &RankingLog, producer: &str, count: u32, now: Instant) {
+    for _ in 0..count {
+        save_signal(log, producer, now);
+    }
+}
+
+fn queued_signals(queue: &mut RankingQueue) -> usize {
+    let mut signals = 0;
+    while let Ok(message) = queue.receiver.try_recv() {
+        if matches!(message, LogMessage::Signal(_)) {
+            signals += 1;
+        }
+    }
+    signals
+}
+
+#[test]
+fn a_save_signal_queues_with_the_recent_recalls_the_source_and_the_time() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(CAPACITY + 1);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    next_recall_id(&mut queue);
+
+    // Act
+    save_signal(&log, PRODUCER, now);
+
+    // Assert
+    let signal = next_signal(&mut queue);
+    assert_eq!(signal.recall_ids, vec!["first"]);
+    assert_eq!(signal.source, REPLACED);
+    assert_eq!(signal.at, SIGNAL_AT);
+}
+
+#[test]
+fn the_241st_save_signal_in_an_hour_is_not_queued_and_a_verdict_still_is() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+
+    // Act
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR + 1, now);
+    signal(&log, "node-1", now);
+
+    // Assert
+    let queued = queued_signals(&mut queue);
+    assert_eq!(queued, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR as usize + 1);
+    assert_eq!(log.dropped(), 0);
+}
+
+#[test]
+fn a_save_signal_is_queued_again_an_hour_after_the_first_of_the_limit() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR + 1, now);
+    queued_signals(&mut queue);
+    let later = now + HOUR;
+    log.send(recall("second"), later);
+
+    // Act
+    save_signal(&log, PRODUCER, later);
+
+    // Assert
+    assert_eq!(queued_signals(&mut queue), 1);
+}
+
+#[test]
+fn a_save_with_no_recent_recall_uses_none_of_the_limit() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR * 2, now);
+    log.send(recall("first"), now);
+
+    // Act
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR, now);
+
+    // Assert
+    assert_eq!(
+        queued_signals(&mut queue),
+        SAVE_SIGNALS_PER_PRODUCER_PER_HOUR as usize
+    );
+}
+
+#[test]
+fn two_producers_have_separate_save_limits() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR, now);
+    queued_signals(&mut queue);
+
+    // Act
+    save_signal(&log, PRODUCER, now);
+    save_signal(&log, OTHER_PRODUCER, now);
+
+    // Assert
+    assert_eq!(queued_signals(&mut queue), 1);
+}
+
+#[test]
+fn a_clone_of_the_log_shares_the_save_limit_of_a_producer() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR, now);
+    queued_signals(&mut queue);
+    let other_connection = log.clone();
+    other_connection.send(recall("second"), now);
+
+    // Act
+    save_signal(&other_connection, PRODUCER, now);
+
+    // Assert
+    assert_eq!(queued_signals(&mut queue), 0);
+}

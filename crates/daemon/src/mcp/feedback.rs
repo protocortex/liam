@@ -81,24 +81,24 @@ impl fmt::Display for FeedbackError {
     }
 }
 
-/// Caps how many verdicts one producer gives in an hour. Clients that do not
-/// name themselves share one producer, and so one budget.
-pub(super) struct Throttle {
+/// Caps how many events of one kind a producer gives in an hour. Clients that do
+/// not name themselves share one producer, and so one budget.
+pub(crate) struct Throttle {
     per_hour: u32,
     given: HashMap<String, VecDeque<Instant>>,
 }
 
 impl Throttle {
-    pub(super) fn new(per_hour: u32) -> Self {
+    pub(crate) fn new(per_hour: u32) -> Self {
         Self {
             per_hour,
             given: HashMap::new(),
         }
     }
 
-    /// Counts a verdict by `producer` at `now`, or says how long until one
+    /// Counts an event by `producer` at `now`, or says how long until one
     /// more is allowed.
-    pub(super) fn admit(&mut self, producer: &str, now: Instant) -> Result<(), Duration> {
+    pub(crate) fn admit(&mut self, producer: &str, now: Instant) -> Result<(), Duration> {
         let recent = self.given.entry(producer.to_string()).or_default();
         while let Some(&oldest) = recent.front() {
             if now.saturating_duration_since(oldest) < THROTTLE_WINDOW {
