@@ -515,6 +515,15 @@ async fn serve_until(
     let maintenance = spawn_gc(&config, job, run_now);
     let _start_release = release_after_start(Arc::clone(&relief));
     let _idle_release = spawn_idle_release(activity, relief, shutdown.token());
+    let (log, ranking_task) = ranking_log::start(
+        &config.ranking,
+        server.shared_store() as Arc<dyn ranking_log::RankingSink>,
+    );
+    let server = match log {
+        Some(log) => server.with_ranking_log(log),
+        None => server,
+    };
+    let ranking_run = ranking_log::RankingLogRun::start(ranking_task);
     let usage_flush = usage.map(|recorder| {
         UsageFlush::start(UsageFlusher::new(
             recorder,
@@ -546,7 +555,14 @@ async fn serve_until(
         ),
         cli::Mode::Stdio => serve_stdio(server, shutdown.token()).await,
     };
-    stop_background_tasks(&shutdown, usage_flush, maintenance, compactor).await;
+    stop_background_tasks(
+        &shutdown,
+        usage_flush,
+        Some(ranking_run),
+        maintenance,
+        compactor,
+    )
+    .await;
     truncate_wal_on_stop(&stopping_shared).await;
     match (served, shutdown.failure()) {
         (Err(error), _) | (Ok(()), Some(error)) => Err(error),
@@ -593,21 +609,33 @@ async fn truncate_wal_on_stop(shared: &SharedStore) {
     }
 }
 
-/// Flushes the usage counts once the transports have drained, then stops the
-/// maintenance loop, whose server handle is the last one that keeps
-/// the store alive, then asks the compactor to stop and waits for the compaction it is running.
+/// Flushes the usage counts and writes the queued ranking log once the
+/// transports have drained, then stops the maintenance loop, whose server handle
+/// is the last one that keeps the store alive, then asks the compactor to stop
+/// and waits for the compaction it is running.
 /// Both are bounded: a queued or interrupted compaction is redone by the next
 /// start.
 async fn stop_background_tasks(
     shutdown: &Shutdown,
     usage_flush: Option<UsageFlush>,
+    ranking_log: Option<ranking_log::RankingLogRun>,
     maintenance: JoinHandle<()>,
     mut compactor: CompactorTask,
 ) {
-    // The transports have drained by now, and the store is still open.
-    if let Some(usage_flush) = usage_flush {
-        usage_flush.stop(USAGE_FLUSH_DEADLINE).await;
-    }
+    // The transports have drained by now, and the store is still open. The two
+    // stop together, so they share one deadline.
+    tokio::join!(
+        async {
+            if let Some(usage_flush) = usage_flush {
+                usage_flush.stop(USAGE_FLUSH_DEADLINE).await;
+            }
+        },
+        async {
+            if let Some(ranking_log) = ranking_log {
+                ranking_log.stop(USAGE_FLUSH_DEADLINE).await;
+            }
+        },
+    );
     shutdown.token().cancel();
     match tokio::time::timeout(MAINTENANCE_STOP_DEADLINE, maintenance).await {
         Ok(joined) => log_task_failure("maintenance loop", &joined),
@@ -732,6 +760,7 @@ mod tests {
     use super::*;
     use crate::maintenance::steps::{due_for_rebuild, maintenance_steps};
     use crate::maintenance::test_support::maintenance_tick;
+    use crate::ranking_log::RankingSink as _;
     use liam_daemon::consolidation::maintenance::refresh_clusters;
     use liam_store::DefaultGraph;
     use liam_store::{
@@ -866,11 +895,125 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         // Act
-        stop_background_tasks(&Shutdown::default(), None, maintenance, compactor).await;
+        stop_background_tasks(&Shutdown::default(), None, None, maintenance, compactor).await;
 
         // Assert: the paused clock only advances when every task is idle, so a
         // wait for the deadline would show here.
         assert!(started.elapsed() < COMPACTOR_DRAIN_DEADLINE);
+    }
+
+    /// A sink that never answers, as a store stuck on a lock would.
+    struct HangingSink;
+
+    #[async_trait::async_trait]
+    impl crate::ranking_log::RankingSink for HangingSink {
+        async fn put_ranking_recall(
+            &self,
+            _recall: &liam_store::RankingRecall,
+        ) -> liam_store::Result<u64> {
+            std::future::pending().await
+        }
+
+        async fn prune_ranking_log(
+            &self,
+            _before: Millis,
+            _max_rows: u64,
+        ) -> liam_store::Result<u64> {
+            std::future::pending().await
+        }
+
+        async fn ranking_log_counts(&self) -> liam_store::Result<liam_store::RankingLogCounts> {
+            std::future::pending().await
+        }
+    }
+
+    /// A recall of one saved memory, ready to queue.
+    async fn queued_recall(shared: &SharedStore) -> crate::ranking_log::LoggedRecall {
+        let store = shared.get().await.unwrap();
+        store
+            .insert(NewNode::now("fact", "zorbnax", "zorbnax content"))
+            .await
+            .unwrap();
+        let (hits, _) = store
+            .query_timed(&liam_store::Query::text("zorbnax"))
+            .await
+            .unwrap();
+        crate::ranking_log::LoggedRecall {
+            recall_id: "recall-1".to_string(),
+            at: Millis::now(),
+            vector_used: false,
+            filtered: false,
+            query: "zorbnax".to_string(),
+            shown: 1,
+            hits,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recall_queued_when_the_daemon_stops_is_written_before_it_exits() {
+        // Arrange
+        let store = DefaultGraph::open(":memory:", GraphConfig::new(8))
+            .await
+            .unwrap();
+        let shared = Arc::new(SharedStore::new(store));
+        let recall = queued_recall(&shared).await;
+        let (log, task) = crate::ranking_log::start(
+            &config::RankingConfig::default(),
+            Arc::clone(&shared) as Arc<dyn crate::ranking_log::RankingSink>,
+        );
+        let ranking = crate::ranking_log::RankingLogRun::start(task);
+        log.expect("the log is on")
+            .send(recall, std::time::Instant::now());
+        let (_sink, compactor) = idle_compactor();
+        let maintenance = tokio::spawn(async {});
+
+        // Act
+        stop_background_tasks(
+            &Shutdown::default(),
+            None,
+            Some(ranking),
+            maintenance,
+            compactor,
+        )
+        .await;
+
+        // Assert
+        let counted = shared.ranking_log_counts().await.unwrap();
+        assert_eq!((counted.recalls, counted.rows), (1, 1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ranking_log_that_will_not_stop_is_left_after_the_one_flush_deadline() {
+        // Arrange
+        let (log, queue) = crate::ranking_log::RankingLog::new(crate::ranking_log::QUEUE_CAPACITY);
+        let task = crate::ranking_log::RankingLogTask::new(
+            queue,
+            Arc::new(HangingSink),
+            crate::ranking_log::RankingLimits {
+                retention_days: 1,
+                max_rows: 32,
+            },
+        );
+        let ranking = crate::ranking_log::RankingLogRun::start(task);
+        let (_sink, compactor) = idle_compactor();
+        let maintenance = tokio::spawn(async {});
+        let started = tokio::time::Instant::now();
+
+        // Act
+        stop_background_tasks(
+            &Shutdown::default(),
+            None,
+            Some(ranking),
+            maintenance,
+            compactor,
+        )
+        .await;
+
+        // Assert
+        let waited = started.elapsed();
+        assert!(waited >= USAGE_FLUSH_DEADLINE, "{waited:?}");
+        assert!(waited < USAGE_FLUSH_DEADLINE * 2, "{waited:?}");
+        drop(log);
     }
 
     #[tokio::test]

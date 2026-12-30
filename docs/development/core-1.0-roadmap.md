@@ -137,7 +137,7 @@ Use general structured source records as the minimum integration interface. Git-
 
 ### 5.5 Retrieval and exact facts
 
-Implement the core strategy work in #509-515 and core retrieval evaluation in #518. Retain existing ranked hybrid recall and optional model semantics. #643 adds a distinct complete query surface with typed predicates, authorisation, separate valid-time and transaction-time cutoffs, revision selection, stable pagination, evidence, conflict semantics and explicit completeness.
+Implement the core strategy work in #509-515 and core retrieval evaluation in #518. Retain existing ranked hybrid recall and optional model semantics. The ranking log records each recall's candidates and score columns for later ranking measurement; see [ranking](../concepts/ranking.md). #643 adds a distinct complete query surface with typed predicates, authorisation, separate valid-time and transaction-time cutoffs, revision selection, stable pagination, evidence, conflict semantics and explicit completeness.
 
 Do not present ranked retrieval as exhaustive. A downstream optimiser or simulator must receive every authorised matching fact from a consistent snapshot, or an explicit error/incomplete outcome. Preserve the distinction between an asserted fact, a verified source-backed fact and an inference. Define how contradictory claims are returned instead of silently resolving them with similarity or confidence scores.
 

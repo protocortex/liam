@@ -2,11 +2,6 @@
 //! The ranking log's write path: recalls are queued without waiting, then one
 //! task turns them into rows and writes them.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "nothing sends a recall or starts the task yet")
-)]
-
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -17,13 +12,17 @@ use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::lexical::terms;
 use liam_store::{ExplainedHit, Millis, RankingLogCounts, RankingRecall, RankingRow};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+use crate::config::RankingConfig;
 
 /// Recalls the queue holds before a new one is dropped.
 pub const QUEUE_CAPACITY: usize = 32;
 /// Most recent recall ids a connection keeps.
 pub const RECENT_RECALL_LIMIT: usize = 32;
 /// How long a recall stays recent.
+#[cfg_attr(not(test), expect(dead_code, reason = "only `recent` reads it"))]
 pub const RECENT_RECALL_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
 /// The version of the feature set a row holds, so a trainer can tell rows apart.
@@ -84,6 +83,9 @@ pub struct RankingLogTask {
     queue: RankingQueue,
     sink: Arc<dyn RankingSink>,
     limits: RankingLimits,
+    /// A sender kept so that the queue does not close while the task only
+    /// prunes.
+    held_open: Option<RankingLog>,
 }
 
 impl RankingLogTask {
@@ -92,6 +94,7 @@ impl RankingLogTask {
             queue,
             sink,
             limits,
+            held_open: None,
         }
     }
 
@@ -155,7 +158,11 @@ impl RankingLogTask {
         let rows: Vec<RankingRow> = recall
             .hits
             .iter()
-            .map(|hit| features(&recall.query, hit, recall.at))
+            .enumerate()
+            .map(|(position, hit)| RankingRow {
+                shown: position < recall.shown,
+                ..features(&recall.query, hit, recall.at)
+            })
             .collect();
         let expected = rows.len() as u64;
         let stored = RankingRecall {
@@ -214,6 +221,62 @@ impl RankingLogTask {
     }
 }
 
+/// Builds the task for `config`, and the log the server queues recalls with.
+/// With `log_examples` off there is no log, and the task only prunes.
+pub fn start(
+    config: &RankingConfig,
+    sink: Arc<dyn RankingSink>,
+) -> (Option<RankingLog>, RankingLogTask) {
+    let limits = RankingLimits {
+        retention_days: config.log_retention_days,
+        max_rows: config.log_max_rows,
+    };
+    let (log, queue) = RankingLog::new(QUEUE_CAPACITY);
+    let mut task = RankingLogTask::new(queue, sink, limits);
+    if config.log_examples {
+        (Some(log), task)
+    } else {
+        task.held_open = Some(log);
+        (None, task)
+    }
+}
+
+/// A running task and what stops it.
+pub struct RankingLogRun {
+    task: JoinHandle<RankingLogReport>,
+    stop: CancellationToken,
+}
+
+impl RankingLogRun {
+    pub fn start(task: RankingLogTask) -> Self {
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(task.run(stop.clone()));
+        Self { task, stop }
+    }
+
+    #[cfg(test)]
+    fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    /// Stops the task after it writes what is queued, waiting up to `deadline`.
+    /// Call it once the requests have drained, so their recalls are queued.
+    pub async fn stop(self, deadline: Duration) {
+        self.stop.cancel();
+        match tokio::time::timeout(deadline, self.task).await {
+            Ok(Ok(report)) => tracing::debug!(
+                recalls_written = report.recalls_written,
+                dropped = report.dropped,
+                "the ranking log stopped"
+            ),
+            Ok(Err(error)) => tracing::error!(%error, "the ranking log task ended abnormally"),
+            Err(_) => {
+                tracing::warn!("the ranking log is still writing; queued recalls are lost at exit");
+            }
+        }
+    }
+}
+
 /// One recall on its way to the log, with the time and id its caller gave it.
 pub struct LoggedRecall {
     pub recall_id: String,
@@ -221,6 +284,8 @@ pub struct LoggedRecall {
     pub vector_used: bool,
     pub filtered: bool,
     pub query: String,
+    /// How many of the first hits the reply showed.
+    pub shown: usize,
     pub hits: Vec<ExplainedHit>,
 }
 
@@ -264,6 +329,10 @@ impl RankingLog {
     }
 
     /// The ids of the recalls this connection queued in the last 30 minutes.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing credits a recall by its id yet")
+    )]
     pub fn recent(&self, now: Instant) -> Vec<String> {
         let mut recent = self.recent_ids();
         while let Some((_, queued_at)) = recent.front() {
@@ -276,6 +345,7 @@ impl RankingLog {
     }
 
     /// Recalls dropped so far, by this log and every clone of it.
+    #[cfg(test)]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -308,7 +378,7 @@ pub fn query_term_count(query: &str) -> usize {
 }
 
 /// The features of one ranked hit at recall time `at`. `shown` is left off for
-/// the caller, which knows what the reply held.
+/// the caller, which knows how many hits the reply held.
 pub fn features(query: &str, hit: &ExplainedHit, at: Millis) -> RankingRow {
     let content = hit.hit.retrieved.as_text();
     let in_hit = distinct_terms(&format!("{} {content}", hit.hit.label));
@@ -332,5 +402,7 @@ pub fn features(query: &str, hit: &ExplainedHit, at: Millis) -> RankingRow {
     }
 }
 
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;

@@ -80,6 +80,7 @@ use crate::maintenance::page::{embed_if_loaded, PageBuilder};
 use crate::maintenance::steps::TickDeps;
 use crate::metrics::recorder::{Metrics, ToolTimer};
 use crate::metrics::sink::{Stage, Tool};
+use crate::ranking_log::{LoggedRecall, RankingLog};
 use crate::recall::{candidate_pool, clamp_recall_k, lexical_text};
 use crate::render;
 use crate::tiering::usage::UsageRecorder;
@@ -468,6 +469,9 @@ pub struct MemoryServer {
     /// Where `recall` reports its timings, when metrics are on.
     metrics: Option<Arc<Metrics>>,
     activity: Option<Arc<Activity>>,
+    /// Where `recall` queues its ranked hits for the ranking log. A clone
+    /// shares the queue and starts with no recent recalls.
+    ranking_log: Option<RankingLog>,
     /// Requests being served, across this server and every clone of it.
     in_flight: Arc<InFlight>,
     tool_router: rmcp::handler::server::tool::ToolRouter<Self>,
@@ -585,6 +589,7 @@ impl MemoryServer {
             consolidator: None,
             metrics: None,
             activity: None,
+            ranking_log: None,
             in_flight: InFlight::new(),
             tool_router: Self::tool_router(),
         }
@@ -643,6 +648,12 @@ impl MemoryServer {
         )
     }
 
+    /// Queues each recall for the ranking log.
+    pub(crate) fn with_ranking_log(mut self, log: RankingLog) -> Self {
+        self.ranking_log = Some(log);
+        self
+    }
+
     /// Lets the producers `admin` lists call `delete` and `consolidate`.
     pub(crate) fn with_admin(mut self, admin: AdminConfig) -> Self {
         self.admin = Arc::new(admin);
@@ -696,15 +707,18 @@ impl MemoryServer {
     async fn explained(
         &self,
         q: &Query,
-    ) -> Result<Vec<liam_store::ExplainedHit>, liam_store::Error> {
+    ) -> Result<(Vec<liam_store::ExplainedHit>, Millis), liam_store::Error> {
         let started = self.stage_start();
-        let searched = on_store!(self, |store| store.query_timed(q));
+        let searched = on_store!(self, |store| async {
+            let found = store.query_timed(q).await;
+            found.map(|(hits, timings)| (hits, timings, store.now()))
+        });
         self.stage_end(Stage::StoreSearch, started);
-        let (hits, timings) = searched?;
+        let (hits, timings, searched_at) = searched?;
         if let Some(metrics) = &self.metrics {
             metrics.record_arms(timings);
         }
-        Ok(hits)
+        Ok((hits, searched_at))
     }
 
     /// Makes the results a client is shown ones it can give a verdict on.
@@ -1196,8 +1210,10 @@ impl MemoryServer {
         }
         let deadline = self.retrieval_deadline();
         let k = clamp_recall_k(args.k);
+        let filtered = args.kind.is_some() || args.scope.is_some();
         let retrieve = async {
             let (embedding, embed_degraded) = self.embed_or_degrade("recall", &args.query).await;
+            let vector_used = embedding.is_some();
             let q = build_query(
                 &lexical_text(&args.query),
                 Some(candidate_pool(k)),
@@ -1206,17 +1222,19 @@ impl MemoryServer {
                 embedding,
                 args.as_of,
             );
-            (self.explained(&q).await, embed_degraded)
+            (self.explained(&q).await, embed_degraded, vector_used)
         };
-        let (hits, embed_degraded) = match until_interrupted(deadline, &cancel, retrieve).await {
-            Ok((Ok(h), degraded)) => (h, degraded),
-            Ok((Err(e), _)) => return ToolReply::failed(format!("recall failed: {e}")),
-            Err(why) => return self.interruption_reply("recall", why),
-        };
+        let ((hits, recalled_at), embed_degraded, vector_used) =
+            match until_interrupted(deadline, &cancel, retrieve).await {
+                Ok((Ok(h), degraded, vector_used)) => (h, degraded, vector_used),
+                Ok((Err(e), _, _)) => return ToolReply::failed(format!("recall failed: {e}")),
+                Err(why) => return self.interruption_reply("recall", why),
+            };
         if hits.is_empty() {
             return with_reasons(ToolReply::ok("no relevant memory"), [embed_degraded]);
         }
-        let shown = &hits[..hits.len().min(k)];
+        let shown_count = hits.len().min(k);
+        let shown = &hits[..shown_count];
         // Usage and handles cover only the hits returned, not the wider pool.
         self.record_usage(shown.iter().filter(|h| !h.expanded).map(|h| &h.hit.id));
         self.issue_handles(shown.iter().map(|h| &h.hit.id));
@@ -1253,6 +1271,21 @@ impl MemoryServer {
             })
             .collect::<Vec<_>>()
             .join("\n\n");
+        // A recall of a past state did not rank what the store holds now.
+        if let (Some(log), None) = (&self.ranking_log, args.as_of) {
+            log.send(
+                LoggedRecall {
+                    recall_id: ulid::Ulid::generate().to_string(),
+                    at: recalled_at,
+                    vector_used,
+                    filtered,
+                    query: args.query,
+                    shown: shown_count,
+                    hits,
+                },
+                std::time::Instant::now(),
+            );
+        }
         with_reasons(ToolReply::ok(text), [embed_degraded])
     }
 

@@ -24,6 +24,10 @@
 //!   cargo test --release -p liam-daemon --bin liamd -- --ignored --nocapture recall_bench
 //!   ```
 //!
+//! `LIAM_RECALL_BENCH_LOG_EXAMPLES` (`true` or `false`, default `true`) turns the
+//! ranking log on or off for the real tier, so two runs show what logging
+//! costs a recall.
+//!
 //! The metrics sink keeps the latest 50 samples per stage, so percentiles
 //! describe the last 50 recalls of a phase however many runs are asked for.
 
@@ -42,6 +46,7 @@ use crate::mcp::{MemoryServer, RecallArgs, RememberArgs};
 use crate::metrics::monotonic::Monotonic;
 use crate::metrics::recorder::Metrics;
 use crate::metrics::sink::{MemorySink, MetricsSink, Stage, Tool};
+use crate::ranking_log::{self, RankingLogRun, RankingSink as _};
 use crate::tiering::usage::UsageRecorder;
 use crate::tool_eval::labels_in_order;
 
@@ -49,6 +54,11 @@ use crate::tool_eval::labels_in_order;
 const RUNS_ENV: &str = "LIAM_RECALL_BENCH_RUNS";
 /// The environment variable that overrides the model cache directory.
 const CACHE_DIR_ENV: &str = "LIAM_RECALL_BENCH_CACHE_DIR";
+/// The environment variable that turns the ranking log on or off.
+#[cfg(test)]
+const LOG_EXAMPLES_ENV: &str = "LIAM_RECALL_BENCH_LOG_EXAMPLES";
+/// How long the bench waits for the ranking log to write what is queued.
+const LOG_STOP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Recalls per phase in the real tier unless `RUNS_ENV` says otherwise.
 const DEFAULT_REAL_RUNS: usize = 50;
 /// The name of the row for the whole `recall` call, after the stages.
@@ -77,6 +87,8 @@ pub struct RecallBenchConfig {
     pub store_dir: PathBuf,
     /// A directory the store must never live under: the real `~/.liam`.
     pub forbidden_root: PathBuf,
+    /// Whether recalls are queued for the ranking log, as in the daemon.
+    pub log_examples: bool,
 }
 
 /// Latency percentiles of one stage, in milliseconds.
@@ -103,6 +115,8 @@ pub struct RecallBenchReport {
     pub store_dir: PathBuf,
     /// Recalls on an otherwise idle server.
     pub idle: PhaseReport,
+    /// Rows the ranking log holds once the run is over.
+    pub logged_rows: u64,
 }
 
 impl RecallBenchReport {
@@ -114,6 +128,7 @@ impl RecallBenchReport {
             self.store_dir.display()
         );
         let _ = writeln!(out, "nDCG@10 {:.4}", self.idle.ndcg_at_10);
+        let _ = writeln!(out, "ranking log rows {}", self.logged_rows);
         for stage in &self.idle.stages {
             let _ = writeln!(
                 out,
@@ -159,14 +174,17 @@ pub async fn run_recall_bench(
     tracing::debug!(pairs = pairs.len(), "recall bench: seeding the store");
     let server = open_server(&config.store_dir, embedder).await?;
     seed(&server, &pairs).await?;
+    let (server, ranking) = with_ranking_log(server, config.log_examples);
 
     tracing::debug!("recall bench: idle phase");
     let idle = run_phase(&server, &pairs, config.runs, &timer).await?;
+    let logged_rows = finish_ranking_log(&server, ranking).await?;
 
     Ok(RecallBenchReport {
         runs: config.runs,
         store_dir: config.store_dir.clone(),
         idle,
+        logged_rows,
     })
 }
 
@@ -195,6 +213,39 @@ fn read_pairs(path: &Path) -> anyhow::Result<Vec<Pair>> {
         path.display()
     );
     Ok(pairs)
+}
+
+/// Starts the ranking log task and gives the server its log, when `enabled`.
+fn with_ranking_log(server: MemoryServer, enabled: bool) -> (MemoryServer, Option<RankingLogRun>) {
+    if !enabled {
+        return (server, None);
+    }
+    let ranking = crate::config::RankingConfig::default();
+    let (log, task) = ranking_log::start(
+        &ranking,
+        server.shared_store() as Arc<dyn ranking_log::RankingSink>,
+    );
+    let server = match log {
+        Some(log) => server.with_ranking_log(log),
+        None => server,
+    };
+    (server, Some(RankingLogRun::start(task)))
+}
+
+/// Waits for the queued recalls to be written and counts the rows.
+async fn finish_ranking_log(
+    server: &MemoryServer,
+    ranking: Option<RankingLogRun>,
+) -> anyhow::Result<u64> {
+    if let Some(ranking) = ranking {
+        ranking.stop(LOG_STOP_DEADLINE).await;
+    }
+    let counts = server
+        .shared_store()
+        .ranking_log_counts()
+        .await
+        .context("counting the logged rows")?;
+    Ok(counts.rows)
 }
 
 async fn open_server(dir: &Path, embedder: Arc<dyn Embedder>) -> anyhow::Result<MemoryServer> {
@@ -323,6 +374,7 @@ mod tests {
             runs,
             store_dir: dir.join("store"),
             forbidden_root: dir.join("fake-home").join(".liam"),
+            log_examples: false,
         }
     }
 
@@ -418,6 +470,29 @@ mod tests {
         assert_eq!(stage(&report.idle, "total").samples, RUNS as u64);
     }
 
+    #[tokio::test]
+    async fn with_the_log_on_each_recall_is_logged_and_with_it_off_none_is() {
+        // Arrange
+        let dir = tempfile::tempdir().unwrap();
+        let off = RecallBenchConfig {
+            store_dir: dir.path().join("off"),
+            ..config(dir.path(), RUNS)
+        };
+        let on = RecallBenchConfig {
+            store_dir: dir.path().join("on"),
+            log_examples: true,
+            ..config(dir.path(), RUNS)
+        };
+
+        // Act
+        let without_log = run(&off).await.unwrap();
+        let with_log = run(&on).await.unwrap();
+
+        // Assert
+        assert_eq!(without_log.logged_rows, 0);
+        assert!(with_log.logged_rows >= RUNS as u64, "{with_log:?}");
+    }
+
     /// Real tier: prints the report for the local embedder. See
     /// the module doc for the run command.
     #[tokio::test]
@@ -440,6 +515,9 @@ mod tests {
             config.runs = runs.parse().expect("LIAM_RECALL_BENCH_RUNS is a number");
         }
         config.forbidden_root = Path::new(&std::env::var("HOME").unwrap_or_default()).join(".liam");
+        config.log_examples = std::env::var(LOG_EXAMPLES_ENV).map_or(true, |value| {
+            value.parse().expect("the switch is true or false")
+        });
 
         // Act
         let report = run_recall_bench(&config, embedder, Arc::new(InstantSource::new()))

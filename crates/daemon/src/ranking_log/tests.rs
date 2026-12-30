@@ -161,6 +161,7 @@ fn recall(id: &str) -> LoggedRecall {
         vector_used: true,
         filtered: false,
         query: "cargo".to_string(),
+        shown: 0,
         hits: vec![explained("build", "Cargo builds crates")],
     }
 }
@@ -514,4 +515,26 @@ async fn the_task_writes_the_features_of_each_hit() {
             RECALL_AT
         )]
     );
+}
+
+#[tokio::test]
+async fn the_first_shown_hits_are_marked_shown_and_the_rest_are_not() {
+    // Arrange
+    const SHOWN: usize = 2;
+    const HITS: usize = 3;
+    let sink = Arc::new(StubSink::default());
+    let (_log, task) = task_over(&sink, QUEUE_CAPACITY);
+    let message = LoggedRecall {
+        shown: SHOWN,
+        hits: vec![explained("build", "Cargo builds crates"); HITS],
+        ..recall("recall-2")
+    };
+
+    // Act
+    task.write(&message).await.unwrap();
+
+    // Assert
+    let written = sink.written.lock().unwrap();
+    let flags: Vec<bool> = written[0].rows.iter().map(|row| row.shown).collect();
+    assert_eq!(flags, vec![true, true, false]);
 }

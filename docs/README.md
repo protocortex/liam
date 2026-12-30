@@ -38,6 +38,7 @@ below.
 | [The embedder fingerprint](concepts/embedder-fingerprint.md) | How a store records which embedder wrote its vectors, and how to change it. |
 | [Reading modes and provenance](concepts/reading-modes.md) | Strict and infer reads, and the provenance line on every item. |
 | [Summaries](concepts/summaries.md) | Summary trees written from the sentence nearest each cluster centroid, their keys, and what the exit criteria prove. |
+| [Ranking and the ranking log](concepts/ranking.md) | The order formula, the columns each recall logs, what the log holds about names, the off switch, and the plan for a learned ranker. |
 | [Tiering](concepts/tiering.md) | Hot and cold memories, the utility score, and the tiering keys. |
 | [Extraction](concepts/extraction.md) | Facts derived from the log by rules, trust and arbitration, and predicates. |
 | [Consolidation](concepts/consolidation.md) | The maintenance run, its steps, rollback and exit codes. |
