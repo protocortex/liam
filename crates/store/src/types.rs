@@ -232,6 +232,80 @@ pub struct FeedbackEvent {
     pub correct: bool,
 }
 
+/// One recall as the ranking log stores it: the values its rows share, and a
+/// row for each memory it ranked, in rank order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RankingRecall {
+    pub recall_id: String,
+    pub at: Millis,
+    pub feature_version: u32,
+    pub vector_used: bool,
+    /// The recall had a `kind` or `scope` filter, so its pool differs.
+    pub filtered: bool,
+    pub query_terms: usize,
+    pub rows: Vec<RankingRow>,
+}
+
+/// One memory a recall ranked, shown or not, with the features of its score.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RankingRow {
+    pub node_id: NodeId,
+    pub shown: bool,
+    pub expanded: bool,
+    pub lexical_rank: Option<usize>,
+    pub vector_rank: Option<usize>,
+    pub cold_rank: Option<usize>,
+    pub bm25: Option<f64>,
+    pub vector_similarity: Option<f64>,
+    pub rrf: f64,
+    pub feedback: f64,
+    pub confidence: f64,
+    pub score: f64,
+    pub age_ms: i64,
+    pub content_chars: usize,
+    pub matched_terms: usize,
+}
+
+/// Where a ranking signal came from. `Replaced` carries the time the save began,
+/// because a replacement counts only when it was written after that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalSource {
+    Verdict { correct: bool },
+    Replaced { save_started: Millis },
+    Linked,
+}
+
+impl SignalSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Verdict { .. } => "verdict",
+            Self::Replaced { .. } => "replaced",
+            Self::Linked => "linked",
+        }
+    }
+}
+
+/// A later hint that a memory of a recent recall was on topic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankingSignal {
+    pub node_id: NodeId,
+    pub source: SignalSource,
+    pub at: Millis,
+    /// The recalls the signal may credit, in any order.
+    pub recall_ids: Vec<String>,
+}
+
+/// What the ranking log holds, in recalls and rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RankingLogCounts {
+    pub recalls: u64,
+    pub rows: u64,
+    pub recalls_with_verdict: u64,
+    pub recalls_with_replaced: u64,
+    pub recalls_with_linked: u64,
+    pub recalls_with_signal: u64,
+}
+
 /// A feedback event that counted, as the utility reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CountedFeedback {

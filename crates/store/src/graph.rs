@@ -68,6 +68,7 @@ mod logged_write;
 mod node_events;
 mod probe_candidates;
 mod projection;
+mod ranking_log;
 mod rebuild;
 mod reembed;
 mod replay;

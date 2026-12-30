@@ -37,6 +37,7 @@ mod mention_move;
 mod mentions_and_ranking;
 mod node_events;
 mod quant;
+mod ranking_log;
 mod ranking_ties;
 mod reads_by_id_and_time;
 mod rebuild;
