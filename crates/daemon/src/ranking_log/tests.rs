@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::Mutex;
+
+use liam_store::{
+    Derivation, Error, ExplainedHit, Hit, Millis, NodeId, RankingRow, RecordedHit, RecordedText,
+    Retrieved,
+};
+
+use super::*;
+
+const CAPACITY: usize = 1;
+const SENTINEL: &str = "zebrafish";
+const LIMITS: RankingLimits = RankingLimits {
+    retention_days: 90,
+    max_rows: 50_000,
+};
+const COUNTS: RankingLogCounts = RankingLogCounts {
+    recalls: 11,
+    rows: 22,
+    recalls_with_verdict: 3,
+    recalls_with_replaced: 4,
+    recalls_with_linked: 5,
+    recalls_with_signal: 6,
+};
+const PRUNED_ROWS: u64 = 7;
+/// Enough turns of the scheduler for the task to run everything that is ready.
+const SETTLE_YIELDS: usize = 20;
+
+const RECALL_AT: Millis = Millis(10_000_000);
+const KNOWN_SINCE: Millis = Millis(4_000_000);
+
+fn explained(label: &str, content: &str) -> ExplainedHit {
+    ExplainedHit {
+        hit: Hit {
+            id: NodeId::from_raw("node-1"),
+            kind: "fact".to_string(),
+            label: label.to_string(),
+            retrieved: Retrieved::Recorded(RecordedHit {
+                content: RecordedText::for_test(content),
+                events: Vec::new(),
+                derivation: Derivation::Recorded,
+            }),
+            attributes: serde_json::Value::Null,
+            score: 0.75,
+        },
+        lexical_rank: Some(2),
+        vector_rank: Some(5),
+        cold_rank: Some(7),
+        bm25: Some(1.5),
+        vector_similarity: Some(0.25),
+        rrf: 0.5,
+        confidence: 0.875,
+        decay: 1.0,
+        valid_from: KNOWN_SINCE,
+        expanded: true,
+        feedback: 0.125,
+    }
+}
+
+#[test]
+fn a_repeated_query_word_counts_once_and_a_hit_holding_one_of_two_words_matches_one() {
+    // Arrange
+    let query = "Cargo cargo rustc";
+    let hit = explained("build", "Cargo builds crates");
+
+    // Act
+    let terms = query_term_count(query);
+    let row = features(query, &hit, RECALL_AT);
+
+    // Assert
+    assert_eq!(terms, 2);
+    assert_eq!(row.matched_terms, 1);
+}
+
+#[test]
+fn a_query_of_punctuation_only_has_no_terms_and_no_matches() {
+    // Arrange
+    let query = "?! ... -- , ;";
+    let hit = explained("build", "Cargo builds crates");
+
+    // Act
+    let terms = query_term_count(query);
+    let row = features(query, &hit, RECALL_AT);
+
+    // Assert
+    assert_eq!(terms, 0);
+    assert_eq!(row.matched_terms, 0);
+}
+
+#[test]
+fn every_column_of_the_row_comes_from_the_hit_and_the_recall_time() {
+    // Arrange
+    let hit = explained("build", "Cargo builds crates");
+
+    // Act
+    let row = features("cargo", &hit, RECALL_AT);
+
+    // Assert
+    assert_eq!(
+        row,
+        RankingRow {
+            node_id: NodeId::from_raw("node-1"),
+            shown: false,
+            expanded: true,
+            lexical_rank: Some(2),
+            vector_rank: Some(5),
+            cold_rank: Some(7),
+            bm25: Some(1.5),
+            vector_similarity: Some(0.25),
+            rrf: 0.5,
+            feedback: 0.125,
+            confidence: 0.875,
+            score: 0.75,
+            age_ms: 6_000_000,
+            content_chars: 19,
+            matched_terms: 1,
+        }
+    );
+}
+
+#[test]
+fn a_hit_from_the_keyword_arm_alone_leaves_the_vector_columns_null() {
+    // Arrange
+    let mut hit = explained("build", "Cargo builds crates");
+    hit.vector_rank = None;
+    hit.cold_rank = None;
+    hit.vector_similarity = None;
+
+    // Act
+    let row = features("cargo", &hit, RECALL_AT);
+
+    // Assert
+    assert_eq!(row.lexical_rank, Some(2));
+    assert_eq!(row.bm25, Some(1.5));
+    assert_eq!(row.vector_rank, None);
+    assert_eq!(row.vector_similarity, None);
+}
+
+#[test]
+fn a_hit_from_the_vector_arm_alone_leaves_the_keyword_columns_null() {
+    // Arrange
+    let mut hit = explained("build", "Cargo builds crates");
+    hit.lexical_rank = None;
+    hit.bm25 = None;
+
+    // Act
+    let row = features("cargo", &hit, RECALL_AT);
+
+    // Assert
+    assert_eq!(row.lexical_rank, None);
+    assert_eq!(row.bm25, None);
+    assert_eq!(row.vector_rank, Some(5));
+    assert_eq!(row.vector_similarity, Some(0.25));
+}
+
+fn recall(id: &str) -> LoggedRecall {
+    LoggedRecall {
+        recall_id: id.to_string(),
+        at: RECALL_AT,
+        vector_used: true,
+        filtered: false,
+        query: "cargo".to_string(),
+        hits: vec![explained("build", "Cargo builds crates")],
+    }
+}
+
+#[test]
+fn a_full_queue_drops_the_recall_at_once_and_does_not_list_it_as_recent() {
+    // Arrange
+    let (log, _queue) = RankingLog::new(CAPACITY);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+
+    // Act
+    log.send(recall("second"), now);
+
+    // Assert
+    assert_eq!(log.dropped(), 1);
+    assert_eq!(log.recent(now), vec!["first".to_string()]);
+}
+
+#[test]
+fn a_clone_starts_with_no_recent_recalls_and_writes_to_the_same_queue() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(QUEUE_CAPACITY);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+
+    // Act
+    let clone = log.clone();
+    clone.send(recall("second"), now);
+
+    // Assert
+    assert!(log.recent(now).contains(&"first".to_string()));
+    assert_eq!(clone.recent(now), vec!["second".to_string()]);
+    assert_eq!(queue.receiver.try_recv().unwrap().recall_id, "first");
+    assert_eq!(queue.receiver.try_recv().unwrap().recall_id, "second");
+}
+
+#[test]
+fn a_clone_counts_its_drops_with_the_original() {
+    // Arrange
+    let (log, _queue) = RankingLog::new(CAPACITY);
+    let clone = log.clone();
+    let now = Instant::now();
+    log.send(recall("first"), now);
+
+    // Act
+    clone.send(recall("second"), now);
+
+    // Assert
+    assert_eq!(log.dropped(), 1);
+    assert_eq!(clone.dropped(), 1);
+}
+
+#[test]
+fn the_oldest_of_33_recalls_leaves_the_recent_list() {
+    // Arrange
+    let (log, _queue) = RankingLog::new(RECENT_RECALL_LIMIT + 1);
+    let now = Instant::now();
+
+    // Act
+    for n in 0..=RECENT_RECALL_LIMIT {
+        log.send(recall(&format!("recall-{n}")), now);
+    }
+
+    // Assert
+    let recent = log.recent(now);
+    assert_eq!(recent.len(), RECENT_RECALL_LIMIT);
+    assert!(!recent.contains(&"recall-0".to_string()));
+    assert!(recent.contains(&"recall-1".to_string()));
+    assert!(recent.contains(&"recall-32".to_string()));
+}
+
+#[test]
+fn a_recall_leaves_the_recent_list_at_30_minutes_by_the_instant_passed_in() {
+    // Arrange
+    let (log, _queue) = RankingLog::new(QUEUE_CAPACITY);
+    let start = Instant::now();
+    log.send(recall("old"), start);
+    log.send(recall("young"), start + Duration::from_secs(1));
+    let at_thirty = start + RECENT_RECALL_MAX_AGE;
+
+    // Act
+    let recent = log.recent(at_thirty);
+
+    // Assert
+    assert_eq!(recent, vec!["young".to_string()]);
+}
+
+#[test]
+fn a_recall_a_second_short_of_30_minutes_stays_recent() {
+    // Arrange
+    let (log, _queue) = RankingLog::new(QUEUE_CAPACITY);
+    let start = Instant::now();
+    log.send(recall("old"), start);
+
+    // Act
+    let recent = log.recent(start + RECENT_RECALL_MAX_AGE - Duration::from_secs(1));
+
+    // Assert
+    assert_eq!(recent, vec!["old".to_string()]);
+}
+
+/// Records what it is given and can be told to fail.
+#[derive(Default)]
+struct StubSink {
+    written: Mutex<Vec<RankingRecall>>,
+    failing_writes: AtomicU64,
+    failing_prune: AtomicBool,
+    prunes: AtomicU64,
+    counted: AtomicU64,
+    error_text: String,
+}
+
+impl StubSink {
+    fn written_ids(&self) -> Vec<String> {
+        let written = self.written.lock().unwrap();
+        written.iter().map(|r| r.recall_id.clone()).collect()
+    }
+
+    fn prunes(&self) -> u64 {
+        self.prunes.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl RankingSink for StubSink {
+    async fn put_ranking_recall(&self, recall: &RankingRecall) -> liam_store::Result<u64> {
+        let failing = self.failing_writes.load(Ordering::SeqCst);
+        if failing > 0 {
+            self.failing_writes.store(failing - 1, Ordering::SeqCst);
+            return Err(Error::Backend(self.error_text.clone()));
+        }
+        self.written.lock().unwrap().push(recall.clone());
+        Ok(recall.rows.len() as u64)
+    }
+
+    async fn prune_ranking_log(&self, _before: Millis, _max_rows: u64) -> liam_store::Result<u64> {
+        self.prunes.fetch_add(1, Ordering::SeqCst);
+        if self.failing_prune.load(Ordering::SeqCst) {
+            return Err(Error::Backend("prune failed".to_string()));
+        }
+        Ok(PRUNED_ROWS)
+    }
+
+    async fn ranking_log_counts(&self) -> liam_store::Result<RankingLogCounts> {
+        self.counted.fetch_add(1, Ordering::SeqCst);
+        Ok(COUNTS)
+    }
+}
+
+fn task_over(sink: &Arc<StubSink>, capacity: usize) -> (RankingLog, RankingLogTask) {
+    let (log, queue) = RankingLog::new(capacity);
+    let task = RankingLogTask::new(queue, Arc::clone(sink) as Arc<dyn RankingSink>, LIMITS);
+    (log, task)
+}
+
+async fn settle() {
+    for _ in 0..SETTLE_YIELDS {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn the_recall_after_a_failed_write_is_written() {
+    // Arrange
+    let sink = Arc::new(StubSink {
+        failing_writes: AtomicU64::new(1),
+        ..StubSink::default()
+    });
+    let (log, task) = task_over(&sink, QUEUE_CAPACITY);
+    let now = Instant::now();
+    log.send(recall("lost"), now);
+    log.send(recall("kept"), now);
+    drop(log);
+
+    // Act
+    let report = task.run(CancellationToken::new()).await;
+
+    // Assert
+    assert_eq!(sink.written_ids(), vec!["kept".to_string()]);
+    assert_eq!(report.recalls_written, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thousand_recalls_prune_once_beside_the_prune_at_start() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (log, task) = task_over(&sink, 1_000);
+    let now = Instant::now();
+    for n in 0..1_000 {
+        log.send(recall(&format!("recall-{n}")), now);
+    }
+    drop(log);
+
+    // Act
+    let report = task.run(CancellationToken::new()).await;
+
+    // Assert
+    assert_eq!(report.recalls_written, 1_000);
+    assert_eq!(sink.prunes(), 2);
+    assert_eq!(sink.counted.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn the_prune_line_holds_what_was_removed_and_the_counts_the_sink_returned() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (_log, task) = task_over(&sink, QUEUE_CAPACITY);
+
+    // Act
+    let line = task.prune_once(Millis(0)).await.unwrap();
+
+    // Assert
+    assert_eq!(
+        line,
+        "ranking log pruned: removed 7 rows; holds 11 recalls and 22 rows; \
+         6 recalls with a signal (3 verdict, 4 replaced, 5 linked)"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_hourly_prune_waits_an_hour_and_skips_the_hours_it_missed() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (log, task) = task_over(&sink, QUEUE_CAPACITY);
+    let stop = CancellationToken::new();
+    let handle = tokio::spawn(task.run(stop.clone()));
+
+    // Act
+    settle().await;
+    let at_start = sink.prunes();
+    tokio::time::advance(PRUNE_PERIOD - Duration::from_secs(1)).await;
+    settle().await;
+    let before_the_hour = sink.prunes();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    settle().await;
+    let at_the_hour = sink.prunes();
+    tokio::time::advance(PRUNE_PERIOD * 3).await;
+    settle().await;
+    let after_a_gap = sink.prunes();
+    stop.cancel();
+    handle.await.unwrap();
+    drop(log);
+
+    // Assert
+    assert_eq!(at_start, 1);
+    assert_eq!(before_the_hour, 1);
+    assert_eq!(at_the_hour, 2);
+    assert_eq!(after_a_gap, 3);
+}
+
+#[tokio::test]
+async fn a_failed_prune_warns_and_the_task_keeps_writing() {
+    // Arrange
+    let sink = Arc::new(StubSink {
+        failing_prune: AtomicBool::new(true),
+        ..StubSink::default()
+    });
+    let (log, task) = task_over(&sink, QUEUE_CAPACITY);
+    log.send(recall("after"), Instant::now());
+    drop(log);
+
+    // Act
+    let report = task.run(CancellationToken::new()).await;
+
+    // Assert
+    assert_eq!(sink.written_ids(), vec!["after".to_string()]);
+    assert_eq!(report.recalls_written, 1);
+    assert_eq!(sink.counted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn queued_recalls_are_written_at_stop_and_the_drops_are_reported() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (log, task) = task_over(&sink, 2);
+    let now = Instant::now();
+    log.send(recall("one"), now);
+    log.send(recall("two"), now);
+    log.send(recall("three"), now);
+    let stop = CancellationToken::new();
+    stop.cancel();
+
+    // Act
+    let report = task.run(stop).await;
+
+    // Assert
+    assert_eq!(
+        sink.written_ids(),
+        vec!["one".to_string(), "two".to_string()]
+    );
+    assert_eq!(
+        report,
+        RankingLogReport {
+            recalls_written: 2,
+            dropped: 1
+        }
+    );
+    log.send(recall("late"), now);
+    assert_eq!(log.dropped(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_write_warns_without_the_query_names_content_or_the_error_text() {
+    // Arrange
+    let sink = Arc::new(StubSink {
+        failing_writes: AtomicU64::new(1),
+        error_text: format!("no such column near {SENTINEL}"),
+        ..StubSink::default()
+    });
+    let (_log, task) = task_over(&sink, QUEUE_CAPACITY);
+    let mut hit = explained(SENTINEL, &format!("{SENTINEL} content"));
+    hit.hit.kind = SENTINEL.to_string();
+    let message = LoggedRecall {
+        query: format!("{SENTINEL} query"),
+        hits: vec![hit],
+        ..recall("recall-9")
+    };
+
+    // Act
+    let warning = task.write(&message).await.unwrap_err();
+
+    // Assert
+    assert!(!warning.contains(SENTINEL), "{warning}");
+    assert!(warning.contains("recall-9"), "{warning}");
+}
+
+#[tokio::test]
+async fn the_task_writes_the_features_of_each_hit() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (_log, task) = task_over(&sink, QUEUE_CAPACITY);
+
+    // Act
+    task.write(&recall("recall-1")).await.unwrap();
+
+    // Assert
+    let written = sink.written.lock().unwrap();
+    let stored = &written[0];
+    assert_eq!(stored.recall_id, "recall-1");
+    assert_eq!(stored.at, RECALL_AT);
+    assert_eq!(stored.feature_version, FEATURE_VERSION);
+    assert!(stored.vector_used);
+    assert!(!stored.filtered);
+    assert_eq!(stored.query_terms, 1);
+    assert_eq!(
+        stored.rows,
+        vec![features(
+            "cargo",
+            &explained("build", "Cargo builds crates"),
+            RECALL_AT
+        )]
+    );
+}

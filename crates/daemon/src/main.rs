@@ -19,6 +19,7 @@ mod maintenance;
 mod mcp;
 mod metrics;
 mod page_retry;
+mod ranking_log;
 /// Recall latency and nDCG@10 benchmark; test-only, see the module docs to run it.
 #[cfg(test)]
 mod recall_bench;
