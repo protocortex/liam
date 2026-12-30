@@ -12,6 +12,7 @@ use crate::ranking_log::{
 
 use super::super::test_doubles::ErroringEmbedder;
 use super::*;
+use crate::tiering::test_support::shared_test_log;
 
 const DIMS: usize = 8;
 const LIMITS: RankingLimits = RankingLimits {
@@ -21,6 +22,8 @@ const LIMITS: RankingLimits = RankingLimits {
 const RECALL_OFFSET_MS: i64 = 60_000;
 const LATER_OFFSET_MS: i64 = 3_600_000;
 const QUERY: &str = "zorbnax note";
+const PER_HOUR: u32 = 100;
+const MAX_ISSUED: usize = 100;
 
 /// A server with the log on over a database file, and the queue the task reads.
 struct Logged {
@@ -47,8 +50,12 @@ async fn open_logged_with(embedder: Arc<dyn Embedder>) -> Logged {
     let store =
         DefaultGraph::open_with_clock(path.to_str().unwrap(), GraphConfig::new(DIMS), clock)
             .await
+            .unwrap()
+            // Without an event log a verdict is not kept.
+            .with_log(shared_test_log(dir.path()))
+            .await
             .unwrap();
-    let server = MemoryServer::new(store, embedder, 30);
+    let server = MemoryServer::new(store, embedder, 30).with_feedback(PER_HOUR, MAX_ISSUED);
     let (log, queue) = RankingLog::new(QUEUE_CAPACITY);
     Logged {
         unlogged: server.clone(),
@@ -461,11 +468,19 @@ async fn a_word_in_the_query_and_in_memory_content_is_in_no_column_of_either_tab
     .await;
 
     // Act
-    recall_query(&logged.server, &format!("{SENTINEL} sample")).await;
+    let reply = recall_query(&logged.server, &format!("{SENTINEL} sample")).await;
+    logged
+        .server
+        .feedback(Parameters(FeedbackArgs {
+            result_id: first_handle(&reply),
+            correct: true,
+        }))
+        .await;
     logged.drain().await;
 
     // Assert
     assert_eq!(logged.example_rows().await, vec![2]);
+    assert_eq!(logged.signal_rows().await, vec![1]);
     for table in ["ranking_examples", "ranking_signals"] {
         let columns = logged
             .rows(&format!("SELECT name FROM pragma_table_info('{table}')"))
@@ -480,4 +495,186 @@ async fn a_word_in_the_query_and_in_memory_content_is_in_no_column_of_either_tab
             .await;
         assert_eq!(found, vec![0], "{table}");
     }
+}
+
+fn first_handle(reply: &str) -> String {
+    let after = reply.split("[fact ").nth(1).expect("a result in the reply");
+    after[..HANDLE_LEN].to_string()
+}
+
+async fn verdict(server: &MemoryServer, reply: &str, correct: bool) -> String {
+    server
+        .feedback(Parameters(FeedbackArgs {
+            result_id: first_handle(reply),
+            correct,
+        }))
+        .await
+}
+
+impl Logged {
+    async fn signal_rows(&self) -> Vec<i64> {
+        self.numbers("SELECT COUNT(*) FROM ranking_signals").await
+    }
+
+    async fn signal_recalls(&self) -> Vec<String> {
+        let rows = self.rows("SELECT recall_id FROM ranking_signals").await;
+        rows.iter().map(|row| row.get_string(0).unwrap()).collect()
+    }
+}
+
+async fn verdict_credits_the_recall(correct: bool) {
+    // Arrange
+    let mut logged = open_logged().await;
+    seed(&logged.server, "fact", "One", "zorbnax note one").await;
+    let reply = recall_query(&logged.server, QUERY).await;
+
+    // Act
+    let said = verdict(&logged.server, &reply, correct).await;
+    logged.drain().await;
+
+    // Assert
+    assert_eq!(said, "feedback recorded");
+    assert_eq!(logged.signal_rows().await, vec![1]);
+    let recalls = logged
+        .rows("SELECT DISTINCT recall_id FROM ranking_examples")
+        .await;
+    assert_eq!(
+        logged.signal_recalls().await,
+        vec![recalls[0].get_string(0).unwrap()]
+    );
+    assert_eq!(
+        logged
+            .numbers("SELECT correct FROM ranking_signals WHERE source = 'verdict'")
+            .await,
+        vec![i64::from(correct)]
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_verdict_on_a_result_stores_one_signal_with_correct_zero_on_that_recall() {
+    verdict_credits_the_recall(false).await;
+}
+
+#[tokio::test]
+async fn a_right_verdict_on_a_result_stores_one_signal_with_correct_one_on_that_recall() {
+    verdict_credits_the_recall(true).await;
+}
+
+#[tokio::test]
+async fn a_verdict_the_throttle_refused_stores_no_signal() {
+    // Arrange
+    let mut logged = open_logged().await;
+    seed(&logged.server, "fact", "One", "zorbnax note one").await;
+    let reply = recall_query(&logged.server, QUERY).await;
+    let server = logged.server.clone().with_feedback(0, MAX_ISSUED);
+    let reply_from_clone = recall_query(&server, QUERY).await;
+
+    // Act
+    let said = verdict(&server, &reply_from_clone, true).await;
+    logged.drain().await;
+
+    // Assert
+    assert!(said.contains("verdicts for this hour"), "{said}");
+    assert!(reply.contains("zorbnax"), "{reply}");
+    assert_eq!(logged.signal_rows().await, vec![0]);
+}
+
+#[tokio::test]
+async fn a_verdict_credits_only_the_recall_of_its_own_connection() {
+    // Arrange
+    let mut logged = open_logged().await;
+    seed(&logged.server, "fact", "One", "zorbnax note one").await;
+    let own = logged.server.clone();
+    let other = logged.server.clone();
+    let own_at = logged.base.0 + RECALL_OFFSET_MS;
+    logged.clock.set(Millis(own_at));
+    let own_reply = recall_query(&own, QUERY).await;
+    logged.clock.set(Millis(logged.base.0 + LATER_OFFSET_MS));
+    recall_query(&other, QUERY).await;
+
+    // Act
+    verdict(&own, &own_reply, false).await;
+    logged.drain().await;
+
+    // Assert
+    let own_recall = logged
+        .rows(&format!(
+            "SELECT DISTINCT recall_id FROM ranking_examples WHERE at = {own_at}"
+        ))
+        .await;
+    assert_eq!(
+        logged.signal_recalls().await,
+        vec![own_recall[0].get_string(0).unwrap()]
+    );
+}
+
+#[tokio::test]
+async fn a_verdict_with_no_recall_in_the_last_30_minutes_succeeds_and_stores_no_signal() {
+    // Arrange
+    let mut logged = open_logged().await;
+    seed(&logged.server, "fact", "One", "zorbnax note one").await;
+    // A recall as of an instant is not logged, but it still hands out handles.
+    let reply = logged
+        .server
+        .recall(Parameters(RecallArgs {
+            query: QUERY.to_string(),
+            as_of: Some(logged.base.0 + RECALL_OFFSET_MS),
+            ..recall_args()
+        }))
+        .await;
+
+    // Act
+    let said = verdict(&logged.server, &reply, true).await;
+    logged.drain().await;
+
+    // Assert
+    assert_eq!(said, "feedback recorded");
+    assert_eq!(logged.signal_rows().await, vec![0]);
+}
+
+#[tokio::test]
+async fn a_verdict_on_a_full_queue_still_succeeds_and_is_kept_as_feedback() {
+    // Arrange
+    let mut logged = open_logged().await;
+    seed(&logged.server, "fact", "One", "zorbnax note one").await;
+    let (log, queue) = RankingLog::new(1);
+    logged.server = logged.server.with_ranking_log(log);
+    logged.queue = Some(queue);
+    let reply = recall_query(&logged.server, QUERY).await;
+
+    // Act
+    let said = verdict(&logged.server, &reply, true).await;
+    let report = logged.drain().await;
+
+    // Assert
+    assert_eq!(said, "feedback recorded");
+    assert_eq!(
+        logged.numbers("SELECT COUNT(*) FROM item_feedback").await,
+        vec![1]
+    );
+    assert_eq!(logged.signal_rows().await, vec![0]);
+    assert_eq!(report.dropped, 1);
+}
+
+#[tokio::test]
+async fn the_feedback_reply_and_rows_are_the_same_with_the_log_on_and_off() {
+    // Arrange
+    let mut logged = open_logged().await;
+    seed(&logged.server, "fact", "One", "zorbnax note one").await;
+    let on_reply = recall_query(&logged.server, QUERY).await;
+    let off_reply = recall_query(&logged.unlogged, QUERY).await;
+
+    // Act
+    let on = verdict(&logged.server, &on_reply, true).await;
+    let off = verdict(&logged.unlogged, &off_reply, true).await;
+    logged.drain().await;
+
+    // Assert
+    assert_eq!(on, off);
+    assert_eq!(
+        logged
+            .numbers("SELECT correct FROM item_feedback ORDER BY event_id")
+            .await,
+        vec![1, 1]
+    );
 }

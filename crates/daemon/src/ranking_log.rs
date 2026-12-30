@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The ranking log's write path: recalls are queued without waiting, then one
-//! task turns them into rows and writes them.
+//! The ranking log's write path: recalls and the signals that follow them are
+//! queued without waiting, then one task turns them into rows and writes them.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,19 +10,21 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::lexical::terms;
-use liam_store::{ExplainedHit, Millis, RankingLogCounts, RankingRecall, RankingRow};
+use liam_store::{
+    ExplainedHit, Millis, NodeId, RankingLogCounts, RankingRecall, RankingRow, RankingSignal,
+    SignalSource,
+};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::RankingConfig;
 
-/// Recalls the queue holds before a new one is dropped.
+/// Messages the queue holds before a new one is dropped.
 pub const QUEUE_CAPACITY: usize = 32;
 /// Most recent recall ids a connection keeps.
 pub const RECENT_RECALL_LIMIT: usize = 32;
 /// How long a recall stays recent.
-#[cfg_attr(not(test), expect(dead_code, reason = "only `recent` reads it"))]
 pub const RECENT_RECALL_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 
 /// The version of the feature set a row holds, so a trainer can tell rows apart.
@@ -37,6 +39,7 @@ pub const PRUNE_EVERY_RECALLS: u64 = 1_000;
 #[async_trait]
 pub trait RankingSink: Send + Sync {
     async fn put_ranking_recall(&self, recall: &RankingRecall) -> liam_store::Result<u64>;
+    async fn put_ranking_signal(&self, signal: &RankingSignal) -> liam_store::Result<bool>;
     async fn prune_ranking_log(&self, before: Millis, max_rows: u64) -> liam_store::Result<u64>;
     async fn ranking_log_counts(&self) -> liam_store::Result<RankingLogCounts>;
 }
@@ -46,6 +49,11 @@ impl RankingSink for SharedStore {
     async fn put_ranking_recall(&self, recall: &RankingRecall) -> liam_store::Result<u64> {
         let store = self.get().await.map_err(unavailable)?;
         store.put_ranking_recall(recall).await
+    }
+
+    async fn put_ranking_signal(&self, signal: &RankingSignal) -> liam_store::Result<bool> {
+        let store = self.get().await.map_err(unavailable)?;
+        store.put_ranking_signal(signal).await
     }
 
     async fn prune_ranking_log(&self, before: Millis, max_rows: u64) -> liam_store::Result<u64> {
@@ -74,11 +82,11 @@ pub struct RankingLimits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RankingLogReport {
     pub recalls_written: u64,
-    /// Recalls dropped because the queue was full or closed.
+    /// Recalls and signals dropped because the queue was full or closed.
     pub dropped: u64,
 }
 
-/// Reads the queue and writes each recall to the store.
+/// Reads the queue and writes each recall and signal to the store.
 pub struct RankingLogTask {
     queue: RankingQueue,
     sink: Arc<dyn RankingSink>,
@@ -112,24 +120,47 @@ impl RankingLogTask {
                 () = stop.cancelled() => break,
                 _ = ticks.tick() => self.prune_and_log("hourly").await,
                 message = self.queue.receiver.recv() => {
-                    let Some(recall) = message else { break };
-                    self.write_and_count(&recall, &mut report, &mut since_prune).await;
+                    let Some(message) = message else { break };
+                    self.handle(message, &mut report, &mut since_prune).await;
                 }
             }
         }
         self.queue.receiver.close();
-        while let Some(recall) = self.queue.receiver.recv().await {
-            self.write_and_count(&recall, &mut report, &mut since_prune)
-                .await;
+        while let Some(message) = self.queue.receiver.recv().await {
+            self.handle(message, &mut report, &mut since_prune).await;
         }
         report.dropped = self.queue.dropped.load(Ordering::Relaxed);
         if report.dropped > 0 {
             tracing::warn!(
                 dropped = report.dropped,
-                "recalls were not logged because the queue was full"
+                "ranking log messages were not written because the queue was full"
             );
         }
         report
+    }
+
+    async fn handle(
+        &self,
+        message: LogMessage,
+        report: &mut RankingLogReport,
+        since_prune: &mut u64,
+    ) {
+        match message {
+            LogMessage::Recall(recall) => {
+                self.write_and_count(&recall, report, since_prune).await;
+            }
+            LogMessage::Signal(signal) => self.write_signal(&signal).await,
+        }
+    }
+
+    /// Writes one signal. The warning holds no names or store error text.
+    async fn write_signal(&self, signal: &RankingSignal) {
+        if self.sink.put_ranking_signal(signal).await.is_err() {
+            tracing::warn!(
+                source = signal.source.as_str(),
+                "ranking log: a signal was not written"
+            );
+        }
     }
 
     async fn write_and_count(
@@ -277,6 +308,13 @@ impl RankingLogRun {
     }
 }
 
+/// What the queue carries, in the order it was sent, so a recall is stored
+/// before the signals that follow it.
+pub enum LogMessage {
+    Recall(LoggedRecall),
+    Signal(RankingSignal),
+}
+
 /// One recall on its way to the log, with the time and id its caller gave it.
 pub struct LoggedRecall {
     pub recall_id: String,
@@ -291,14 +329,14 @@ pub struct LoggedRecall {
 
 /// The sending end of the queue, and the recent recall ids of one connection.
 pub struct RankingLog {
-    sender: mpsc::Sender<LoggedRecall>,
+    sender: mpsc::Sender<LogMessage>,
     dropped: Arc<AtomicU64>,
     recent: Mutex<VecDeque<(String, Instant)>>,
 }
 
-/// The receiving end of the queue, with the count of recalls it dropped.
+/// The receiving end of the queue, with the count of messages it dropped.
 pub struct RankingQueue {
-    receiver: mpsc::Receiver<LoggedRecall>,
+    receiver: mpsc::Receiver<LogMessage>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -317,8 +355,7 @@ impl RankingLog {
     /// Queues `recall` without waiting. A full or closed queue drops it.
     pub fn send(&self, recall: LoggedRecall, now: Instant) {
         let recall_id = recall.recall_id.clone();
-        if self.sender.try_send(recall).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        if !self.try_send(LogMessage::Recall(recall)) {
             return;
         }
         let mut recent = self.recent_ids();
@@ -328,11 +365,32 @@ impl RankingLog {
         }
     }
 
+    /// Queues a signal for `node_id`, crediting this connection's recent
+    /// recalls, without waiting. Nothing is queued when there are none, and a
+    /// full or closed queue drops it.
+    pub fn send_signal(&self, node_id: NodeId, source: SignalSource, at: Millis, now: Instant) {
+        let recall_ids = self.recent(now);
+        if recall_ids.is_empty() {
+            return;
+        }
+        self.try_send(LogMessage::Signal(RankingSignal {
+            node_id,
+            source,
+            at,
+            recall_ids,
+        }));
+    }
+
+    /// Returns whether the message was queued, and counts it if not.
+    fn try_send(&self, message: LogMessage) -> bool {
+        let queued = self.sender.try_send(message).is_ok();
+        if !queued {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        queued
+    }
+
     /// The ids of the recalls this connection queued in the last 30 minutes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing credits a recall by its id yet")
-    )]
     pub fn recent(&self, now: Instant) -> Vec<String> {
         let mut recent = self.recent_ids();
         while let Some((_, queued_at)) = recent.front() {
@@ -344,7 +402,7 @@ impl RankingLog {
         recent.iter().map(|(id, _)| id.clone()).collect()
     }
 
-    /// Recalls dropped so far, by this log and every clone of it.
+    /// Messages dropped so far, by this log and every clone of it.
     #[cfg(test)]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)

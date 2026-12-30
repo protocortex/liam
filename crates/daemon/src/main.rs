@@ -914,6 +914,13 @@ mod tests {
             std::future::pending().await
         }
 
+        async fn put_ranking_signal(
+            &self,
+            _signal: &liam_store::RankingSignal,
+        ) -> liam_store::Result<bool> {
+            std::future::pending().await
+        }
+
         async fn prune_ranking_log(
             &self,
             _before: Millis,

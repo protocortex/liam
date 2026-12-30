@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 
 use liam_store::{
-    Derivation, Error, ExplainedHit, Hit, Millis, NodeId, RankingRow, RecordedHit, RecordedText,
-    Retrieved,
+    Derivation, Error, ExplainedHit, Hit, Millis, NodeId, RankingRow, RankingSignal, RecordedHit,
+    RecordedText, Retrieved, SignalSource,
 };
 
 use super::*;
@@ -28,6 +28,7 @@ const PRUNED_ROWS: u64 = 7;
 const SETTLE_YIELDS: usize = 20;
 
 const RECALL_AT: Millis = Millis(10_000_000);
+const SIGNAL_AT: Millis = Millis(10_500_000);
 const KNOWN_SINCE: Millis = Millis(4_000_000);
 
 fn explained(label: &str, content: &str) -> ExplainedHit {
@@ -195,8 +196,8 @@ fn a_clone_starts_with_no_recent_recalls_and_writes_to_the_same_queue() {
     // Assert
     assert!(log.recent(now).contains(&"first".to_string()));
     assert_eq!(clone.recent(now), vec!["second".to_string()]);
-    assert_eq!(queue.receiver.try_recv().unwrap().recall_id, "first");
-    assert_eq!(queue.receiver.try_recv().unwrap().recall_id, "second");
+    assert_eq!(next_recall_id(&mut queue), "first");
+    assert_eq!(next_recall_id(&mut queue), "second");
 }
 
 #[test]
@@ -264,10 +265,32 @@ fn a_recall_a_second_short_of_30_minutes_stays_recent() {
     assert_eq!(recent, vec!["old".to_string()]);
 }
 
+fn next_recall_id(queue: &mut RankingQueue) -> String {
+    match queue.receiver.try_recv().unwrap() {
+        LogMessage::Recall(recall) => recall.recall_id,
+        LogMessage::Signal(_) => panic!("a signal where a recall was queued"),
+    }
+}
+
+fn next_signal(queue: &mut RankingQueue) -> RankingSignal {
+    match queue.receiver.try_recv().unwrap() {
+        LogMessage::Signal(signal) => signal,
+        LogMessage::Recall(_) => panic!("a recall where a signal was queued"),
+    }
+}
+
+const VERDICT: SignalSource = SignalSource::Verdict { correct: true };
+
+fn signal(log: &RankingLog, node: &str, now: Instant) {
+    log.send_signal(NodeId::from_raw(node), VERDICT, SIGNAL_AT, now);
+}
+
 /// Records what it is given and can be told to fail.
 #[derive(Default)]
 struct StubSink {
     written: Mutex<Vec<RankingRecall>>,
+    signals: Mutex<Vec<RankingSignal>>,
+    failing_signals: AtomicU64,
     failing_writes: AtomicU64,
     failing_prune: AtomicBool,
     prunes: AtomicU64,
@@ -296,6 +319,16 @@ impl RankingSink for StubSink {
         }
         self.written.lock().unwrap().push(recall.clone());
         Ok(recall.rows.len() as u64)
+    }
+
+    async fn put_ranking_signal(&self, signal: &RankingSignal) -> liam_store::Result<bool> {
+        let failing = self.failing_signals.load(Ordering::SeqCst);
+        if failing > 0 {
+            self.failing_signals.store(failing - 1, Ordering::SeqCst);
+            return Err(Error::Backend(self.error_text.clone()));
+        }
+        self.signals.lock().unwrap().push(signal.clone());
+        Ok(true)
     }
 
     async fn prune_ranking_log(&self, _before: Millis, _max_rows: u64) -> liam_store::Result<u64> {
@@ -537,4 +570,154 @@ async fn the_first_shown_hits_are_marked_shown_and_the_rest_are_not() {
     let written = sink.written.lock().unwrap();
     let flags: Vec<bool> = written[0].rows.iter().map(|row| row.shown).collect();
     assert_eq!(flags, vec![true, true, false]);
+}
+
+#[test]
+fn a_verdict_queues_with_the_recent_recall_ids_of_the_connection_and_the_given_time() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(QUEUE_CAPACITY);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    log.send(recall("second"), now);
+    next_recall_id(&mut queue);
+    next_recall_id(&mut queue);
+
+    // Act
+    signal(&log, "node-1", now);
+
+    // Assert
+    let queued = next_signal(&mut queue);
+    assert_eq!(queued.node_id, NodeId::from_raw("node-1"));
+    assert_eq!(queued.source, VERDICT);
+    assert_eq!(queued.at, SIGNAL_AT);
+    assert_eq!(queued.recall_ids, vec!["first", "second"]);
+}
+
+#[test]
+fn a_signal_with_no_recent_recall_queues_nothing_and_drops_nothing() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(QUEUE_CAPACITY);
+
+    // Act
+    signal(&log, "node-1", Instant::now());
+
+    // Assert
+    assert!(queue.receiver.try_recv().is_err());
+    assert_eq!(log.dropped(), 0);
+}
+
+#[test]
+fn a_signal_30_minutes_after_the_only_recall_queues_nothing() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(QUEUE_CAPACITY);
+    let start = Instant::now();
+    log.send(recall("old"), start);
+    next_recall_id(&mut queue);
+
+    // Act
+    signal(&log, "node-1", start + RECENT_RECALL_MAX_AGE);
+
+    // Assert
+    assert!(queue.receiver.try_recv().is_err());
+}
+
+#[test]
+fn a_recall_is_queued_before_the_signal_sent_after_it() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(QUEUE_CAPACITY);
+    let now = Instant::now();
+
+    // Act
+    log.send(recall("first"), now);
+    signal(&log, "node-1", now);
+
+    // Assert
+    assert_eq!(next_recall_id(&mut queue), "first");
+    assert_eq!(next_signal(&mut queue).recall_ids, vec!["first"]);
+}
+
+#[test]
+fn a_signal_on_a_full_queue_is_dropped_and_counted() {
+    // Arrange
+    let (log, _queue) = RankingLog::new(CAPACITY);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+
+    // Act
+    signal(&log, "node-1", now);
+
+    // Assert
+    assert_eq!(log.dropped(), 1);
+}
+
+#[tokio::test]
+async fn the_task_writes_a_signal_after_the_recall_it_follows() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (log, task) = task_over(&sink, QUEUE_CAPACITY);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    signal(&log, "node-1", now);
+    drop(log);
+
+    // Act
+    let report = task.run(CancellationToken::new()).await;
+
+    // Assert
+    assert_eq!(sink.written_ids(), vec!["first".to_string()]);
+    let signals = sink.signals.lock().unwrap();
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].recall_ids, vec!["first"]);
+    assert_eq!(report.recalls_written, 1);
+}
+
+#[tokio::test]
+async fn the_message_after_a_failed_signal_write_is_written() {
+    // Arrange
+    let sink = Arc::new(StubSink {
+        failing_signals: AtomicU64::new(1),
+        error_text: format!("no such column near {SENTINEL}"),
+        ..StubSink::default()
+    });
+    let (log, task) = task_over(&sink, QUEUE_CAPACITY);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    signal(&log, "lost", now);
+    signal(&log, "kept", now);
+    log.send(recall("second"), now);
+    drop(log);
+
+    // Act
+    let report = task.run(CancellationToken::new()).await;
+
+    // Assert
+    let signals = sink.signals.lock().unwrap();
+    let nodes: Vec<&str> = signals.iter().map(|s| s.node_id.as_str()).collect();
+    assert_eq!(nodes, vec!["kept"]);
+    assert_eq!(
+        sink.written_ids(),
+        vec!["first".to_string(), "second".to_string()]
+    );
+    assert_eq!(report.recalls_written, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thousand_signals_do_not_count_toward_the_prune_after_recalls() {
+    // Arrange
+    let sink = Arc::new(StubSink::default());
+    let (log, task) = task_over(&sink, 1_001);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    for _ in 0..1_000 {
+        signal(&log, "node-1", now);
+    }
+    drop(log);
+
+    // Act
+    let report = task.run(CancellationToken::new()).await;
+
+    // Assert
+    assert_eq!(report.recalls_written, 1);
+    assert_eq!(sink.signals.lock().unwrap().len(), 1_000);
+    assert_eq!(sink.prunes(), 1);
 }

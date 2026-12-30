@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use liam_store::NodeId;
+use liam_store::{NodeId, SignalSource};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -251,7 +251,19 @@ async fn record(server: &MemoryServer, args: FeedbackArgs) -> Result<(), Feedbac
     store
         .put_feedback_logged(&lineage, &producer, args.correct)
         .await
-        .map_err(|error| FeedbackError::Store(error.to_string()))
+        .map_err(|error| FeedbackError::Store(error.to_string()))?;
+    if let Some(log) = &server.ranking_log {
+        // The store's clock, as `recall` stamps its recalls with.
+        log.send_signal(
+            node,
+            SignalSource::Verdict {
+                correct: args.correct,
+            },
+            store.now(),
+            Instant::now(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

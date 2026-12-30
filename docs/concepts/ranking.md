@@ -41,7 +41,9 @@ One row per ranked memory, shown or not, in the table `ranking_examples`:
 | `query_terms` | The number of distinct words in the query. |
 | `matched_terms` | How many of those words appear in the memory's label or text. |
 
-The table `ranking_signals` exists for later. Nothing writes to it yet.
+The table `ranking_signals` holds what happened to a memory after a recall showed it. Today it holds one kind of row, a verdict, written when a client calls `feedback`. One row says which recall is credited (`recall_id`), the memory's lineage (`lineage_key`), the source (`verdict`), `correct` (1 for a right verdict, 0 for a wrong one) and the time (`at`). Other sources are not written yet. A later verdict on the same recall and lineage replaces the earlier one.
+
+A verdict credits the newest recall of the same connection, in the last 30 minutes, that showed the memory's lineage. A connection keeps its last 32 recalls for this. Another connection's recall is never credited, even for the same memory. Versions of a memory share a lineage, so a verdict on an older version of a memory credits the newest recall that showed any version of it. A verdict the throttle refused writes no signal, and neither does a verdict when the connection has no recall in the last 30 minutes.
 
 A recall with `as_of`, a recall with no match, and a failed, timed out or cancelled recall write nothing.
 
@@ -53,7 +55,7 @@ The log holds numbers and the lineage key. It holds no query and no memory text.
 
 ## How a recall is logged
 
-`recall` builds its reply first. It then puts the ranked hits in a queue of 32 recalls and returns without waiting. One background task reads the queue, works out the columns and writes each recall in one transaction. A full queue drops the recall and counts it, and the count is logged at stop. A failed write logs a warning that names the recall id only, and drops the recall. A memory deleted between the recall and the write gets no row. At stop, the task writes what is queued before the daemon exits, inside the same deadline as the usage flush.
+`recall` builds its reply first. It then puts the ranked hits in a queue of 32 recalls and returns without waiting. One background task reads the queue, works out the columns and writes each recall in one transaction. After a verdict is recorded, `feedback` queues a signal in the same queue, behind the recalls it follows, so a recall is stored before its signal. A full queue drops the message, recall or signal, and counts it, and the count is logged at stop. A dropped signal never changes the reply of `feedback` or the verdict it recorded. A failed recall write logs a warning that names the recall id only, and drops the recall. A failed signal write logs a warning with no names, and the task goes on. A memory deleted between the recall and the write gets no row. At stop, the task writes what is queued before the daemon exits, inside the same deadline as the usage flush.
 
 ## Retention
 
