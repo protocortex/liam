@@ -178,6 +178,10 @@ jobs:
         run: scripts/baseline.test.sh
       - name: Shellcheck the baseline scripts
         run: shellcheck scripts/baseline.sh scripts/baseline.test.sh
+      - name: Fetch script self-check
+        run: scripts/fetch-longmemeval.test.sh
+      - name: Shellcheck the fetch scripts
+        run: shellcheck scripts/fetch-longmemeval.sh scripts/fetch-longmemeval.test.sh
 
   deny:
     needs: changes

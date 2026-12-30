@@ -20,6 +20,7 @@ use super::{ndcg_at_10, HEADLINE_K};
 use crate::recall::{candidate_pool, lexical_text};
 
 mod bootstrap;
+mod real_run;
 
 use bootstrap::{paired_bootstrap, Interval};
 

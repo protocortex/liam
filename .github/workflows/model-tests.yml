@@ -548,6 +548,136 @@ jobs:
             --nocapture 2>&1 | tee peak.log
           grep -q ' 1 passed' peak.log
 
+  # Linux: no weights. Scores every LongMemEval question by keyword and writes
+  # the per-question results file. The dataset is not in git: the fetch script
+  # downloads it and checks its hash, and the cache is keyed by that hash. It
+  # never runs on a pull request or merge group, so it blocks no merge.
+  longmemeval-keyword:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned dataset hash
+        id: dataset-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(sed -n 's/^readonly DEFAULT_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' scripts/fetch-longmemeval.sh)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dataset-cache
+        with:
+          path: ${{ runner.temp }}/longmemeval
+          key: longmemeval-${{ steps.dataset-pin.outputs.sha }}
+      - name: Fetch the dataset
+        run: scripts/fetch-longmemeval.sh "$RUNNER_TEMP/longmemeval"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.CACHE_SAVE_IF == 'true' && steps.dataset-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/longmemeval
+          key: ${{ steps.dataset-cache.outputs.cache-primary-key }}
+      - name: LongMemEval keyword run
+        shell: bash
+        env:
+          LIAM_LONGMEMEVAL_PATH: ${{ runner.temp }}/longmemeval/longmemeval_s_cleaned.json
+          LIAM_LONGMEMEVAL_OUT: ${{ runner.temp }}/longmemeval-keyword.json
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
+            retrieval_eval::longmemeval::real_run::keyword_run \
+            --nocapture 2>&1 | tee longmemeval-keyword.log
+          grep -q ' 1 passed' longmemeval-keyword.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: longmemeval-keyword
+          path: |
+            ${{ runner.temp }}/longmemeval-keyword.json
+            longmemeval-keyword.log
+          if-no-files-found: warn
+
+  # Linux: the vector run embeds about 490 turns per question on a CPU, so it
+  # samples (60 questions by default) and runs only by hand. Weights are cached
+  # as in the arctic job.
+  longmemeval-vector:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ env.CACHE_SAVE_IF }}
+      - name: Read the pinned hashes
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          model=$(sed -n 's/^arctic_sha256 = "\([0-9a-f]\{64\}\)"$/\1/p' ci/eval-ceilings.toml)
+          dataset=$(sed -n 's/^readonly DEFAULT_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' scripts/fetch-longmemeval.sh)
+          test -n "$model"
+          test -n "$dataset"
+          echo "model=$model" >> "$GITHUB_OUTPUT"
+          echo "dataset=$dataset" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: model-cache
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: arctic-model-${{ steps.pin.outputs.model }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dataset-cache
+        with:
+          path: ${{ runner.temp }}/longmemeval
+          key: longmemeval-${{ steps.pin.outputs.dataset }}
+      - name: Fetch the dataset
+        run: scripts/fetch-longmemeval.sh "$RUNNER_TEMP/longmemeval"
+      - name: LongMemEval vector run
+        shell: bash
+        env:
+          LIAM_LONGMEMEVAL_PATH: ${{ runner.temp }}/longmemeval/longmemeval_s_cleaned.json
+          LIAM_LONGMEMEVAL_OUT: ${{ runner.temp }}/longmemeval-vector.json
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME/.liam/models"
+          export LIAM_MODEL_CACHE="$HOME/.liam/models"
+          export LIAM_EVAL_CACHE_DIR="$LIAM_MODEL_CACHE"
+          cargo test --locked --release -p liam-daemon --lib -- --ignored --exact \
+            retrieval_eval::longmemeval::real_run::vector_run \
+            --nocapture 2>&1 | tee longmemeval-vector.log
+          grep -q ' 1 passed' longmemeval-vector.log
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.CACHE_SAVE_IF == 'true' && steps.model-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/home/.liam/models
+          key: ${{ steps.model-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.CACHE_SAVE_IF == 'true' && steps.dataset-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/longmemeval
+          key: ${{ steps.dataset-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: longmemeval-vector
+          path: |
+            ${{ runner.temp }}/longmemeval-vector.json
+            longmemeval-vector.log
+          if-no-files-found: warn
+
   # macOS: the tests that use the real login keychain and launchd. Opt-in, so
   # no nightly or pull request run touches them.
   keychain:
