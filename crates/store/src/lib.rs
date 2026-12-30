@@ -42,9 +42,9 @@ pub use types::{
     ItemView, LineageHits, LineageKey, LineageNode, LineageTarget, MatchMode, NewEdge, NewFact,
     NewNode, NewSummary, NodeText, OriginClaim, OriginVerdict, PredicateSpec, ProducerUsage,
     PurgeReport, PutOutcome, Query, ReconcileReport, RecordedHit, RecordedText, Residual,
-    RetentionPolicy, RetentionRule, RetractOutcome, Retrieved, Summary, SummaryChild, SummaryEntry,
-    SummaryFailure, SummaryInput, Tier, TierMove, TreeState, UsageEntry, UsageSnapshot, Vocabulary,
-    DEFAULT_FEEDBACK_RANK_WEIGHT, DEFAULT_READ_POOL_SIZE,
+    RetentionPolicy, RetentionRule, RetractOutcome, Retrieved, ScoredId, Summary, SummaryChild,
+    SummaryEntry, SummaryFailure, SummaryInput, Tier, TierMove, TreeState, UsageEntry,
+    UsageSnapshot, Vocabulary, DEFAULT_FEEDBACK_RANK_WEIGHT, DEFAULT_READ_POOL_SIZE,
 };
 pub use value::{Row, Value};
 

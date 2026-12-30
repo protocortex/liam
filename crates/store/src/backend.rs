@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::ids::{Millis, NodeId};
+use crate::types::ScoredId;
 use crate::value::{Row, Value};
 
 /// The table a rebuild that keeps vectors copies `node_vectors` into, which a
@@ -172,8 +173,9 @@ pub trait Backend: Send + Sync + Sized {
         }
     }
 
-    /// Read. Nearest node ids to `query`, restricted to the live set at
-    /// `as_of` and, when given, to `kind` and `scope`. Inferred nodes are left
+    /// Read. Nearest node ids to `query`, each with its cosine similarity
+    /// (1 minus the distance), restricted to the live set at `as_of` and,
+    /// when given, to `kind` and `scope`. Inferred nodes are left
     /// out unless `include_inferred`, so a strict read never ranks them. Each
     /// backend applies the filter in its own layout. Does not serialize with
     /// writes or with other reads; see the trait's concurrency contract above.
@@ -185,7 +187,7 @@ pub trait Backend: Send + Sync + Sized {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> impl Future<Output = Result<Vec<NodeId>>> + Send;
+    ) -> impl Future<Output = Result<Vec<ScoredId>>> + Send;
 
     /// Read. Ids of the live nodes (not superseded or closed) that have no
     /// stored vector, in id order. A node whose content is empty or only

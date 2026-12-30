@@ -271,9 +271,21 @@ fn score_and_rank_reports_rank_map_presence_per_row() {
     candidates.insert("present".to_string(), (1.0, false));
     candidates.insert("absent".to_string(), (1.0, false));
     let mut lex_rank = HashMap::new();
-    lex_rank.insert("present".to_string(), 2usize);
+    lex_rank.insert(
+        "present".to_string(),
+        Placed {
+            rank: 2,
+            score: 0.0,
+        },
+    );
     let mut vec_rank = HashMap::new();
-    vec_rank.insert("present".to_string(), 5usize);
+    vec_rank.insert(
+        "present".to_string(),
+        Placed {
+            rank: 5,
+            score: 0.0,
+        },
+    );
 
     // Act
     let out = score_and_rank(

@@ -34,6 +34,7 @@ async fn nearest<B: Backend>(g: &Graph<B>, vector: &[f32]) -> Vec<NodeId> {
         .vector_search(vector, 1, None, None, Millis(1000), true)
         .await
         .unwrap()
+        .ids()
 }
 
 async fn stored_vector<B: Backend>(g: &Graph<B>, id: &NodeId) -> Vec<f32> {

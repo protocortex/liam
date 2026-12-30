@@ -900,6 +900,13 @@ impl Retrieved {
     }
 }
 
+/// A node id with the score one search arm gave it, higher meaning better.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoredId {
+    pub id: NodeId,
+    pub score: f64,
+}
+
 /// A retrieved node with its final fused score.
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -919,6 +926,10 @@ pub struct ExplainedHit {
     pub vector_rank: Option<usize>,
     /// Rank in the cold arm, which finds demoted items by their signature.
     pub cold_rank: Option<usize>,
+    /// The keyword score, the negated `bm25()`, when the lexical arm found it.
+    pub bm25: Option<f64>,
+    /// The cosine similarity to the query, when the vector arm found it.
+    pub vector_similarity: Option<f64>,
     pub rrf: f64,
     pub confidence: f64,
     pub decay: f64,

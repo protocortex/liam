@@ -392,10 +392,20 @@ fn ids(names: &[&str]) -> Vec<NodeId> {
     names.iter().map(|name| NodeId::from_raw(*name)).collect()
 }
 
+fn scored(names: &[&str]) -> Vec<ScoredId> {
+    names
+        .iter()
+        .map(|name| ScoredId {
+            id: NodeId::from_raw(*name),
+            score: 0.0,
+        })
+        .collect()
+}
+
 #[test]
 fn fusion_without_a_cold_list_scores_as_two_lists_always_did() {
     // Arrange
-    let (lexical, vector) = (ids(&["a", "b"]), ids(&["b", "c"]));
+    let (lexical, vector) = (scored(&["a", "b"]), scored(&["b", "c"]));
     let rrf_k = 60.0;
 
     // Act
@@ -411,7 +421,7 @@ fn fusion_without_a_cold_list_scores_as_two_lists_always_did() {
 #[test]
 fn fusion_scales_the_cold_list_by_its_weight() {
     // Arrange
-    let (vector, cold) = (ids(&["hot"]), ids(&["cold", "hot"]));
+    let (vector, cold) = (scored(&["hot"]), ids(&["cold", "hot"]));
 
     // Act
     let fused = rrf_fuse(&[], &vector, &cold, 60.0, 0.5);

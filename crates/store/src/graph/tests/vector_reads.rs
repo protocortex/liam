@@ -142,12 +142,14 @@ async fn a_vector_search_leaves_inferred_nodes_out_unless_asked() {
         .backend
         .vector_search(&query, 5, None, None, AS_OF, false)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     let all = g
         .backend
         .vector_search(&query, 5, None, None, AS_OF, true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
 
     // Assert
     assert_eq!(strict, vec![recorded.clone()]);
@@ -213,17 +215,20 @@ async fn a_scoped_vector_search_still_leaves_inferred_nodes_out() {
         .backend
         .vector_search(&query, 5, None, Some("work"), AS_OF, false)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     let strict_kind = g
         .backend
         .vector_search(&query, 5, Some("fact"), Some("work"), AS_OF, false)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     let all = g
         .backend
         .vector_search(&query, 5, None, Some("work"), AS_OF, true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
 
     // Assert
     assert_eq!(strict, vec![recorded.clone()]);

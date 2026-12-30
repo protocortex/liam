@@ -276,7 +276,7 @@ impl Backend for ReembedProbe {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         self.inner
             .vector_search(query, k, kind, scope, as_of, include_inferred)
             .await
@@ -837,3 +837,14 @@ pub(super) async fn gc_leaves_an_edge_whose_endpoints_both_survive<B: Backend>(
 
 /// The write source fact tests stamp their log events with.
 pub(super) const FACT_WRITER: &str = "extraction:test";
+
+/// Reads the ids off a search arm's scored results.
+pub(super) trait ScoredIds {
+    fn ids(self) -> Vec<NodeId>;
+}
+
+impl ScoredIds for Vec<ScoredId> {
+    fn ids(self) -> Vec<NodeId> {
+        self.into_iter().map(|hit| hit.id).collect()
+    }
+}

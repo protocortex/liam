@@ -716,7 +716,8 @@ async fn log_write_vector_upsert_runs_after_commit_not_inside_the_transaction() 
         .backend
         .vector_search(&embedding, 5, None, None, Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     assert!(hits.contains(&id));
 }
 
@@ -766,7 +767,8 @@ async fn log_write_a_retry_after_a_vector_failure_repairs_the_vector_on_the_firs
         .backend
         .vector_search(&embedding, 5, None, None, Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     assert!(hits.contains(&first));
 }
 

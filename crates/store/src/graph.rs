@@ -47,7 +47,7 @@ use crate::schema::schema;
 use crate::types::{
     Basis, Change, ClusterMember, ClusterState, Derivation, EpisodeEdge, EpisodeRef, EpisodeResult,
     ExplainedHit, Fingerprint, GraphConfig, Hit, InferredHit, InferredText, NewEdge, NewNode,
-    Query, RecordedHit, RecordedText, Retrieved,
+    Query, RecordedHit, RecordedText, Retrieved, ScoredId,
 };
 use crate::value::{Row, Value};
 
@@ -582,15 +582,22 @@ fn fusion_depth(k: usize) -> usize {
 /// candidate appears in. The first two lists weigh 1; `cold_weight` scales the
 /// third, so a store with no cold items scores exactly as it did without it.
 fn rrf_fuse(
-    lexical: &[NodeId],
-    vector: &[NodeId],
+    lexical: &[ScoredId],
+    vector: &[ScoredId],
     cold: &[NodeId],
     rrf_k: f64,
     cold_weight: f64,
 ) -> HashMap<String, f64> {
+    fn ids(list: &[ScoredId]) -> Vec<&NodeId> {
+        list.iter().map(|hit| &hit.id).collect()
+    }
     let mut rrf: HashMap<String, f64> = HashMap::new();
-    for (list, weight) in [(lexical, 1.0), (vector, 1.0), (cold, cold_weight)] {
-        for (rank, id) in list.iter().enumerate() {
+    for (list, weight) in [
+        (ids(lexical), 1.0),
+        (ids(vector), 1.0),
+        (cold.iter().collect(), cold_weight),
+    ] {
+        for (rank, id) in list.into_iter().enumerate() {
             *rrf.entry(id.as_str().to_string()).or_insert(0.0) +=
                 weight / (rrf_k + rank as f64 + 1.0);
         }
@@ -641,26 +648,40 @@ fn rank_seeds(rrf: &HashMap<String, f64>, rowids: &HashMap<String, i64>, k: usiz
     seeds.into_iter().map(|(id, _)| id.to_string()).collect()
 }
 
-/// The place each arm of a query gave an id, by id.
+/// The place and score an arm gave an id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placed {
+    rank: usize,
+    score: f64,
+}
+
+/// The place each arm of a query gave an id, by id. The cold arm has no score.
 #[derive(Default)]
 struct Ranks {
-    lexical: HashMap<String, usize>,
-    vector: HashMap<String, usize>,
+    lexical: HashMap<String, Placed>,
+    vector: HashMap<String, Placed>,
     cold: HashMap<String, usize>,
 }
 
 impl Ranks {
-    fn of(lexical: &[NodeId], vector: &[NodeId], cold: &[NodeId]) -> Self {
-        let rank = |list: &[NodeId]| {
+    fn of(lexical: &[ScoredId], vector: &[ScoredId], cold: &[NodeId]) -> Self {
+        let placed = |list: &[ScoredId]| {
             list.iter()
                 .enumerate()
-                .map(|(i, id)| (id.as_str().to_string(), i))
+                .map(|(rank, hit)| {
+                    let score = hit.score;
+                    (hit.id.as_str().to_string(), Placed { rank, score })
+                })
                 .collect()
         };
         Self {
-            lexical: rank(lexical),
-            vector: rank(vector),
-            cold: rank(cold),
+            lexical: placed(lexical),
+            vector: placed(vector),
+            cold: cold
+                .iter()
+                .enumerate()
+                .map(|(rank, id)| (id.as_str().to_string(), rank))
+                .collect(),
         }
     }
 }
@@ -688,6 +709,8 @@ fn score_and_rank(
             .unwrap_or((floor, true));
         let decay = decay_factor(c.valid_from, now, half_life);
         let weight = if is_expanded { expansion_weight } else { 1.0 };
+        let lexical = ranks.lexical.get(c.id.as_str());
+        let vector = ranks.vector.get(c.id.as_str());
         let score = base * c.confidence * decay * weight;
         out.push((
             c.rowid,
@@ -700,9 +723,11 @@ fn score_and_rank(
                     attributes: c.attributes,
                     score,
                 },
-                lexical_rank: ranks.lexical.get(c.id.as_str()).copied(),
-                vector_rank: ranks.vector.get(c.id.as_str()).copied(),
+                lexical_rank: lexical.map(|p| p.rank),
+                vector_rank: vector.map(|p| p.rank),
                 cold_rank: ranks.cold.get(c.id.as_str()).copied(),
+                bm25: lexical.map(|p| p.score),
+                vector_similarity: vector.map(|p| p.score),
                 rrf: base,
                 confidence: c.confidence,
                 decay,
@@ -1414,7 +1439,7 @@ impl<B: Backend> Graph<B> {
         filter: Filter<'_>,
         now: Millis,
         k: usize,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         let Filter {
             kind,
             scope,
@@ -1443,14 +1468,14 @@ impl<B: Backend> Graph<B> {
         }
         push_row_not_inferred(&mut filters, "n", include_inferred);
         let sql = format!(
-            "SELECT n.id FROM nodes_fts
+            "SELECT n.id, -bm25(nodes_fts) AS score FROM nodes_fts
              JOIN nodes n ON n.rowid = nodes_fts.rowid
              WHERE nodes_fts MATCH ?1 AND {live}{filters}
-             ORDER BY bm25(nodes_fts), n.rowid LIMIT ?3",
+             ORDER BY score DESC, n.rowid LIMIT ?3",
             live = live_at("n", 2),
         );
         let rows = self.backend.query_owned(&sql, params).await?;
-        ids_from(&rows)
+        scored_ids_from(&rows)
     }
 
     /// Insertion order of each id's row, in one query per chunk. An id with no
@@ -2639,6 +2664,17 @@ fn retrieved(derivation: Derivation, content: String, events: ListedEvents) -> R
 fn ids_from(rows: &[Row]) -> Result<Vec<NodeId>> {
     rows.iter()
         .map(|r| Ok(NodeId::from_raw(r.get_string(0)?)))
+        .collect()
+}
+
+fn scored_ids_from(rows: &[Row]) -> Result<Vec<ScoredId>> {
+    rows.iter()
+        .map(|r| {
+            Ok(ScoredId {
+                id: NodeId::from_raw(r.get_string(0)?),
+                score: r.get_f64(1)?,
+            })
+        })
         .collect()
 }
 

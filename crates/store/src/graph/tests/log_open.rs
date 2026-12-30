@@ -485,7 +485,7 @@ impl Backend for Probed {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         self.inner
             .vector_search(query, k, kind, scope, as_of, include_inferred)
             .await
