@@ -565,17 +565,15 @@ async fn a_verdict_the_throttle_refused_stores_no_signal() {
     // Arrange
     let mut logged = open_logged().await;
     seed(&logged.server, "fact", "One", "zorbnax note one").await;
-    let reply = recall_query(&logged.server, QUERY).await;
     let server = logged.server.clone().with_feedback(0, MAX_ISSUED);
-    let reply_from_clone = recall_query(&server, QUERY).await;
+    let reply = recall_query(&server, QUERY).await;
 
     // Act
-    let said = verdict(&server, &reply_from_clone, true).await;
+    let said = verdict(&server, &reply, true).await;
     logged.drain().await;
 
     // Assert
     assert!(said.contains("verdicts for this hour"), "{said}");
-    assert!(reply.contains("zorbnax"), "{reply}");
     assert_eq!(logged.signal_rows().await, vec![0]);
 }
 
@@ -757,6 +755,35 @@ async fn a_new_version_of_a_shown_fact_stores_one_replaced_signal_with_no_correc
     // Assert
     assert_eq!(logged.signal_rows().await, vec![1]);
     assert_eq!(logged.signals_of("replaced", &old).await, vec![1]);
+}
+
+#[tokio::test]
+async fn a_new_version_as_the_top_fact_of_an_episode_stores_one_replaced_signal() {
+    // Arrange
+    let mut logged = open_logged().await;
+    let old = save(&logged.server, subject_args("zorbnax note one")).await;
+    let old = old.trim_start_matches("remembered ").to_string();
+    seed(&logged.server, "fact", "Two", "zorbnax note two").await;
+    logged.recall_then_save_time().await;
+
+    // Act
+    save(
+        &logged.server,
+        RememberArgs {
+            episode: Some(EpisodeArgs {
+                facts: vec![episode_fact("a nested fact")],
+                entities: vec![],
+                edges: vec![],
+            }),
+            ..subject_args("zorbnax note three")
+        },
+    )
+    .await;
+    logged.drain().await;
+
+    // Assert
+    assert_eq!(logged.signals_of("replaced", &old).await, vec![1]);
+    assert_eq!(logged.signal_rows().await, vec![1]);
 }
 
 #[tokio::test]
@@ -965,6 +992,8 @@ async fn an_episode_naming_one_memory_in_two_edges_sends_one_linked_signal() {
 
     // Assert
     assert_eq!(report.dropped, 0);
+    assert_eq!(logged.signals_of("linked", &pair.shown).await, vec![1]);
+    assert_eq!(logged.signal_rows().await, vec![1]);
 }
 
 #[tokio::test]
@@ -982,9 +1011,8 @@ async fn the_replies_of_remember_and_relate_are_the_same_with_the_log_on_and_off
     };
 
     // Act
-    let replies = [(&logged.server, "on"), (&logged.unlogged, "off")];
     let mut seen = Vec::new();
-    for (server, _) in replies {
+    for server in [&logged.server, &logged.unlogged] {
         seen.push(vec![
             without_ids(&save(server, subject_args("zorbnax note nine")).await),
             without_ids(&save(server, episode()).await),

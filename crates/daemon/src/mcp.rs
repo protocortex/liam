@@ -748,7 +748,6 @@ impl MemoryServer {
         Ok((hits, searched_at))
     }
 
-    /// Tells the ranking log that `nodes` replaced an earlier version.
     fn signal_replaced<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
         let source = SignalSource::Replaced {
             save_started: window.started,
@@ -756,7 +755,6 @@ impl MemoryServer {
         self.signal_saved(nodes, source, window.finished);
     }
 
-    /// Tells the ranking log that `nodes` were linked to something new.
     fn signal_linked<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
         self.signal_saved(nodes, SignalSource::Linked, window.finished);
     }
@@ -772,9 +770,8 @@ impl MemoryServer {
         };
         let producer = self.producer();
         let now = Instant::now();
-        for node in nodes {
-            log.send_save_signal(&producer, node.clone(), source, at, now);
-        }
+        let nodes = nodes.into_iter().cloned().collect();
+        log.send_save_signal(&producer, nodes, source, at, now);
     }
 
     /// Makes the results a client is shown ones it can give a verdict on.

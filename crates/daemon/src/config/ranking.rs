@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The `[ranking]` section: how far recorded verdicts move a hit's score.
 
+use crate::recall::MAX_RECALL_K;
 use liam_store::DEFAULT_FEEDBACK_RANK_WEIGHT;
 use serde::Deserialize;
 #[cfg(test)]
@@ -13,7 +14,7 @@ pub const DEFAULT_LOG_MAX_ROWS: u32 = 50_000;
 /// Least value of `log_retention_days`.
 const MIN_LOG_RETENTION_DAYS: u32 = 1;
 /// Least value of `log_max_rows`: the largest number of hits one recall returns.
-const MIN_LOG_MAX_ROWS: u32 = 32;
+const MIN_LOG_MAX_ROWS: u32 = MAX_RECALL_K as u32;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]

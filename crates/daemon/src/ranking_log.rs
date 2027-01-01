@@ -155,6 +155,11 @@ impl RankingLogTask {
                 self.write_and_count(&recall, report, since_prune).await;
             }
             LogMessage::Signal(signal) => self.write_signal(&signal).await,
+            LogMessage::Signals(signals) => {
+                for signal in &signals {
+                    self.write_signal(signal).await;
+                }
+            }
         }
     }
 
@@ -318,6 +323,8 @@ impl RankingLogRun {
 pub enum LogMessage {
     Recall(LoggedRecall),
     Signal(RankingSignal),
+    /// The signals of one save, which take one place in the queue.
+    Signals(Vec<RankingSignal>),
 }
 
 /// One recall on its way to the log, with the time and id its caller gave it.
@@ -375,19 +382,20 @@ impl RankingLog {
         }
     }
 
-    /// Queues a signal from a save, as `send_signal` does, unless `producer`
-    /// has used its save signals for this hour. A save with no recent recall
-    /// uses none of the limit.
+    /// Queues one message with a signal for each of `nodes`, crediting this
+    /// connection's recent recalls, unless `producer` has used its save
+    /// signals for this hour. A save counts once however many nodes it names,
+    /// and one with no recent recall or no node uses none of the limit.
     pub fn send_save_signal(
         &self,
         producer: &str,
-        node_id: NodeId,
+        nodes: Vec<NodeId>,
         source: SignalSource,
         at: Millis,
         now: Instant,
     ) {
         let recall_ids = self.recent(now);
-        if recall_ids.is_empty() {
+        if nodes.is_empty() || recall_ids.is_empty() {
             return;
         }
         let admitted = self
@@ -395,9 +403,19 @@ impl RankingLog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .admit(producer, now);
-        if admitted.is_ok() {
-            self.queue_signal(node_id, source, at, recall_ids);
+        if admitted.is_err() {
+            return;
         }
+        let signals = nodes
+            .into_iter()
+            .map(|node_id| RankingSignal {
+                node_id,
+                source,
+                at,
+                recall_ids: recall_ids.clone(),
+            })
+            .collect();
+        self.try_send(LogMessage::Signals(signals));
     }
 
     /// Queues a signal for `node_id`, crediting this connection's recent
@@ -405,18 +423,9 @@ impl RankingLog {
     /// full or closed queue drops it.
     pub fn send_signal(&self, node_id: NodeId, source: SignalSource, at: Millis, now: Instant) {
         let recall_ids = self.recent(now);
-        if !recall_ids.is_empty() {
-            self.queue_signal(node_id, source, at, recall_ids);
+        if recall_ids.is_empty() {
+            return;
         }
-    }
-
-    fn queue_signal(
-        &self,
-        node_id: NodeId,
-        source: SignalSource,
-        at: Millis,
-        recall_ids: Vec<String>,
-    ) {
         self.try_send(LogMessage::Signal(RankingSignal {
             node_id,
             source,
@@ -434,7 +443,7 @@ impl RankingLog {
         queued
     }
 
-    /// The ids of the recalls this connection queued in the last 30 minutes.
+    /// The ids of the recalls this connection queued recently.
     pub fn recent(&self, now: Instant) -> Vec<String> {
         let mut recent = self.recent_ids();
         while let Some((_, queued_at)) = recent.front() {
@@ -499,7 +508,7 @@ pub fn features(query: &str, hit: &ExplainedHit, at: Millis) -> RankingRow {
         feedback: hit.feedback,
         confidence: hit.confidence,
         score: hit.hit.score,
-        age_ms: at.0 - hit.valid_from.0,
+        age_ms: at.0.saturating_sub(hit.valid_from.0),
         content_chars: content.chars().count(),
         matched_terms,
     }

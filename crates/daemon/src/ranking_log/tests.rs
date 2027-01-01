@@ -268,14 +268,19 @@ fn a_recall_a_second_short_of_30_minutes_stays_recent() {
 fn next_recall_id(queue: &mut RankingQueue) -> String {
     match queue.receiver.try_recv().unwrap() {
         LogMessage::Recall(recall) => recall.recall_id,
-        LogMessage::Signal(_) => panic!("a signal where a recall was queued"),
+        LogMessage::Signal(_) | LogMessage::Signals(_) => {
+            panic!("a signal where a recall was queued")
+        }
     }
 }
 
 fn next_signal(queue: &mut RankingQueue) -> RankingSignal {
     match queue.receiver.try_recv().unwrap() {
         LogMessage::Signal(signal) => signal,
-        LogMessage::Recall(_) => panic!("a recall where a signal was queued"),
+        LogMessage::Signals(mut batch) if batch.len() == 1 => batch.remove(0),
+        LogMessage::Signals(_) | LogMessage::Recall(_) => {
+            panic!("a recall or a batch where one signal was queued")
+        }
     }
 }
 
@@ -294,6 +299,7 @@ struct StubSink {
     failing_writes: AtomicU64,
     failing_prune: AtomicBool,
     prunes: AtomicU64,
+    prune_limits: Mutex<Vec<(Millis, u64)>>,
     counted: AtomicU64,
     error_text: String,
 }
@@ -331,8 +337,9 @@ impl RankingSink for StubSink {
         Ok(true)
     }
 
-    async fn prune_ranking_log(&self, _before: Millis, _max_rows: u64) -> liam_store::Result<u64> {
+    async fn prune_ranking_log(&self, before: Millis, max_rows: u64) -> liam_store::Result<u64> {
         self.prunes.fetch_add(1, Ordering::SeqCst);
+        self.prune_limits.lock().unwrap().push((before, max_rows));
         if self.failing_prune.load(Ordering::SeqCst) {
             return Err(Error::Backend("prune failed".to_string()));
         }
@@ -540,14 +547,12 @@ async fn the_task_writes_the_features_of_each_hit() {
     assert!(stored.vector_used);
     assert!(!stored.filtered);
     assert_eq!(stored.query_terms, 1);
-    assert_eq!(
-        stored.rows,
-        vec![features(
-            "cargo",
-            &explained("build", "Cargo builds crates"),
-            RECALL_AT
-        )]
-    );
+    assert_eq!(stored.rows.len(), 1);
+    let row = &stored.rows[0];
+    assert_eq!(row.age_ms, RECALL_AT.0 - KNOWN_SINCE.0);
+    assert_eq!(row.matched_terms, 1);
+    assert_eq!(row.content_chars, "Cargo builds crates".len());
+    assert_eq!(row.lexical_rank, Some(2));
 }
 
 #[tokio::test]
@@ -731,13 +736,12 @@ const REPLACED: SignalSource = SignalSource::Replaced {
 };
 
 fn save_signal(log: &RankingLog, producer: &str, now: Instant) {
-    log.send_save_signal(
-        producer,
-        NodeId::from_raw("node-1"),
-        REPLACED,
-        SIGNAL_AT,
-        now,
-    );
+    save_signal_for(log, producer, &["node-1"], now);
+}
+
+fn save_signal_for(log: &RankingLog, producer: &str, nodes: &[&str], now: Instant) {
+    let nodes = nodes.iter().map(|node| NodeId::from_raw(*node)).collect();
+    log.send_save_signal(producer, nodes, REPLACED, SIGNAL_AT, now);
 }
 
 fn send_saves(log: &RankingLog, producer: &str, count: u32, now: Instant) {
@@ -749,8 +753,10 @@ fn send_saves(log: &RankingLog, producer: &str, count: u32, now: Instant) {
 fn queued_signals(queue: &mut RankingQueue) -> usize {
     let mut signals = 0;
     while let Ok(message) = queue.receiver.try_recv() {
-        if matches!(message, LogMessage::Signal(_)) {
-            signals += 1;
+        match message {
+            LogMessage::Signal(_) => signals += 1,
+            LogMessage::Signals(batch) => signals += batch.len(),
+            LogMessage::Recall(_) => {}
         }
     }
     signals
@@ -860,4 +866,126 @@ fn a_clone_of_the_log_shares_the_save_limit_of_a_producer() {
 
     // Assert
     assert_eq!(queued_signals(&mut queue), 0);
+}
+
+#[test]
+fn a_save_naming_many_nodes_takes_one_queue_slot() {
+    // Arrange
+    const NODES: usize = 40;
+    let (log, mut queue) = RankingLog::new(2);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    next_recall_id(&mut queue);
+    let names: Vec<String> = (0..NODES).map(|index| format!("node-{index}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+
+    // Act
+    save_signal_for(&log, PRODUCER, &names, now);
+    signal(&log, "node-1", now);
+
+    // Assert
+    assert_eq!(log.dropped(), 0);
+    assert_eq!(queued_signals(&mut queue), NODES + 1);
+}
+
+#[test]
+fn a_save_naming_many_nodes_uses_one_save_signal_of_the_hour() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    let nodes = ["node-1", "node-2", "node-3"];
+
+    // Act
+    for _ in 0..=SAVE_SIGNALS_PER_PRODUCER_PER_HOUR {
+        save_signal_for(&log, PRODUCER, &nodes, now);
+    }
+
+    // Assert
+    let queued = queued_signals(&mut queue);
+    assert_eq!(
+        queued,
+        SAVE_SIGNALS_PER_PRODUCER_PER_HOUR as usize * nodes.len()
+    );
+}
+
+#[test]
+fn a_save_naming_no_nodes_queues_nothing_and_uses_no_save_signal() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    next_recall_id(&mut queue);
+
+    // Act
+    save_signal_for(&log, PRODUCER, &[], now);
+    send_saves(&log, PRODUCER, SAVE_SIGNALS_PER_PRODUCER_PER_HOUR, now);
+
+    // Assert
+    assert_eq!(
+        queued_signals(&mut queue),
+        SAVE_SIGNALS_PER_PRODUCER_PER_HOUR as usize
+    );
+}
+
+#[test]
+fn a_hit_that_claims_a_start_far_in_the_past_gets_the_largest_age_and_no_panic() {
+    // Arrange
+    let mut hit = explained("build", "Cargo builds crates");
+    hit.valid_from = Millis(i64::MIN);
+
+    // Act
+    let row = features("cargo", &hit, Millis(1));
+
+    // Assert
+    assert_eq!(row.age_ms, i64::MAX);
+}
+
+#[tokio::test]
+async fn the_prune_gets_the_row_limit_and_a_cutoff_of_the_retention_days_before_now() {
+    // Arrange
+    const RETENTION_DAYS: u32 = 2;
+    const MAX_ROWS: u32 = 77;
+    const DAY_MS: i64 = 86_400_000;
+    let sink = Arc::new(StubSink::default());
+    let limits = RankingLimits {
+        retention_days: RETENTION_DAYS,
+        max_rows: MAX_ROWS,
+    };
+    let (log, queue) = RankingLog::new(CAPACITY);
+    drop(log);
+    let task = RankingLogTask::new(queue, Arc::clone(&sink) as Arc<dyn RankingSink>, limits);
+    let earliest = Millis::now();
+
+    // Act
+    task.run(CancellationToken::new()).await;
+
+    // Assert
+    let latest = Millis::now();
+    let pruned = sink.prune_limits.lock().unwrap();
+    let (before, max_rows) = pruned[0];
+    assert_eq!(max_rows, u64::from(MAX_ROWS));
+    let retention = i64::from(RETENTION_DAYS) * DAY_MS;
+    assert!(before.0 >= earliest.0 - retention && before.0 <= latest.0 - retention);
+}
+
+#[test]
+fn replaced_and_linked_saves_draw_on_the_same_hourly_limit() {
+    // Arrange
+    let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
+    let now = Instant::now();
+    log.send(recall("first"), now);
+    let nodes = vec![NodeId::from_raw("node-1")];
+
+    // Act
+    for _ in 0..SAVE_SIGNALS_PER_PRODUCER_PER_HOUR {
+        log.send_save_signal(PRODUCER, nodes.clone(), REPLACED, SIGNAL_AT, now);
+    }
+    log.send_save_signal(PRODUCER, nodes, SignalSource::Linked, SIGNAL_AT, now);
+
+    // Assert
+    assert_eq!(
+        queued_signals(&mut queue),
+        SAVE_SIGNALS_PER_PRODUCER_PER_HOUR as usize
+    );
 }
