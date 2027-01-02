@@ -471,4 +471,132 @@ mod tests {
         assert_eq!(summary.all_turns.1, 0);
         assert_eq!(summary.user_turns.1, 0);
     }
+
+    const FIXTURE: &str = include_str!("fixture.json");
+    const VECTOR_DIMS: usize = 8;
+    /// Questions of the fixture that can be scored.
+    const SCORABLE_QUESTIONS: usize = 3;
+
+    fn settings_in(dir: &Path, questions: Option<usize>, baseline: Option<PathBuf>) -> Settings {
+        let dataset = dir.join("dataset.json");
+        std::fs::write(&dataset, FIXTURE).expect("write the dataset");
+        Settings {
+            dataset,
+            questions,
+            seed: DEFAULT_SEED,
+            baseline,
+            out: dir.join("results.json"),
+        }
+    }
+
+    fn read_results(path: &Path) -> ResultsFile {
+        let text = std::fs::read_to_string(path).expect("read the results");
+        ResultsFile::from_json(&text).expect("parse the results")
+    }
+
+    #[tokio::test]
+    async fn a_keyword_run_scores_every_scorable_question_and_writes_the_results() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let settings = settings_in(dir.path(), None, None);
+        let out = settings.out.clone();
+
+        // Act
+        run(Mode::Keyword, None, settings).await.expect("the run");
+
+        // Assert
+        let results = read_results(&out);
+        assert_eq!(results.mode, Mode::Keyword);
+        assert_eq!(results.questions.len(), SCORABLE_QUESTIONS);
+        assert_eq!(results.sample, None);
+    }
+
+    #[tokio::test]
+    async fn a_run_with_a_sample_size_records_the_sample() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let settings = settings_in(dir.path(), Some(2), None);
+        let out = settings.out.clone();
+
+        // Act
+        run(Mode::Keyword, None, settings).await.expect("the run");
+
+        // Assert
+        let results = read_results(&out);
+        assert_eq!(results.questions.len(), 2);
+        assert_eq!(
+            results.sample,
+            Some(SampleSpec {
+                size: 2,
+                seed: DEFAULT_SEED
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_vector_run_scores_with_the_embedder_it_is_given() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let settings = settings_in(dir.path(), None, None);
+        let out = settings.out.clone();
+        let embedder = liam_model::MockEmbedder::new(VECTOR_DIMS);
+
+        // Act
+        run(Mode::Vector, Some(&embedder), settings)
+            .await
+            .expect("the run");
+
+        // Assert
+        let results = read_results(&out);
+        assert_eq!(results.mode, Mode::Vector);
+        assert_eq!(results.questions.len(), SCORABLE_QUESTIONS);
+    }
+
+    #[tokio::test]
+    async fn a_run_compares_itself_with_a_baseline_results_file() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let first = settings_in(dir.path(), None, None);
+        let baseline = dir.path().join("baseline.json");
+        run(Mode::Keyword, None, first)
+            .await
+            .expect("the first run");
+        std::fs::rename(dir.path().join("results.json"), &baseline).expect("keep the baseline");
+        let second = settings_in(dir.path(), None, Some(baseline));
+
+        // Act
+        let outcome = run(Mode::Keyword, None, second).await;
+
+        // Assert
+        outcome.expect("the run that compares");
+    }
+
+    #[tokio::test]
+    async fn a_baseline_that_cannot_be_read_fails_the_run_and_names_the_path() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let missing = dir.path().join("missing.json");
+        let settings = settings_in(dir.path(), None, Some(missing.clone()));
+
+        // Act
+        let error = run(Mode::Keyword, None, settings).await.unwrap_err();
+
+        // Assert
+        assert!(format!("{error:#}").contains(&missing.display().to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_dataset_that_is_missing_fails_the_run_and_names_the_path() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let mut settings = settings_in(dir.path(), None, None);
+        settings.dataset = dir.path().join("absent.json");
+        let absent = settings.dataset.clone();
+
+        // Act
+        let error = run(Mode::Keyword, None, settings).await.unwrap_err();
+
+        // Assert
+        assert!(format!("{error:#}").contains(&absent.display().to_string()));
+    }
 }
