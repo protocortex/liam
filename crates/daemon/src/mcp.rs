@@ -749,29 +749,44 @@ impl MemoryServer {
     }
 
     fn signal_replaced<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
-        let source = SignalSource::Replaced {
-            save_started: window.started,
-        };
-        self.signal_saved(nodes, source, window.finished);
+        self.signal_saved(&[Self::replaced_signals(nodes, window)], window);
     }
 
     fn signal_linked<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
-        self.signal_saved(nodes, SignalSource::Linked, window.finished);
+        self.signal_saved(&[Self::linked_signals(nodes)], window);
     }
 
-    fn signal_saved<'a>(
-        &self,
+    fn replaced_signals<'a>(
         nodes: impl IntoIterator<Item = &'a NodeId>,
-        source: SignalSource,
-        at: Millis,
-    ) {
+        window: SaveWindow,
+    ) -> Vec<(NodeId, SignalSource)> {
+        let source = SignalSource::Replaced {
+            save_started: window.started,
+        };
+        nodes
+            .into_iter()
+            .map(|node| (node.clone(), source))
+            .collect()
+    }
+
+    fn linked_signals<'a>(
+        nodes: impl IntoIterator<Item = &'a NodeId>,
+    ) -> Vec<(NodeId, SignalSource)> {
+        nodes
+            .into_iter()
+            .map(|node| (node.clone(), SignalSource::Linked))
+            .collect()
+    }
+
+    /// Sends every group of a save as one message that uses the hourly limit
+    /// once.
+    fn signal_saved(&self, groups: &[Vec<(NodeId, SignalSource)>], window: SaveWindow) {
         let Some(log) = &self.ranking_log else {
             return;
         };
         let producer = self.producer();
-        let now = Instant::now();
-        let nodes = nodes.into_iter().cloned().collect();
-        log.send_save_signal(&producer, nodes, source, at, now);
+        let nodes = groups.iter().flatten().cloned().collect();
+        log.send_save_signals(&producer, nodes, window.finished, Instant::now());
     }
 
     /// Makes the results a client is shown ones it can give a verdict on.
@@ -1077,11 +1092,16 @@ impl MemoryServer {
             store.ingest_episode(nodes, edges)
         )) {
             Ok((result, window)) => {
-                self.signal_replaced(
-                    subject_indices.iter().map(|index| &result.node_ids[*index]),
+                self.signal_saved(
+                    &[
+                        Self::replaced_signals(
+                            subject_indices.iter().map(|index| &result.node_ids[*index]),
+                            window,
+                        ),
+                        Self::linked_signals(existing_refs(&refs)),
+                    ],
                     window,
                 );
-                self.signal_linked(existing_refs(&refs), window);
                 // Only a fresh `entity:N` from THIS episode triggers
                 // resynthesis; a handle-referenced existing entity does not.
                 let entity_start = 1 + fact_count;

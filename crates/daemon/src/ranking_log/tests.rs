@@ -740,8 +740,11 @@ fn save_signal(log: &RankingLog, producer: &str, now: Instant) {
 }
 
 fn save_signal_for(log: &RankingLog, producer: &str, nodes: &[&str], now: Instant) {
-    let nodes = nodes.iter().map(|node| NodeId::from_raw(*node)).collect();
-    log.send_save_signal(producer, nodes, REPLACED, SIGNAL_AT, now);
+    let nodes = nodes
+        .iter()
+        .map(|node| (NodeId::from_raw(*node), REPLACED))
+        .collect();
+    log.send_save_signals(producer, nodes, SIGNAL_AT, now);
 }
 
 fn send_saves(log: &RankingLog, producer: &str, count: u32, now: Instant) {
@@ -975,13 +978,13 @@ fn replaced_and_linked_saves_draw_on_the_same_hourly_limit() {
     let (log, mut queue) = RankingLog::new(SAVE_QUEUE);
     let now = Instant::now();
     log.send(recall("first"), now);
-    let nodes = vec![NodeId::from_raw("node-1")];
+    let node = NodeId::from_raw("node-1");
 
     // Act
     for _ in 0..SAVE_SIGNALS_PER_PRODUCER_PER_HOUR {
-        log.send_save_signal(PRODUCER, nodes.clone(), REPLACED, SIGNAL_AT, now);
+        log.send_save_signals(PRODUCER, vec![(node.clone(), REPLACED)], SIGNAL_AT, now);
     }
-    log.send_save_signal(PRODUCER, nodes, SignalSource::Linked, SIGNAL_AT, now);
+    log.send_save_signals(PRODUCER, vec![(node, SignalSource::Linked)], SIGNAL_AT, now);
 
     // Assert
     assert_eq!(

@@ -997,6 +997,42 @@ async fn an_episode_naming_one_memory_in_two_edges_sends_one_linked_signal() {
 }
 
 #[tokio::test]
+async fn an_episode_that_replaces_and_links_sends_one_message() {
+    // Arrange
+    let mut logged = open_logged().await;
+    let (pair, _) = recalled_pair(&logged).await;
+    let old = save(&logged.server, subject_args("zorbnax note one")).await;
+    let old = old.trim_start_matches("remembered ").to_string();
+    // Room for the recall and one signal message only.
+    let (log, queue) = RankingLog::new(2);
+    let server = logged.server.clone().with_ranking_log(log);
+    logged.queue = Some(queue);
+    recall_query(&server, QUERY).await;
+    let mut nested = episode_fact("zorbnax note two");
+    nested.subject = Some(SUBJECT.to_string());
+
+    // Act
+    save(
+        &server,
+        RememberArgs {
+            episode: Some(EpisodeArgs {
+                facts: vec![nested],
+                entities: vec![],
+                edges: vec![episode_edge("fact:1", &pair.shown, "supports")],
+            }),
+            ..remember_args("an unrelated top fact")
+        },
+    )
+    .await;
+    let report = logged.drain().await;
+
+    // Assert
+    assert_eq!(report.dropped, 0);
+    assert_eq!(logged.signals_of("replaced", &old).await, vec![1]);
+    assert_eq!(logged.signals_of("linked", &pair.shown).await, vec![1]);
+}
+
+#[tokio::test]
 async fn the_replies_of_remember_and_relate_are_the_same_with_the_log_on_and_off() {
     // Arrange
     let mut logged = open_logged().await;

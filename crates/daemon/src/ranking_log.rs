@@ -384,13 +384,13 @@ impl RankingLog {
 
     /// Queues one message with a signal for each of `nodes`, crediting this
     /// connection's recent recalls, unless `producer` has used its save
-    /// signals for this hour. A save counts once however many nodes it names,
-    /// and one with no recent recall or no node uses none of the limit.
-    pub fn send_save_signal(
+    /// signals for this hour. A save counts once however many nodes it names
+    /// or sources it carries, and one with no recent recall or no node uses
+    /// none of the limit.
+    pub fn send_save_signals(
         &self,
         producer: &str,
-        nodes: Vec<NodeId>,
-        source: SignalSource,
+        nodes: Vec<(NodeId, SignalSource)>,
         at: Millis,
         now: Instant,
     ) {
@@ -408,7 +408,7 @@ impl RankingLog {
         }
         let signals = nodes
             .into_iter()
-            .map(|node_id| RankingSignal {
+            .map(|(node_id, source)| RankingSignal {
                 node_id,
                 source,
                 at,

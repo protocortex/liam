@@ -67,7 +67,7 @@ cargo test --release -p liam-daemon --lib -- --ignored --exact --nocapture \
 
 The benchmark skips 30 of the 500 questions: the ones built to have no answer in the history (ids ending in `_abs`) and any question with no turn marked as the answer. The other 470 are scored. 419 of them have a user turn that holds the answer, and only those count on the user-turns corpus.
 
-The benchmark asks the store for a pool of 20 candidates, the same pool a default `recall` uses (it asks for 8 results and fuses 16). Every turn is stored with the same timestamp, so age never decides the order. This benchmark cannot judge features that depend on age.
+The benchmark fuses a pool of 20 candidates, the pool `recall` uses for a `k` of 10. A default `recall` asks for 8 results and fuses 16, so its pool is smaller. Every turn is stored with the same timestamp, so age never decides the order. This benchmark cannot judge features that depend on age.
 
 Results, measured on an Apple M1 Pro with 16 GB on macOS, up to 2027-01-02:
 
