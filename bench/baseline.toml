@@ -4,8 +4,8 @@ ndcg_at_10 = 0.8192
 page_size = 4096
 
 [deterministic.page_count]
-linux = 122
-macos = 122
+linux = 129
+macos = 129
 
 # One full `scripts/baseline.sh` run. Nothing gates on these values.
 [reference.hardware]

@@ -244,7 +244,7 @@ async fn lexical_scope_filter_matches_true_descendants_not_string_prefixes() {
         )
         .await
         .unwrap();
-    let lexical_id_set: HashSet<NodeId> = lexical_ids.into_iter().collect();
+    let lexical_id_set: HashSet<NodeId> = lexical_ids.ids().into_iter().collect();
     let expected_id_set: HashSet<NodeId> = [exact_id, underscore_id].into_iter().collect();
     assert_eq!(lexical_id_set, expected_id_set);
 

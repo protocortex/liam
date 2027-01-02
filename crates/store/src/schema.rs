@@ -498,6 +498,50 @@ CREATE TABLE IF NOT EXISTS item_feedback (
 );
 
 CREATE INDEX IF NOT EXISTS item_feedback_by_lineage ON item_feedback (lineage_key, producer, day);
+
+-- One row per memory a recall ranked, shown or not, with its features. It holds
+-- the lineage key and numbers, never the query or the memory text.
+CREATE TABLE IF NOT EXISTS ranking_examples (
+  recall_id         TEXT    NOT NULL,
+  position          INTEGER NOT NULL,
+  lineage_key       TEXT    NOT NULL,
+  at                INTEGER NOT NULL,
+  feature_version   INTEGER NOT NULL,
+  shown             INTEGER NOT NULL,
+  expanded          INTEGER NOT NULL,
+  vector_used       INTEGER NOT NULL,
+  filtered          INTEGER NOT NULL,
+  lexical_rank      INTEGER,
+  vector_rank       INTEGER,
+  cold_rank         INTEGER,
+  bm25              REAL,
+  vector_similarity REAL,
+  rrf               REAL    NOT NULL,
+  feedback          REAL    NOT NULL,
+  confidence        REAL    NOT NULL,
+  score             REAL    NOT NULL,
+  age_ms            INTEGER NOT NULL,
+  content_chars     INTEGER NOT NULL,
+  query_terms       INTEGER NOT NULL,
+  matched_terms     INTEGER NOT NULL,
+  PRIMARY KEY (recall_id, position)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS ranking_examples_by_lineage ON ranking_examples (lineage_key);
+CREATE INDEX IF NOT EXISTS ranking_examples_by_at ON ranking_examples (at);
+
+-- A later hint that a memory of a recall was on topic. correct is NULL for a
+-- hint that is not a verdict.
+CREATE TABLE IF NOT EXISTS ranking_signals (
+  recall_id   TEXT    NOT NULL,
+  lineage_key TEXT    NOT NULL,
+  source      TEXT    NOT NULL CHECK (source IN ('verdict', 'replaced', 'linked')),
+  correct     INTEGER CHECK (correct IN (0, 1)),
+  at          INTEGER NOT NULL,
+  PRIMARY KEY (recall_id, lineage_key, source)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS ranking_signals_by_lineage ON ranking_signals (lineage_key);
 ",
     )
 }
@@ -516,7 +560,7 @@ pub(crate) enum Clear {
 /// the assignments, otherwise its fingerprint would vouch for communities that
 /// are no longer there. The backend's vector table goes before all of them, as
 /// `Backend::vector_clear_sql` returns it.
-pub(crate) const DERIVED_TABLES: [(&str, Clear); 33] = [
+pub(crate) const DERIVED_TABLES: [(&str, Clear); 35] = [
     // No foreign keys, so their place in the order is free.
     ("node_keys", Clear::Always),
     ("derived_keys", Clear::Always),
@@ -562,6 +606,9 @@ pub(crate) const DERIVED_TABLES: [(&str, Clear); 33] = [
     ("entity_mention_state", Clear::OnAdoption),
     // Failure counts for batches of the old log's events, which the new log lacks.
     ("extraction_attempts", Clear::OnAdoption),
+    // The log does not hold them, so a replay cannot recreate them.
+    ("ranking_examples", Clear::OnAdoption),
+    ("ranking_signals", Clear::OnAdoption),
 ];
 
 #[cfg(test)]

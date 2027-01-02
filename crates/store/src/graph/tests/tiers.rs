@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::log_write::{race, within_deadline};
 use super::quant::{column, indexed_ids, lineages, node, open_at, quant_ids, signed, DIMS};
-use super::support::count;
+use super::support::{count, RANKING_EXAMPLE_SQL, RANKING_SIGNAL_SQL};
 use super::*;
 use crate::types::{
     ChildKind, EventRef, FeedbackEvent, LineageKey, NewSummary, ReconcileReport, RetentionPolicy,
@@ -889,6 +889,18 @@ async fn pruning_tier_state_drops_a_lineage_no_node_has_and_leaves_the_others() 
         })
         .await
         .unwrap();
+        for sql in [RANKING_EXAMPLE_SQL, RANKING_SIGNAL_SQL] {
+            g.backend
+                .execute(
+                    sql,
+                    &[
+                        lineage.as_str().into(),
+                        format!("r-{}", lineage.as_str()).into(),
+                    ],
+                )
+                .await
+                .unwrap();
+        }
     }
     clock.set(Millis(1000 + 10_000));
 
@@ -898,7 +910,13 @@ async fn pruning_tier_state_drops_a_lineage_no_node_has_and_leaves_the_others() 
         .unwrap();
 
     // Assert
-    for table in ["item_tier", "item_usage_events", "item_feedback"] {
+    for table in [
+        "item_tier",
+        "item_usage_events",
+        "item_feedback",
+        "ranking_examples",
+        "ranking_signals",
+    ] {
         assert_eq!(
             column(&g, &format!("SELECT lineage_key FROM {table}")).await,
             [kept_key.as_str()],

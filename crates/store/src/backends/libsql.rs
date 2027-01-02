@@ -26,7 +26,7 @@ use crate::error::{Error, Result};
 use crate::graph::scope_within;
 use crate::ids::{Millis, NodeId, FOREVER};
 use crate::sync::lock;
-use crate::types::Derivation;
+use crate::types::{Derivation, ScoredId};
 use crate::value::{Row, Value};
 
 mod read_hooks;
@@ -878,7 +878,7 @@ impl Backend for LibsqlBackend {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         let mut params = vec![
             libsql::Value::Text(vector_literal(query)),
             libsql::Value::Integer(as_of.0),
@@ -907,15 +907,26 @@ impl Backend for LibsqlBackend {
         // at T, and true in the world at T. `?2` is `as_of`, reused for all
         // four bounds.
         let sql = format!(
-            "SELECT v.node_id FROM node_vectors v
+            "SELECT v.node_id, vector_distance_cos(v.embedding, vector(?1)) AS distance
+             FROM node_vectors v
              JOIN nodes n ON n.id = v.node_id
              WHERE n.tx_from <= ?2 AND n.tx_to > ?2
                AND n.valid_from <= ?2 AND n.valid_until > ?2{filters}
-             ORDER BY vector_distance_cos(v.embedding, vector(?1)), n.rowid LIMIT ?3"
+             ORDER BY distance, n.rowid LIMIT ?3"
         );
         let rows = self.read(sql, params).await?;
         rows.iter()
-            .map(|r| Ok(NodeId::from_raw(r.get_string(0)?)))
+            .map(|r| {
+                // The distance to an all-zero vector is undefined and comes back as NULL.
+                let score = match r.0.get(1) {
+                    Some(Value::Null) => 0.0,
+                    _ => 1.0 - r.get_f64(1)?,
+                };
+                Ok(ScoredId {
+                    id: NodeId::from_raw(r.get_string(0)?),
+                    score,
+                })
+            })
             .collect()
     }
 

@@ -194,7 +194,7 @@ const NO_FACT_IN_LINEAGE: &str = "NOT EXISTS (SELECT 1 FROM facts f
 /// The tables a purge deletes from, in the order it deletes: a row goes before
 /// the rows it points at, and a guard reads tables an earlier entry emptied.
 /// `INVENTORY_EXEMPT` names the tables that are not here and why.
-const TARGETS: [Target; 25] = [
+const TARGETS: [Target; 27] = [
     target(
         "summary_failures",
         "child_hash",
@@ -265,6 +265,20 @@ const TARGETS: [Target; 25] = [
     guarded(
         "item_feedback",
         "event_id",
+        "lineage_key IN ({in})",
+        Set::Lineages,
+        NO_NODE_OF_LINEAGE,
+    ),
+    guarded(
+        "ranking_examples",
+        "recall_id",
+        "lineage_key IN ({in})",
+        Set::Lineages,
+        NO_NODE_OF_LINEAGE,
+    ),
+    guarded(
+        "ranking_signals",
+        "recall_id",
         "lineage_key IN ({in})",
         Set::Lineages,
         NO_NODE_OF_LINEAGE,

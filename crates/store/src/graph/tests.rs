@@ -6,6 +6,7 @@ use super::*;
 use crate::clock::FixedClock;
 use crate::types::{relation, RetentionPolicy};
 use crate::DefaultGraph;
+use support::ScoredIds;
 use tempfile::TempDir;
 
 mod archive;
@@ -36,6 +37,7 @@ mod mention_move;
 mod mentions_and_ranking;
 mod node_events;
 mod quant;
+mod ranking_log;
 mod ranking_ties;
 mod reads_by_id_and_time;
 mod rebuild;
@@ -47,6 +49,7 @@ mod relate_and_handles;
 mod repair_watermark;
 mod run_marker;
 mod same_as_bridge;
+mod scores;
 mod scrub;
 mod sealed;
 mod snapshot;
@@ -266,7 +269,7 @@ impl Backend for Interposing {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         self.0
             .vector_search(query, k, kind, scope, as_of, include_inferred)
             .await
@@ -572,7 +575,7 @@ impl Backend for FailingBackend {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         self.inner
             .vector_search(query, k, kind, scope, as_of, include_inferred)
             .await
@@ -695,7 +698,7 @@ impl Backend for FailingVectorBackend {
         scope: Option<&str>,
         as_of: Millis,
         include_inferred: bool,
-    ) -> Result<Vec<NodeId>> {
+    ) -> Result<Vec<ScoredId>> {
         self.inner
             .vector_search(query, k, kind, scope, as_of, include_inferred)
             .await

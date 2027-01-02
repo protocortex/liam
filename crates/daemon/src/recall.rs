@@ -5,7 +5,7 @@
 /// Default and upper bound on the hits `recall` returns. WHY the cap: an
 /// unbounded `k` would make one call arbitrarily slow.
 const DEFAULT_RECALL_K: usize = 8;
-const MAX_RECALL_K: usize = 32;
+pub const MAX_RECALL_K: usize = 32;
 
 /// Fewest candidates the store fuses for `recall`, however small `k` is.
 const CANDIDATE_POOL_FLOOR: usize = 16;

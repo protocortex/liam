@@ -22,6 +22,7 @@ mod error_replies;
 mod idle_activity;
 mod keyword_recall_without_embedder;
 mod query_limits_and_embed_kinds;
+mod ranking_log;
 mod read_tool_errors;
 mod recall_filters_and_format;
 mod relate;

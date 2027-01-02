@@ -123,6 +123,8 @@ mod crosslingual_baseline;
 mod embedder_bench;
 mod golden_set;
 #[cfg(test)]
+mod longmemeval;
+#[cfg(test)]
 mod multilingual;
 #[cfg(test)]
 mod rss_eval;

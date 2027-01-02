@@ -482,7 +482,8 @@ async fn vectors_are_written_after_commit_for_every_embedded_node() {
         .backend
         .vector_search(&e1, 5, None, None, Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     assert!(
         hits1.contains(&result.node_ids[0]),
         "the first node's embedding must be searchable after commit"
@@ -491,7 +492,8 @@ async fn vectors_are_written_after_commit_for_every_embedded_node() {
         .backend
         .vector_search(&e2, 5, None, None, Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     assert!(
         hits2.contains(&result.node_ids[1]),
         "the second node's embedding must be searchable after commit"
@@ -540,7 +542,8 @@ async fn a_vector_upsert_failure_does_not_fail_the_call_or_orphan_later_vectors(
         .backend
         .vector_search(&e2, 5, None, None, Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     assert!(
         hits2.contains(&result.node_ids[1]),
         "node 2's vector must be written even though node 1's vector_upsert failed first"
@@ -549,7 +552,8 @@ async fn a_vector_upsert_failure_does_not_fail_the_call_or_orphan_later_vectors(
         .backend
         .vector_search(&e3, 5, None, None, Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
     assert!(
         hits3.contains(&result.node_ids[2]),
         "node 3's vector must be written even though node 1's vector_upsert failed first"
@@ -630,7 +634,8 @@ async fn vector_search_scope_filter_includes_descendant_scopes() {
         .backend
         .vector_search(&e, 10, None, Some("work"), Millis(1000), true)
         .await
-        .unwrap();
+        .unwrap()
+        .ids();
 
     // Assert: exactly the exact-match and descendant-scoped nodes come
     // back, proving both inclusion and exclusion in one assertion.

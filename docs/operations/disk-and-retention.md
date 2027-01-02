@@ -25,6 +25,8 @@ Every store uses SQLite's incremental auto-vacuum mode. With `gc.reclaim` on, th
 
 A database that an earlier version made has auto-vacuum off, so it cannot shrink. The first command that opens it, usually `liamd` at start, rewrites it once with a full `VACUUM`, unless it is over 256 MiB. A larger one logs a warning and stays as it is, because the rewrite would delay the start. Keep free space of about its size in the temporary directory, and the same again beside the database for the write-ahead log. If the space runs out, or the process stops part way, the database stays as it was. A failed rewrite logs a warning, the store works as before without shrinking, and the next start tries again.
 
+The ranking log is in the database file, not in the event log. It keeps at most `ranking.log_retention_days` of recalls and `ranking.log_max_rows` rows, and pruning removes whole recalls. See [ranking](../concepts/ranking.md).
+
 Retention does not shrink `log`. The tombstones a sweep writes add to the log.
 
 A new version of a fact or entity closes the old version and keeps it, because `recall` with `as_of`, `facts` with `believed_at` and the fact history read old versions. Only [deleting a subject](deleting-a-subject.md) removes them, and no setting limits them. In the 2026-11-11 stress test, old versions made up 50,611 of 81,235 facts. Episodes are the exception: retention removes an old episode whether or not a newer version replaced it.

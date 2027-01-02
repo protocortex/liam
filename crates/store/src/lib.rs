@@ -41,8 +41,9 @@ pub use types::{
     FeedbackEvent, Fingerprint, GcReport, GraphConfig, Grounding, Hit, InferredHit, InferredText,
     ItemView, LineageHits, LineageKey, LineageNode, LineageTarget, MatchMode, NewEdge, NewFact,
     NewNode, NewSummary, NodeText, OriginClaim, OriginVerdict, PredicateSpec, ProducerUsage,
-    PurgeReport, PutOutcome, Query, ReconcileReport, RecordedHit, RecordedText, Residual,
-    RetentionPolicy, RetentionRule, RetractOutcome, Retrieved, Summary, SummaryChild, SummaryEntry,
+    PurgeReport, PutOutcome, Query, RankingLogCounts, RankingRecall, RankingRow, RankingSignal,
+    ReconcileReport, RecordedHit, RecordedText, Residual, RetentionPolicy, RetentionRule,
+    RetractOutcome, Retrieved, ScoredId, SignalSource, Summary, SummaryChild, SummaryEntry,
     SummaryFailure, SummaryInput, Tier, TierMove, TreeState, UsageEntry, UsageSnapshot, Vocabulary,
     DEFAULT_FEEDBACK_RANK_WEIGHT, DEFAULT_READ_POOL_SIZE,
 };

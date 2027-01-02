@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use liam_store::NodeId;
+use liam_store::{NodeId, SignalSource};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -81,24 +81,24 @@ impl fmt::Display for FeedbackError {
     }
 }
 
-/// Caps how many verdicts one producer gives in an hour. Clients that do not
-/// name themselves share one producer, and so one budget.
-pub(super) struct Throttle {
+/// Caps how many events of one kind a producer gives in an hour. Clients that do
+/// not name themselves share one producer, and so one budget.
+pub(crate) struct Throttle {
     per_hour: u32,
     given: HashMap<String, VecDeque<Instant>>,
 }
 
 impl Throttle {
-    pub(super) fn new(per_hour: u32) -> Self {
+    pub(crate) fn new(per_hour: u32) -> Self {
         Self {
             per_hour,
             given: HashMap::new(),
         }
     }
 
-    /// Counts a verdict by `producer` at `now`, or says how long until one
+    /// Counts an event by `producer` at `now`, or says how long until one
     /// more is allowed.
-    pub(super) fn admit(&mut self, producer: &str, now: Instant) -> Result<(), Duration> {
+    pub(crate) fn admit(&mut self, producer: &str, now: Instant) -> Result<(), Duration> {
         let recent = self.given.entry(producer.to_string()).or_default();
         while let Some(&oldest) = recent.front() {
             if now.saturating_duration_since(oldest) < THROTTLE_WINDOW {
@@ -251,7 +251,19 @@ async fn record(server: &MemoryServer, args: FeedbackArgs) -> Result<(), Feedbac
     store
         .put_feedback_logged(&lineage, &producer, args.correct)
         .await
-        .map_err(|error| FeedbackError::Store(error.to_string()))
+        .map_err(|error| FeedbackError::Store(error.to_string()))?;
+    if let Some(log) = &server.ranking_log {
+        // The store's clock, as `recall` stamps its recalls with.
+        log.send_signal(
+            node,
+            SignalSource::Verdict {
+                correct: args.correct,
+            },
+            store.now(),
+            Instant::now(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

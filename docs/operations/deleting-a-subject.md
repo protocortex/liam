@@ -5,7 +5,7 @@
 LIAM can forget a subject. The log is sealed by default: each row
 is encrypted under a key for its subject, and the keys are wrapped by a master
 key. A plaintext log is not opened until `liamd encrypt-log` seals it. Deleting a subject destroys its keys, removes what was derived from its
-rows (summaries, facts, cache entries, tier and usage rows, snapshots), and
+rows (summaries, facts, cache entries, tier and usage rows, ranking log rows, snapshots), and
 scrubs the database. The data stays unreadable even where a copy of the log
 remains.
 

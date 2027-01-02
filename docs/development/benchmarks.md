@@ -85,6 +85,10 @@ page count:
 3. Commit the toml in the same PR as the change, and say in the PR why the
    numbers moved.
 
+## LongMemEval
+
+The LongMemEval retrieval benchmark is separate from `scripts/baseline.sh`. Its commands, variables, skipped questions and results are in [Evaluating retrieval](evaluating-retrieval.md#longmemeval).
+
 ## The reference table
 
 `[reference]` in `bench/baseline.toml` holds one full run: the real-embedder

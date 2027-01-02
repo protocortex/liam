@@ -75,6 +75,9 @@ max_basis_ids_rendered  = 8       # event ids a provenance line lists before it 
 # How recorded verdicts move a hit's score in recall.
 [ranking]
 feedback_weight = 0.1   # share of a top rank a lineage's net verdicts add or take, 0 to 1; 0 turns it off
+log_examples = true     # log each recall as a training example; false logs nothing new, old rows still age out
+log_retention_days = 90 # days a logged example is kept, 1 or more
+log_max_rows = 50000    # most logged examples kept, 32 or more (the largest recall)
 
 # Moves items between the hot tier (vectors kept) and the cold tier (vectors
 # dropped, text, edges and a bit signature kept) by how useful they have been.

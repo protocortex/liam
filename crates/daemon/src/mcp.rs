@@ -37,8 +37,9 @@ mod test_doubles;
 #[cfg(test)]
 mod usage_tests;
 
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use liam_daemon::consolidation::shared_store::SharedStore;
 use liam_daemon::idle_release::Activity;
@@ -46,7 +47,9 @@ use liam_daemon::idle_release::Activity;
 use liam_model::Embedder;
 use liam_model::TextKind;
 use liam_store::types::{EpisodeEdge, EpisodeRef};
-use liam_store::{relation, DefaultGraph, Millis, NewNode, NodeId, Query, Vocabulary};
+use liam_store::{
+    relation, DefaultGraph, Millis, NewNode, NodeId, Query, SignalSource, Vocabulary,
+};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{ServerCapabilities, ServerConfig};
 use rmcp::{tool, tool_handler, tool_router, ServerHandler};
@@ -62,7 +65,7 @@ Use `facts` to list what is held about one subject, and `relate` to link two mem
 Do not store secrets, credentials or personal data.";
 
 use self::delete::DeleteArgs;
-use self::episode::{resolved_id, validate_episode, EpisodeArgs};
+use self::episode::{existing_refs, resolved_id, validate_episode, EpisodeArgs};
 use self::facts::FactsArgs;
 use self::feedback::{Feedback, FeedbackArgs};
 use self::metrics::MetricsArgs;
@@ -80,6 +83,7 @@ use crate::maintenance::page::{embed_if_loaded, PageBuilder};
 use crate::maintenance::steps::TickDeps;
 use crate::metrics::recorder::{Metrics, ToolTimer};
 use crate::metrics::sink::{Stage, Tool};
+use crate::ranking_log::{LoggedRecall, RankingLog};
 use crate::recall::{candidate_pool, clamp_recall_k, lexical_text};
 use crate::render;
 use crate::tiering::usage::UsageRecorder;
@@ -94,6 +98,30 @@ macro_rules! on_store {
             Err(error) => Err(error),
         }
     };
+}
+
+/// The store clock before a save began and after it finished.
+#[derive(Clone, Copy)]
+struct SaveWindow {
+    started: Millis,
+    finished: Millis,
+}
+
+/// Runs `save` and times it on the store's own clock, in the one hold of the
+/// store the caller already has, so a save waits on nothing extra.
+async fn timed_save<T>(
+    store: &DefaultGraph,
+    save: impl Future<Output = liam_store::Result<T>>,
+) -> liam_store::Result<(T, SaveWindow)> {
+    let started = store.now();
+    let saved = save.await?;
+    Ok((
+        saved,
+        SaveWindow {
+            started,
+            finished: store.now(),
+        },
+    ))
 }
 
 // Declared after `on_store!` so the module can use the macro.
@@ -468,6 +496,9 @@ pub struct MemoryServer {
     /// Where `recall` reports its timings, when metrics are on.
     metrics: Option<Arc<Metrics>>,
     activity: Option<Arc<Activity>>,
+    /// Where `recall` queues its ranked hits for the ranking log. A clone
+    /// shares the queue and starts with no recent recalls.
+    ranking_log: Option<RankingLog>,
     /// Requests being served, across this server and every clone of it.
     in_flight: Arc<InFlight>,
     tool_router: rmcp::handler::server::tool::ToolRouter<Self>,
@@ -585,6 +616,7 @@ impl MemoryServer {
             consolidator: None,
             metrics: None,
             activity: None,
+            ranking_log: None,
             in_flight: InFlight::new(),
             tool_router: Self::tool_router(),
         }
@@ -643,6 +675,12 @@ impl MemoryServer {
         )
     }
 
+    /// Queues each recall for the ranking log.
+    pub(crate) fn with_ranking_log(mut self, log: RankingLog) -> Self {
+        self.ranking_log = Some(log);
+        self
+    }
+
     /// Lets the producers `admin` lists call `delete` and `consolidate`.
     pub(crate) fn with_admin(mut self, admin: AdminConfig) -> Self {
         self.admin = Arc::new(admin);
@@ -696,15 +734,59 @@ impl MemoryServer {
     async fn explained(
         &self,
         q: &Query,
-    ) -> Result<Vec<liam_store::ExplainedHit>, liam_store::Error> {
+    ) -> Result<(Vec<liam_store::ExplainedHit>, Millis), liam_store::Error> {
         let started = self.stage_start();
-        let searched = on_store!(self, |store| store.query_timed(q));
+        let searched = on_store!(self, |store| async {
+            let found = store.query_timed(q).await;
+            found.map(|(hits, timings)| (hits, timings, store.now()))
+        });
         self.stage_end(Stage::StoreSearch, started);
-        let (hits, timings) = searched?;
+        let (hits, timings, searched_at) = searched?;
         if let Some(metrics) = &self.metrics {
             metrics.record_arms(timings);
         }
-        Ok(hits)
+        Ok((hits, searched_at))
+    }
+
+    fn signal_replaced<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
+        self.signal_saved(&[Self::replaced_signals(nodes, window)], window);
+    }
+
+    fn signal_linked<'a>(&self, nodes: impl IntoIterator<Item = &'a NodeId>, window: SaveWindow) {
+        self.signal_saved(&[Self::linked_signals(nodes)], window);
+    }
+
+    fn replaced_signals<'a>(
+        nodes: impl IntoIterator<Item = &'a NodeId>,
+        window: SaveWindow,
+    ) -> Vec<(NodeId, SignalSource)> {
+        let source = SignalSource::Replaced {
+            save_started: window.started,
+        };
+        nodes
+            .into_iter()
+            .map(|node| (node.clone(), source))
+            .collect()
+    }
+
+    fn linked_signals<'a>(
+        nodes: impl IntoIterator<Item = &'a NodeId>,
+    ) -> Vec<(NodeId, SignalSource)> {
+        nodes
+            .into_iter()
+            .map(|node| (node.clone(), SignalSource::Linked))
+            .collect()
+    }
+
+    /// Sends every group of a save as one message that uses the hourly limit
+    /// once.
+    fn signal_saved(&self, groups: &[Vec<(NodeId, SignalSource)>], window: SaveWindow) {
+        let Some(log) = &self.ranking_log else {
+            return;
+        };
+        let producer = self.producer();
+        let nodes = groups.iter().flatten().cloned().collect();
+        log.send_save_signals(&producer, nodes, window.finished, Instant::now());
     }
 
     /// Makes the results a client is shown ones it can give a verdict on.
@@ -874,12 +956,17 @@ impl MemoryServer {
                 args.subject,
             );
             let write = if has_subject {
-                on_store!(self, |store| store.upsert_by(node))
+                on_store!(self, |store| timed_save(&store, store.upsert_by(node)))
             } else {
-                on_store!(self, |store| store.insert(node))
+                on_store!(self, |store| timed_save(&store, store.insert(node)))
             };
             return match write {
-                Ok(id) => ToolReply::ok(format!("remembered {}", id.as_str())),
+                Ok((id, window)) => {
+                    if has_subject {
+                        self.signal_replaced([&id], window);
+                    }
+                    ToolReply::ok(format!("remembered {}", id.as_str()))
+                }
                 Err(e) => ToolReply::failed(format!("remember failed: {e}")),
             };
         };
@@ -936,6 +1023,10 @@ impl MemoryServer {
         // `scope`. Cheap to clone at this size: episodes are capped at
         // `MAX_EPISODE_ITEMS`.
         let scope = args.scope;
+        let mut subject_indices = Vec::new();
+        if args.subject.is_some() {
+            subject_indices.push(0);
+        }
         let top = NewNode::now(args.kind, args.label, args.content)
             .pipe_embedding(embedding)
             .with_producer(self.producer());
@@ -950,6 +1041,9 @@ impl MemoryServer {
         nodes.push(top);
 
         for fact in episode.facts {
+            if fact.subject.is_some() {
+                subject_indices.push(nodes.len());
+            }
             let embedding = match self.embed_document(&fact.content).await {
                 Ok(v) => v,
                 Err(e) => return ToolReply::failed(format!("embed failed: {e}")),
@@ -993,8 +1087,21 @@ impl MemoryServer {
             })
             .collect();
 
-        match on_store!(self, |store| store.ingest_episode(nodes, edges)) {
-            Ok(result) => {
+        match on_store!(self, |store| timed_save(
+            &store,
+            store.ingest_episode(nodes, edges)
+        )) {
+            Ok((result, window)) => {
+                self.signal_saved(
+                    &[
+                        Self::replaced_signals(
+                            subject_indices.iter().map(|index| &result.node_ids[*index]),
+                            window,
+                        ),
+                        Self::linked_signals(existing_refs(&refs)),
+                    ],
+                    window,
+                );
                 // Only a fresh `entity:N` from THIS episode triggers
                 // resynthesis; a handle-referenced existing entity does not.
                 let entity_start = 1 + fact_count;
@@ -1196,8 +1303,10 @@ impl MemoryServer {
         }
         let deadline = self.retrieval_deadline();
         let k = clamp_recall_k(args.k);
+        let filtered = args.kind.is_some() || args.scope.is_some();
         let retrieve = async {
             let (embedding, embed_degraded) = self.embed_or_degrade("recall", &args.query).await;
+            let vector_used = embedding.is_some();
             let q = build_query(
                 &lexical_text(&args.query),
                 Some(candidate_pool(k)),
@@ -1206,17 +1315,19 @@ impl MemoryServer {
                 embedding,
                 args.as_of,
             );
-            (self.explained(&q).await, embed_degraded)
+            (self.explained(&q).await, embed_degraded, vector_used)
         };
-        let (hits, embed_degraded) = match until_interrupted(deadline, &cancel, retrieve).await {
-            Ok((Ok(h), degraded)) => (h, degraded),
-            Ok((Err(e), _)) => return ToolReply::failed(format!("recall failed: {e}")),
-            Err(why) => return self.interruption_reply("recall", why),
-        };
+        let ((hits, recalled_at), embed_degraded, vector_used) =
+            match until_interrupted(deadline, &cancel, retrieve).await {
+                Ok((Ok(h), degraded, vector_used)) => (h, degraded, vector_used),
+                Ok((Err(e), _, _)) => return ToolReply::failed(format!("recall failed: {e}")),
+                Err(why) => return self.interruption_reply("recall", why),
+            };
         if hits.is_empty() {
             return with_reasons(ToolReply::ok("no relevant memory"), [embed_degraded]);
         }
-        let shown = &hits[..hits.len().min(k)];
+        let shown_count = hits.len().min(k);
+        let shown = &hits[..shown_count];
         // Usage and handles cover only the hits returned, not the wider pool.
         self.record_usage(shown.iter().filter(|h| !h.expanded).map(|h| &h.hit.id));
         self.issue_handles(shown.iter().map(|h| &h.hit.id));
@@ -1253,6 +1364,21 @@ impl MemoryServer {
             })
             .collect::<Vec<_>>()
             .join("\n\n");
+        // A recall of a past state did not rank what the store holds now.
+        if let (Some(log), None) = (&self.ranking_log, args.as_of) {
+            log.send(
+                LoggedRecall {
+                    recall_id: ulid::Ulid::generate().to_string(),
+                    at: recalled_at,
+                    vector_used,
+                    filtered,
+                    query: args.query,
+                    shown: shown_count,
+                    hits,
+                },
+                std::time::Instant::now(),
+            );
+        }
         with_reasons(ToolReply::ok(text), [embed_degraded])
     }
 
@@ -1321,12 +1447,18 @@ impl MemoryServer {
         }
         // The edge id is dropped rather than echoed. Nothing takes one as
         // input, and a ULID costs 19 tokens in the reply for no reachable use.
-        match on_store!(self, |store| store.relate(&from, &to, &kind)) {
-            Ok(_) => ToolReply::ok(format!(
-                "related {} -{kind}-> {}",
-                from.handle(),
-                to.handle()
-            )),
+        match on_store!(self, |store| timed_save(
+            &store,
+            store.relate(&from, &to, &kind)
+        )) {
+            Ok((_, window)) => {
+                self.signal_linked([&from, &to], window);
+                ToolReply::ok(format!(
+                    "related {} -{kind}-> {}",
+                    from.handle(),
+                    to.handle()
+                ))
+            }
             Err(e) => ToolReply::failed(format!("relate failed: {e}")),
         }
     }
